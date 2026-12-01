@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Lance le compagnon GlassWire depuis son répertoire d'installation.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec env PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}" python3 -m glasswire "$@"
