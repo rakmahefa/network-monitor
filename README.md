@@ -9,9 +9,45 @@ Surveillance réseau en deux parties pour Manjaro/Plasma 6 :
    page seule ne sait pas faire : **alertes** de pic de trafic et de nouvelle
    application connectée, **historique jour/mois** depuis `vnstat`, et **liste
    des appareils** du réseau local.
+3. **`network-monitor-ui/`** — l'interface « façon GlassWire » en **Dioxus +
+   Rust** : barres de trafic par tranche de 3 h, anneau du volume, chiffres
+   ↓/↑, liste des applications avec barres à deux couleurs.
+
+## Pourquoi une UI séparée ?
+
+Une page System Monitor ne peut pas reproduire l'écran GlassWire. Elle n'offre
+que 9 faces figées (linechart, barchart, textonly, applicationstable…), sans
+jauge circulaire, sans icônes d'application, sans barres à deux couleurs, et
+surtout **sans historique par application** : les capteurs ne donnent que
+l'instant présent. `network-monitor-ui` existe pour cette raison.
 
 Rien n'est fait en root, aucun paquet système n'est installé et le pare-feu
 n'est jamais touché.
+
+## Interface Rust (Dioxus)
+
+```bash
+cd network-monitor-ui
+cargo run                # mode développement
+cargo build --release    # binaire optimisé
+```
+
+La première compilation télécharge et compile Dioxus (environ 10 minutes) ;
+les suivantes prennent moins d'une minute. Le rendu est une fenêtre de
+440 × 920 px, mise en page type téléphone comme GlassWire.
+
+Données affichées :
+
+- barres des **24 dernières heures**, regroupées en tranches de 3 h, avec le pic
+  de la période marqué d'un point orange ;
+- anneau central : volume de la période, part reçue en bleu, part envoyée en vert ;
+- colonnes ↓ / ↑, partage (0 B par défaut), volume du mois ;
+- applications triées par trafic, barre proportionnelle à la plus grosse app ;
+- bouton **Jour / Mois** pour changer l'échelle du graphique.
+
+Les totaux par application viennent de `ksgrd_network_helper` et sont cumulés
+pendant la session : ils repartent de zéro à chaque lancement (l'historique par
+application n'est pas encore persisté).
 
 ## Installation
 

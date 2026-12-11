@@ -1,0 +1,436 @@
+//! Interface façon GlassWire, en Dioxus + Rust.
+
+use dioxus::desktop::tao::dpi::LogicalSize;
+use dioxus::desktop::{Config, WindowBuilder};
+use dioxus::prelude::*;
+use std::time::Duration;
+
+mod data;
+use data::{fmt_bytes, Snapshot};
+
+const CHART_H: f64 = 168.0;
+const CYAN: &str = "#29b6f6";
+const GREEN: &str = "#b5e61d";
+const INK: &str = "#546e7a";
+const MUTED: &str = "#90a4ae";
+
+fn main() {
+    dioxus::LaunchBuilder::new()
+        .with_cfg(
+            Config::new()
+                .with_menu(None)
+                .with_window(
+                WindowBuilder::new()
+                    .with_title("Network Monitor")
+                    .with_inner_size(LogicalSize::new(440.0, 920.0))
+                    .with_min_inner_size(LogicalSize::new(360.0, 640.0)),
+            ),
+        )
+        .launch(App);
+}
+
+fn split_amount(text: &str) -> (String, String) {
+    match text.rsplit_once(' ') {
+        Some((value, unit)) => (value.to_string(), unit.to_string()),
+        None => (text.to_string(), String::new()),
+    }
+}
+
+fn avatar_color(name: &str) -> &'static str {
+    const PALETTE: [&str; 8] = [
+        "#78909c", "#ef5350", "#42a5f5", "#26a69a", "#ab47bc", "#ffa726", "#5c6bc0", "#8d6e63",
+    ];
+    let hash: u32 = name.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+    PALETTE[(hash as usize) % PALETTE.len()]
+}
+
+fn monogram(name: &str) -> String {
+    name.chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+fn time_label(label: &str) -> String {
+    if let Some(hour) = label.strip_suffix('h') {
+        if let Ok(value) = hour.parse::<u32>() {
+            return format!("{value:02}:00");
+        }
+    }
+    label.to_string()
+}
+
+#[component]
+fn App() -> Element {
+    let shared = use_hook(data::spawn);
+    let mut snap = use_signal(Snapshot::default);
+    let mut mode = use_signal(|| "Jour".to_string());
+
+    use_future(move || {
+        let shared = shared.clone();
+        async move {
+            loop {
+                let current = shared.lock().unwrap().clone();
+                snap.set(current);
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    });
+
+    let snapshot = snap();
+    let total = snapshot.period_total();
+    let top_app = snapshot
+        .apps
+        .iter()
+        .map(|app| app.rx + app.tx)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+
+    let buckets = if mode() == "Mois" {
+        snapshot.months.clone()
+    } else {
+        snapshot.bins.clone()
+    };
+    let max = buckets
+        .iter()
+        .map(|bucket| bucket.rx + bucket.tx)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let peak = buckets
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, bucket)| bucket.rx + bucket.tx)
+        .map(|(index, _)| index);
+
+    let (ring_value, ring_unit) = split_amount(&fmt_bytes(total));
+    let circumference = 2.0 * std::f64::consts::PI * 52.0;
+    let rx_share = if total > 0 { snapshot.period_rx as f64 / total as f64 } else { 0.0 };
+    let cyan_len = circumference * rx_share;
+    let green_len = circumference * (1.0 - rx_share);
+
+    let x_labels: Vec<String> = if buckets.is_empty() {
+        vec!["—".to_string()]
+    } else {
+        let last = buckets.len() - 1;
+        let mut labels: Vec<String> = Vec::new();
+        for index in 0..5 {
+            let at = (index * last) / 4;
+            let label = time_label(&buckets[at].label);
+            if labels.last() != Some(&label) {
+                labels.push(label);
+            }
+        }
+        labels
+    };
+
+    let month_total = snapshot
+        .months
+        .last()
+        .map(|month| month.rx + month.tx)
+        .unwrap_or(0);
+
+    rsx! {
+        style { dangerous_inner_html: CSS }
+        div { class: "app",
+
+            // En-tête
+            div { class: "topbar",
+                button { class: "iconbtn", aria_label: "Rechercher",
+                    svg { view_box: "0 0 24 24", width: "24", height: "24", fill: "none",
+                        stroke: "currentColor", stroke_width: "1.8", stroke_linecap: "round",
+                        circle { cx: "11", cy: "11", r: "7" }
+                        line { x1: "16.5", y1: "16.5", x2: "21", y2: "21" }
+                    }
+                }
+                div { class: "title", "Network Monitor" }
+                button { class: "pill", aria_label: "Activité",
+                    svg { view_box: "0 0 48 24", width: "42", height: "22", fill: "none",
+                        stroke: CYAN, stroke_width: "2", stroke_linecap: "round",
+                        path { d: "M2 20 L10 20 L14 8 L18 20 L22 20" }
+                        path { d: "M22 20 L28 20 L32 4 L36 20 L46 20", stroke: GREEN }
+                    }
+                }
+            }
+
+            // Sélecteurs
+            div { class: "controls",
+                button { class: "select", onclick: move |_| {
+                    let next = if mode() == "Jour" { "Mois" } else { "Jour" };
+                    mode.set(next.to_string());
+                },
+                    "{mode()}"
+                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
+                        polygon { points: "6,9 18,9 12,16" }
+                    }
+                }
+                button { class: "select",
+                    "{snapshot.iface}"
+                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
+                        polygon { points: "6,9 18,9 12,16" }
+                    }
+                }
+            }
+
+            // Graphique
+            div { class: "chartcard",
+                div { class: "datebar",
+                    span { class: "bell",
+                        svg { view_box: "0 0 24 24", width: "17", height: "17", fill: "none",
+                            stroke: MUTED, stroke_width: "1.7", stroke_linecap: "round",
+                            path { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }
+                            path { d: "M13.7 21a2 2 0 0 1-3.4 0" }
+                        }
+                        span { "2" }
+                    }
+                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                        stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
+                        polyline { points: "15,5 8,12 15,19" }
+                    }
+                    span { class: "date", "{snapshot.date_label}" }
+                }
+                div { class: "chart",
+                    div { class: "ymax", "{fmt_bytes(max)}" }
+                    div { class: "bars",
+                        for (index, bucket) in buckets.iter().enumerate() {
+                            {
+                                let energy = bucket.rx + bucket.tx;
+                                let height = if energy == 0 {
+                                    2.0
+                                } else {
+                                    ((energy as f64 / max as f64) * CHART_H).max(6.0)
+                                };
+                                let tx_height = if energy > 0 {
+                                    height * bucket.tx as f64 / energy as f64
+                                } else {
+                                    0.0
+                                };
+                                let rx_height = height - tx_height;
+                                rsx! {
+                                    div { class: "bar",
+                                        if Some(index) == peak && energy > 0 {
+                                            div { class: "marker" }
+                                        }
+                                        div { class: "stack",
+                                            div { class: "rx", style: "height: {rx_height:.1}px" }
+                                            div { class: "tx", style: "height: {tx_height:.1}px" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "xlabels",
+                    for label in x_labels.iter() {
+                        span { "{label}" }
+                    }
+                }
+            }
+
+            // Chiffres du jour
+            div { class: "statsrow",
+                div { class: "stat",
+                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                        stroke: CYAN, stroke_width: "2", stroke_linecap: "round",
+                        line { x1: "12", y1: "4", x2: "12", y2: "20" }
+                        polyline { points: "6,14 12,20 18,14" }
+                    }
+                    div { class: "val", "{fmt_bytes(snapshot.period_rx)}" }
+                }
+                div { class: "stat",
+                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                        stroke: GREEN, stroke_width: "2.2", stroke_linecap: "round",
+                        line { x1: "12", y1: "20", x2: "12", y2: "4" }
+                        polyline { points: "6,10 12,4 18,10" }
+                    }
+                    div { class: "val", "{fmt_bytes(snapshot.period_tx)}" }
+                }
+                div { class: "stat ringcell",
+                    svg { view_box: "0 0 120 120", class: "ring", width: "112", height: "112",
+                        circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: "#dceef7",
+                            stroke_width: "9" }
+                        circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: CYAN,
+                            stroke_width: "9", stroke_linecap: "butt",
+                            transform: "rotate(-90 60 60)",
+                            stroke_dasharray: "{cyan_len:.1} {circumference:.1}",
+                            stroke_dashoffset: "0" }
+                        circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: GREEN,
+                            stroke_width: "9", stroke_linecap: "butt",
+                            transform: "rotate(-90 60 60)",
+                            stroke_dasharray: "{green_len:.1} {circumference:.1}",
+                            stroke_dashoffset: "-{cyan_len:.1}" }
+                        text { x: "60", y: "58", text_anchor: "middle", fill: INK,
+                            font_size: "23", font_weight: "600", "{ring_value}" }
+                        text { x: "60", y: "74", text_anchor: "middle", fill: MUTED,
+                            font_size: "11", "{ring_unit}" }
+                    }
+                }
+                div { class: "stat",
+                    svg { view_box: "0 0 24 24", width: "19", height: "19", fill: "none",
+                        stroke: "#b0bec5", stroke_width: "1.7", stroke_linecap: "round",
+                        path { d: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" }
+                        path { d: "M4 21c0-4 3.6-6 8-6s8 2 8 6" }
+                        path { d: "M9 21c0-2 1.4-3.4 3-3.4s3 1.4 3 3.4" }
+                    }
+                    div { class: "val", "0 B" }
+                }
+                div { class: "stat",
+                    svg { view_box: "0 0 24 24", width: "19", height: "19", fill: "none",
+                        stroke: "#b0bec5", stroke_width: "1.7", stroke_linecap: "round",
+                        path { d: "M2 8.8a16 16 0 0 1 20 0" }
+                        path { d: "M5 12.4a11 11 0 0 1 14 0" }
+                        path { d: "M8.5 16a6 6 0 0 1 7 0" }
+                        circle { cx: "12", cy: "19.5", r: "1.2", fill: "#b0bec5", stroke: "none" }
+                    }
+                    div { class: "val", "{fmt_bytes(month_total)}" }
+                }
+            }
+
+            // Applications
+            div { class: "applist",
+                if snapshot.apps.is_empty() {
+                    div { class: "empty", "En attente du trafic par application…" }
+                }
+                for app in snapshot.apps.iter() {
+                    {
+                        let energy = app.rx + app.tx;
+                        let share = (energy as f64 / top_app as f64).clamp(0.04, 1.0);
+                        let tx_part = if energy > 0 { app.tx as f64 / energy as f64 } else { 0.0 };
+                        rsx! {
+                            div { class: "approw",
+                                div { class: "avatar", style: "background: {avatar_color(&app.name)}", "{monogram(&app.name)}" }
+                                div { class: "appmain",
+                                    div { class: "appline",
+                                        span { class: "appname", "{app.name}" }
+                                        span { class: "appval", "{fmt_bytes(energy)}" }
+                                    }
+                                    div { class: "track",
+                                        div { class: "fill", style: "width: {share * 100.0:.1}%",
+                                            div { class: "fillrx", style: "width: {(1.0 - tx_part) * 100.0:.1}%" }
+                                            div { class: "filltx", style: "width: {tx_part * 100.0:.1}%" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Barre de navigation
+            div { class: "bottomnav",
+                span { class: "nav on",
+                    svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
+                        stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round",
+                        path { d: "M20 12a8 8 0 1 1-2.3-5.6" }
+                        polyline { points: "20,3 20,8 15,8" }
+                    }
+                }
+                span { class: "nav",
+                    svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
+                        stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
+                        path { d: "M12 3l8 3v6c0 5-3.4 8.4-8 9.7C7.4 20.4 4 17 4 12V6z" }
+                    }
+                }
+                span { class: "nav",
+                    svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
+                        stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
+                        circle { cx: "12", cy: "13", r: "8" }
+                        polyline { points: "12,9 12,13 15,15" }
+                        line { x1: "9", y1: "2.5", x2: "15", y2: "2.5" }
+                    }
+                }
+                span { class: "nav bellnav",
+                    svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
+                        stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
+                        path { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }
+                        path { d: "M13.7 21a2 2 0 0 1-3.4 0" }
+                    }
+                    span { class: "dot" }
+                }
+                span { class: "nav",
+                    svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
+                        stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round",
+                        line { x1: "4", y1: "7", x2: "20", y2: "7" }
+                        line { x1: "4", y1: "12", x2: "20", y2: "12" }
+                        line { x1: "4", y1: "17", x2: "20", y2: "17" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const CSS: &str = r#"
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body { background: #fff; color: #546e7a;
+  font-family: "Noto Sans", "Cantarell", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; }
+.app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+.topbar { display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 16px 8px; background: #f3fafd; }
+.title { font-size: 21px; font-weight: 600; color: #546e7a; letter-spacing: .2px; }
+.iconbtn { width: 36px; height: 34px; display: flex; align-items: center;
+  justify-content: center; color: #8fa8b8; background: none; border: 0; cursor: pointer; }
+.pill { border: 1px solid #dbe8f0; background: #fff; border-radius: 18px;
+  padding: 4px 12px; display: flex; align-items: center; cursor: pointer; }
+
+.controls { display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 18px 12px; background: #f3fafd; border-bottom: 1px solid #e2eef6; }
+.select { background: none; border: 0; color: #607d8b; font-size: 15px;
+  font-family: inherit; display: flex; align-items: center; gap: 4px; cursor: pointer; }
+
+.chartcard { background: linear-gradient(#f4fafd, #fbfdfe);
+  border-bottom: 1px solid #e6eff5; padding: 6px 12px 0; }
+.datebar { display: flex; align-items: center; gap: 12px; color: #8fa8b8;
+  font-size: 13px; padding: 4px 6px 6px; }
+.bell { display: flex; align-items: center; gap: 5px; }
+.date { flex: 1; text-align: center; font-size: 14px; color: #78909c; }
+.chart { position: relative; height: 208px; padding: 0 4px; }
+.ymax { position: absolute; top: 2px; left: 2px; font-size: 11px; color: #90a4ae; }
+.bars { display: flex; align-items: flex-end; justify-content: space-around;
+  gap: 8px; height: 100%; padding-top: 26px; }
+.bar { flex: 0 0 24px; display: flex; flex-direction: column; justify-content: flex-end;
+  align-items: center; height: 100%; position: relative; }
+.stack { width: 20px; border-radius: 10px; overflow: hidden; display: flex;
+  flex-direction: column; justify-content: flex-end; }
+.stack .rx { background: #29b6f6; width: 100%; }
+.stack .tx { background: #b5e61d; width: 100%; }
+.marker { width: 11px; height: 11px; border-radius: 50%; background: #f4511e;
+  position: absolute; top: 12px; z-index: 2; }
+.xlabels { display: flex; justify-content: space-between; font-size: 11px;
+  color: #90a4ae; padding: 8px 6px 10px; }
+
+.statsrow { display: grid; grid-template-columns: 1fr 1fr 1.2fr 1fr 1fr;
+  align-items: center; padding: 10px 6px; border-bottom: 1px solid #e9f1f6; }
+.stat { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.stat .val { font-size: 14px; color: #546e7a; }
+.ringcell { gap: 0; }
+.ring { display: block; }
+
+.applist { flex: 1; overflow-y: auto; min-height: 60px; }
+.empty { padding: 28px 18px; color: #b0bec5; font-size: 14px; text-align: center; }
+.approw { display: flex; align-items: center; gap: 14px; padding: 11px 16px; }
+.avatar { width: 40px; height: 40px; border-radius: 50%; flex: none; display: flex;
+  align-items: center; justify-content: center; color: #fff; font-size: 16px; font-weight: 600; }
+.appmain { flex: 1; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.appline { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.appname { font-size: 16px; color: #546e7a; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.appval { font-size: 16px; color: #78909c; flex: none; }
+.track { height: 6px; border-radius: 3px; background: #eef4f7; overflow: hidden; }
+.fill { height: 100%; display: flex; min-width: 6px; }
+.fillrx { background: #29b6f6; height: 100%; }
+.filltx { background: #b5e61d; height: 100%; }
+
+.bottomnav { display: flex; align-items: center; justify-content: space-around;
+  padding: 9px 6px 12px; border-top: 1px solid #eef4f7; background: #fff; }
+.nav { color: #90a4ae; display: flex; position: relative; padding: 2px 6px; }
+.nav.on { color: #29b6f6; }
+.dot { position: absolute; top: 0; right: 2px; width: 7px; height: 7px;
+  border-radius: 50%; background: #ff5252; }
+"#;

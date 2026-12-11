@@ -8,3 +8,6 @@ venv/
 *events.jsonl
 known_apps.json
 .events.old.jsonl
+
+# Rust
+network-monitor-ui/target/

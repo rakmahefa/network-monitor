@@ -1,0 +1,298 @@
+//! Collecte des données : vnstat, trafic par application, interfaces.
+
+use serde_json::Value;
+use std::collections::HashMap;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use std::io::{BufRead, BufReader};
+
+pub const HELPER: &str = "/usr/lib/ksysguard/ksgrd_network_helper";
+const MONTHS: [&str; 12] = [
+    "janvier", "février", "mars", "avril", "mai", "juin",
+    "juillet", "août", "septembre", "octobre", "novembre", "décembre",
+];
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Bucket {
+    pub label: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct AppUse {
+    pub name: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Snapshot {
+    pub iface: String,
+    pub date_label: String,
+    pub bins: Vec<Bucket>,
+    pub months: Vec<Bucket>,
+    pub period_rx: u64,
+    pub period_tx: u64,
+    pub apps: Vec<AppUse>,
+}
+
+impl Snapshot {
+    pub fn period_total(&self) -> u64 {
+        self.period_rx + self.period_tx
+    }
+}
+
+pub fn fmt_bytes(value: u64) -> String {
+    let v = value as f64;
+    if v >= 1e9 {
+        format!("{:.2} GB", v / 1e9)
+    } else if v >= 1e7 {
+        format!("{:.1} MB", v / 1e6)
+    } else if v >= 1e6 {
+        format!("{:.2} MB", v / 1e6)
+    } else if v >= 1e3 {
+        format!("{:.0} KB", v / 1e3)
+    } else {
+        format!("{value} B")
+    }
+    .replace('.', ",")
+}
+
+fn vnstat(period: &str) -> Option<Value> {
+    let out = Command::new("vnstat").args(["--json", period]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+fn interfaces(data: &Value) -> Vec<(String, Value)> {
+    data.get("interfaces")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| Some((item.get("name")?.as_str()?.to_string(), item.clone())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Trafic des dernières 24 h, regroupé en tranches de 3 h (8 barres).
+fn bins_24h(data: &Value) -> Vec<Bucket> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let cutoff = now - 24 * 3600;
+
+    let mut points: Vec<(i64, u64, u64, i64)> = Vec::new();
+    for (_, iface) in interfaces(data) {
+        let entries = iface["traffic"]["hour"].as_array().cloned().unwrap_or_default();
+        for entry in entries {
+            let ts = entry["timestamp"].as_i64().unwrap_or(0);
+            if ts < cutoff {
+                continue;
+            }
+            points.push((
+                ts,
+                entry["rx"].as_u64().unwrap_or(0),
+                entry["tx"].as_u64().unwrap_or(0),
+                entry["time"]["hour"].as_i64().unwrap_or(0),
+            ));
+        }
+    }
+    points.sort_by_key(|point| point.0);
+
+    let mut bins = Vec::new();
+    for chunk in points.chunks(3) {
+        let rx = chunk.iter().map(|point| point.1).sum();
+        let tx = chunk.iter().map(|point| point.2).sum();
+        bins.push(Bucket { label: format!("{:02}h", chunk[0].3), rx, tx });
+    }
+    bins
+}
+
+/// Trafic par mois (12 derniers), agrégé sur toutes les interfaces.
+fn monthly(data: &Value) -> Vec<Bucket> {
+    let mut merged: HashMap<i64, (String, u64, u64)> = HashMap::new();
+    for (_, iface) in interfaces(data) {
+        let entries = iface["traffic"]["month"].as_array().cloned().unwrap_or_default();
+        for entry in entries {
+            let ts = entry["timestamp"].as_i64().unwrap_or(0);
+            let month = entry["date"]["month"].as_i64().unwrap_or(1) as usize;
+            let short = MONTHS
+                .get(month.saturating_sub(1))
+                .copied()
+                .unwrap_or("")
+                .chars()
+                .take(4)
+                .collect::<String>();
+            let slot = merged.entry(ts).or_insert((short, 0, 0));
+            slot.1 += entry["rx"].as_u64().unwrap_or(0);
+            slot.2 += entry["tx"].as_u64().unwrap_or(0);
+        }
+    }
+    let mut list: Vec<(i64, Bucket)> = merged
+        .into_iter()
+        .map(|(ts, (label, rx, tx))| (ts, Bucket { label, rx, tx }))
+        .collect();
+    list.sort_by_key(|(ts, _)| *ts);
+    list.into_iter().map(|(_, b)| b).collect()
+}
+
+fn day_totals(data: &Value) -> (u64, u64, String) {
+    let mut rx = 0;
+    let mut tx = 0;
+    let mut label = String::new();
+    for (_, iface) in interfaces(data) {
+        let entries = iface["traffic"]["day"].as_array().cloned().unwrap_or_default();
+        if let Some(today) = entries.last() {
+            rx += today["rx"].as_u64().unwrap_or(0);
+            tx += today["tx"].as_u64().unwrap_or(0);
+            if label.is_empty() {
+                let day = today["date"]["day"].as_u64().unwrap_or(1);
+                let month = today["date"]["month"].as_u64().unwrap_or(1) as usize;
+                let name = MONTHS.get(month.saturating_sub(1)).copied().unwrap_or("");
+                label = format!("{day} {name}");
+            }
+        }
+    }
+    (rx, tx, label)
+}
+
+fn primary_interface() -> String {
+    if let Some(data) = vnstat("d") {
+        if let Some((name, _)) = interfaces(&data).into_iter().next() {
+            return name;
+        }
+    }
+    let out = Command::new("ip").args(["-o", "-4", "route", "show", "default"]).output();
+    if let Ok(out) = out {
+        let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(pos) = text.find("dev ") {
+            let rest = &text[pos + 4..];
+            if let Some(name) = rest.split_whitespace().next() {
+                return name.to_string();
+            }
+        }
+    }
+    "réseau".to_string()
+}
+
+fn process_name(pid: u32) -> Option<String> {
+    if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+        if let Some(name) = path.file_name() {
+            let name = name.to_string_lossy().trim_start_matches("(deleted)").to_string();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+/// Lit en continu la sortie du helper KDE : chaque ligne est un delta par PID.
+fn read_helper(totals: Arc<Mutex<HashMap<String, (u64, u64)>>>) {
+    let child = Command::new(HELPER)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(_) => {
+            std::thread::sleep(Duration::from_secs(20));
+            return;
+        }
+    };
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            let parts: Vec<&str> = line.split('|').collect();
+            if parts.len() < 7 || parts[1] != "PID" {
+                continue;
+            }
+            let (Ok(pid), Ok(rx), Ok(tx)) = (
+                parts[2].parse::<u32>(),
+                parts[4].parse::<u64>(),
+                parts[6].parse::<u64>(),
+            ) else {
+                continue;
+            };
+            if rx == 0 && tx == 0 {
+                continue;
+            }
+            let Some(name) = process_name(pid) else { continue };
+            if rx + tx < 1024 {
+                continue;
+            }
+            let mut guard = totals.lock().unwrap();
+            let slot = guard.entry(name).or_insert((0, 0));
+            slot.0 += rx;
+            slot.1 += tx;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn collect(apps: &Arc<Mutex<HashMap<String, (u64, u64)>>>) -> Snapshot {
+    let day = vnstat("d");
+    let (_, _, date_label) = day
+        .as_ref()
+        .map(day_totals)
+        .unwrap_or((0, 0, String::new()));
+
+    let bins = vnstat("h").map(|data| bins_24h(&data)).unwrap_or_default();
+    let period_rx = bins.iter().map(|bin| bin.rx).sum();
+    let period_tx = bins.iter().map(|bin| bin.tx).sum();
+
+    let mut months = vnstat("m").map(|data| monthly(&data)).unwrap_or_default();
+    if months.len() > 12 {
+        months = months.split_off(months.len() - 12);
+    }
+
+    let mut list: Vec<AppUse> = apps
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(name, (rx, tx))| AppUse { name: name.clone(), rx: *rx, tx: *tx })
+        .collect();
+    list.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
+    list.truncate(6);
+
+    Snapshot {
+        iface: primary_interface(),
+        date_label,
+        bins,
+        months,
+        period_rx,
+        period_tx,
+        apps: list,
+    }
+}
+
+/// Démarre les fils de collecte ; l'état partagé est mis à jour toutes les 5 s.
+pub fn spawn() -> Arc<Mutex<Snapshot>> {
+    let state = Arc::new(Mutex::new(Snapshot::default()));
+    let apps: Arc<Mutex<HashMap<String, (u64, u64)>>> = Arc::new(Mutex::new(HashMap::new()));
+
+    let helper_apps = apps.clone();
+    std::thread::spawn(move || loop {
+        read_helper(helper_apps.clone());
+        std::thread::sleep(Duration::from_secs(5));
+    });
+
+    let shared = state.clone();
+    std::thread::spawn(move || loop {
+        let snapshot = collect(&apps);
+        *shared.lock().unwrap() = snapshot;
+        std::thread::sleep(Duration::from_secs(5));
+    });
+
+    state
+}
