@@ -97,6 +97,20 @@ pub struct Snapshot {
     pub attr_tx: u64,
     /// Heure du premier relevé de la session (HH:MM).
     pub since_label: String,
+    /// Applications agrégées sur la période choisie dans l'onglet Applications.
+    pub apps_period: Vec<AppUse>,
+    /// Nombre total d'applications sur la période (la liste peut être coupée).
+    pub apps_period_total: usize,
+    /// Nombre de jours de la période : 1, 7 ou 30.
+    pub apps_period_days: i64,
+    /// Nombre de jours réellement mesurés dans la période.
+    pub apps_period_covered: usize,
+    pub apps_period_label: String,
+    /// Trafic non attribué sur la période.
+    pub apps_period_other_rx: u64,
+    pub apps_period_other_tx: u64,
+    /// Trafic attribué aux applications sur la période.
+    pub apps_period_attr: u64,
 }
 
 impl Snapshot {
@@ -175,6 +189,16 @@ fn state_dir() -> PathBuf {
 fn totals_path() -> PathBuf {
     state_dir().join("app-totals.json")
 }
+
+fn days_path() -> PathBuf {
+    state_dir().join("app-days.json")
+}
+
+/// Jours conservés dans l'archive des applications.
+const KEEP_DAYS: usize = 30;
+
+/// Archive des jours passés : jour (AAAA-MM-JJ) -> application -> (rx, tx).
+type Archive = BTreeMap<String, HashMap<String, (u64, u64)>>;
 
 fn events_path() -> PathBuf {
     state_dir().join("events.jsonl")
@@ -332,6 +356,22 @@ fn load_store() -> AppStore {
         return store;
     };
     if value["day"].as_str() != Some(store.day.as_str()) {
+        // Fichier d'un autre jour : on l'archive avant de repartir de zéro.
+        let mut old: HashMap<String, (u64, u64)> = HashMap::new();
+        if let Some(map) = value["apps"].as_object() {
+            for (name, entry) in map {
+                old.insert(
+                    name.clone(),
+                    (
+                        entry["rx"].as_u64().unwrap_or(0),
+                        entry["tx"].as_u64().unwrap_or(0),
+                    ),
+                );
+            }
+        }
+        if let Some(day) = value["day"].as_str() {
+            archive_day(day, &old);
+        }
         return store;
     }
     if let Some(map) = value["apps"].as_object() {
@@ -355,6 +395,91 @@ fn load_store() -> AppStore {
     }
     store.saved = sum_of(&store.totals);
     store
+}
+
+/// Lit `app-days.json` : les jours passés et leurs applications.
+fn read_archive() -> Archive {
+    let mut archive = Archive::new();
+    let Ok(text) = std::fs::read_to_string(days_path()) else {
+        return archive;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return archive;
+    };
+    let Some(days) = value["days"].as_object() else {
+        return archive;
+    };
+    for (day, apps) in days {
+        let mut map: HashMap<String, (u64, u64)> = HashMap::new();
+        if let Some(apps) = apps.as_object() {
+            for (name, entry) in apps {
+                let rx = entry["rx"].as_u64().unwrap_or(0);
+                let tx = entry["tx"].as_u64().unwrap_or(0);
+                if rx + tx > 0 {
+                    map.insert(name.clone(), (rx, tx));
+                }
+            }
+        }
+        if !map.is_empty() {
+            archive.insert(day.clone(), map);
+        }
+    }
+    archive
+}
+
+fn write_archive(archive: &Archive) {
+    let mut days = serde_json::Map::new();
+    for (day, apps) in archive {
+        let mut map = serde_json::Map::new();
+        for (name, (rx, tx)) in apps {
+            map.insert(name.clone(), serde_json::json!({ "rx": rx, "tx": tx }));
+        }
+        days.insert(day.clone(), Value::Object(map));
+    }
+    let doc = serde_json::json!({ "version": 1, "days": days });
+
+    let path = days_path();
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, doc.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// Ajoute un jour à l'archive et ne garde que les 30 derniers jours.
+fn archive_day(day: &str, totals: &HashMap<String, (u64, u64)>) {
+    if day.len() != 10 || totals.is_empty() {
+        return;
+    }
+    let mut archive = read_archive();
+    let apps = archive.entry(day.to_string()).or_default();
+    for (name, (rx, tx)) in totals {
+        let slot = apps.entry(name.clone()).or_insert((0, 0));
+        slot.0 += rx;
+        slot.1 += tx;
+    }
+    while archive.len() > KEEP_DAYS {
+        let Some(oldest) = archive.keys().next().cloned() else { break };
+        archive.remove(&oldest);
+    }
+    write_archive(&archive);
+}
+
+/// Change de jour : archive le jour écoulé, puis repart de zéro.
+fn roll_day(guard: &mut AppStore) {
+    if guard.day == today() {
+        return;
+    }
+    archive_day(&guard.day, &guard.totals);
+    guard.day = today();
+    guard.totals.clear();
+    guard.saved = 0;
+    guard.started = false;
+    guard.started_at.clear();
 }
 
 fn save_store(store: &AppStore) {
@@ -576,10 +701,7 @@ fn read_helper(store: Arc<Mutex<AppStore>>) {
                 continue;
             }
             let mut guard = store.lock().unwrap();
-            if guard.day != today() {
-                guard.day = today();
-                guard.totals.clear();
-            }
+            roll_day(&mut guard);
             let slot = guard.totals.entry(name).or_insert((0, 0));
             slot.0 += rx;
             slot.1 += tx;
@@ -653,12 +775,7 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
         String,
     ) = {
         let mut guard = store.lock().unwrap();
-        if guard.day != today() {
-            guard.day = today();
-            guard.totals.clear();
-            guard.saved = 0;
-            guard.started = false;
-        }
+        roll_day(&mut guard);
         let mut dirty = false;
         if !guard.started {
             guard.start_rx = day_all.0;
@@ -691,6 +808,59 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
         (apps, orx, otx, arx, atx, guard.started_at.clone())
     };
 
+    // ---- Période de l'onglet Applications : 1, 7 ou 30 jours ----
+    let period = view.apps_period.max(1);
+    let day_uses = day_list(&points);
+    let mut per_apps: HashMap<String, (u64, u64)> = list
+        .iter()
+        .map(|app| (app.name.clone(), (app.rx, app.tx)))
+        .collect();
+    let mut per_attr = attr_rx + attr_tx;
+    let mut per_other_rx = other_rx;
+    let mut per_other_tx = other_tx;
+    let mut covered = 1usize;
+    if period > 1 {
+        let archive = read_archive();
+        for (day, apps) in archive.iter().rev() {
+            if covered >= period as usize {
+                break;
+            }
+            // Un jour sans historique vnstat ne peut pas être réconcilié.
+            let Some(use_day) = day_uses.iter().find(|item| &item.day == day) else {
+                continue;
+            };
+            let (arx, atx) = sums(apps);
+            per_attr += arx + atx;
+            per_other_rx += use_day.rx.saturating_sub(arx);
+            per_other_tx += use_day.tx.saturating_sub(atx);
+            for (name, (rx, tx)) in apps {
+                let slot = per_apps.entry(name.clone()).or_insert((0, 0));
+                slot.0 += rx;
+                slot.1 += tx;
+            }
+            covered += 1;
+        }
+    }
+    let mut apps_period: Vec<AppUse> = per_apps
+        .into_iter()
+        .map(|(name, (rx, tx))| AppUse { name, rx, tx, icon: None })
+        .collect();
+    apps_period.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
+    let apps_period_total = apps_period.len();
+    apps_period.truncate(24);
+    for app in &mut apps_period {
+        app.icon = icons::data_uri(&app.name);
+    }
+    let apps_period_label = if period <= 1 {
+        "Aujourd'hui".to_string()
+    } else if covered >= period as usize {
+        format!("{period} derniers jours")
+    } else if covered == 1 {
+        "1 jour mesuré".to_string()
+    } else {
+        format!("{covered} jours mesurés")
+    };
+
     list.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
     let apps_total = list.len();
     list.truncate(24);
@@ -704,7 +874,7 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
 
     Snapshot {
         alerts_list,
-        days: day_list(&points),
+        days: day_uses,
         links: links(),
         firewall: system_firewall(),
         other_rx,
@@ -712,6 +882,14 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
         attr_rx,
         attr_tx,
         since_label,
+        apps_period,
+        apps_period_total,
+        apps_period_days: period,
+        apps_period_covered: covered,
+        apps_period_label,
+        apps_period_other_rx: per_other_rx,
+        apps_period_other_tx: per_other_tx,
+        apps_period_attr: per_attr,
         iface: only
             .clone()
             .or_else(|| ifaces.first().cloned())
@@ -735,6 +913,8 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
 pub struct View {
     pub day_offset: i64,
     pub iface: Option<String>,
+    /// Période de l'onglet Applications, en jours : 1, 7 ou 30.
+    pub apps_period: i64,
 }
 
 /// État partagé entre l'interface et les fils de collecte.

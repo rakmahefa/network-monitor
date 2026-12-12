@@ -133,9 +133,9 @@ fn OtherRow(other_rx: u64, other_tx: u64, top: u64, since: String) -> Element {
     }
     let share = (energy as f64 / top.max(1) as f64).clamp(0.04, 1.0);
     let tx_part = other_tx as f64 / energy as f64;
-    let when = if since.is_empty() { "le lancement".to_string() } else { since.clone() };
+    let scope = if since.is_empty() { "aujourd'hui".to_string() } else { since.clone() };
     let tip = format!(
-        "Trafic non attribué : total du jour (vnstat, toutes interfaces) moins le trafic des applications, depuis {when}. Système, noyau et processus trop courts."
+        "Trafic non attribué ({scope}) : total vnstat, toutes interfaces, moins le trafic des applications. Système, noyau et processus trop courts."
     );
     let track_tip = format!(
         "{:.0} % envoyé, {:.0} % reçu",
@@ -324,9 +324,9 @@ fn App() -> Element {
         .take(if needle.is_empty() { 6 } else { 24 })
         .cloned()
         .collect();
-    // Liste complète pour la page Applications (24 au plus).
+    // Liste complète pour la page Applications (période choisie, 24 au plus).
     let all_apps: Vec<data::AppUse> = snapshot
-        .apps
+        .apps_period
         .iter()
         .filter(|app| needle.is_empty() || app.name.to_lowercase().contains(&needle))
         .take(24)
@@ -364,6 +364,23 @@ fn App() -> Element {
 
     // Trafic attribué aux applications : base de la part de chaque application.
     let attributed = snapshot.attributed().max(1);
+    // Liste affichée par la page détail : celle de l'onglet courant.
+    let displayed_apps: Vec<data::AppUse> = if current_tab == "applications" {
+        snapshot.apps_period.clone()
+    } else {
+        snapshot.apps.clone()
+    };
+    let displayed_attr = if current_tab == "applications" {
+        snapshot.apps_period_attr.max(1)
+    } else {
+        attributed
+    };
+    let displayed_top = displayed_apps
+        .iter()
+        .map(|app| app.rx + app.tx)
+        .max()
+        .unwrap_or(0)
+        .max(1);
     let since_note = if snapshot.since_label.is_empty() {
         String::new()
     } else {
@@ -374,14 +391,19 @@ fn App() -> Element {
     } else {
         format!("depuis {}", snapshot.since_label)
     };
+    let detail_scope = if current_tab == "applications" {
+        snapshot.apps_period_label.clone()
+    } else {
+        since_short.clone()
+    };
 
     // Page détail d'une application : rang, parts et volumes du trafic attribué.
     let app_page = open_app().and_then(|name| {
-        let rank = snapshot.apps.iter().position(|app| app.name == name)?;
-        let app = &snapshot.apps[rank];
+        let rank = displayed_apps.iter().position(|app| app.name == name)?;
+        let app = &displayed_apps[rank];
         let energy = app.rx + app.tx;
-        let share = energy as f64 / attributed as f64 * 100.0;
-        let biggest = energy as f64 / top_app as f64 * 100.0;
+        let share = energy as f64 / displayed_attr as f64 * 100.0;
+        let biggest = energy as f64 / displayed_top as f64 * 100.0;
         Some((
             app.name.clone(),
             app.icon.clone(),
@@ -435,6 +457,21 @@ fn App() -> Element {
     } else {
         format!("{apps_title} {since_note}")
     };
+    // Échelle de la liste de l'onglet Applications (période choisie).
+    let top_period = snapshot
+        .apps_period
+        .iter()
+        .map(|app| app.rx + app.tx)
+        .max()
+        .unwrap_or(0)
+        .max(snapshot.apps_period_other_rx + snapshot.apps_period_other_tx)
+        .max(1);
+    let period_sub = format!(
+        "{} · {} application{}",
+        snapshot.apps_period_label,
+        snapshot.apps_period_total,
+        if snapshot.apps_period_total > 1 { "s" } else { "" }
+    );
 
     rsx! {
         style { dangerous_inner_html: CSS }
@@ -461,7 +498,7 @@ fn App() -> Element {
                             div { class: "avatar", style: "background: {avatar_color(&name)}", "{monogram(&name)}" }
                         }
                         div { class: "detailname", "{name}" }
-                        div { class: "detaildate", "{since_short}" }
+                        div { class: "detaildate", "{detail_scope}" }
                     }
                     div { class: "detailgrid",
                         div { class: "dcell",
@@ -491,7 +528,7 @@ fn App() -> Element {
                         }
                     }
                     div { class: "detailnote",
-                        "Ces chiffres couvrent le trafic mesuré {since_note} (premier relevé de la session). Le graphique, lui, couvre le jour affiché. L'historique par application n'existe pas encore : le helper KDE ne donne que l'instant présent."
+                        "Chiffres mesurés en local pour « {detail_scope} ». Le helper KDE ne donne que l'instant présent : chaque jour mesuré est enregistré dans app-days.json et gardé 30 jours. Le graphique, lui, couvre le jour affiché."
                     }
                 }
             }
@@ -792,8 +829,12 @@ fn App() -> Element {
             div { class: "applist",
                 AppList { apps: visible.clone(), top: top_app, empty: empty_preview.clone(),
                     on_open: move |name| open_app.set(Some(name)) }
-                OtherRow { other_rx: snapshot.other_rx, other_tx: snapshot.other_tx,
-                    top: top_app, since: snapshot.since_label.clone() }
+                OtherRow { other_rx: snapshot.other_rx, other_tx: snapshot.other_tx, top: top_app,
+                    since: if snapshot.since_label.is_empty() {
+                        String::new()
+                    } else {
+                        format!("depuis {}", snapshot.since_label)
+                    } }
             }
             if snapshot.day_offset > 0 {
                 div { class: "note",
@@ -934,15 +975,32 @@ fn App() -> Element {
                 div { class: "tabpage",
                     div { class: "pagehead",
                         span { class: "pagetitle", "Applications" }
-                        span { class: "pagesub", "{apps_title}" }
+                        span { class: "pagesub", "{period_sub}" }
                     }
-                    AppList { apps: all_apps.clone(), top: top_app,
+                    div { class: "perchips",
+                        for (days, text) in [("1", "Aujourd'hui"), ("7", "7 jours"), ("30", "30 jours")] {
+                            {
+                                let view_chip = view.clone();
+                                let on = snapshot.apps_period_days.to_string() == days;
+                                rsx! {
+                                    button { class: if on { "chip on" } else { "chip" },
+                                        "title": "Période de la liste des applications : {text}",
+                                        onclick: move |_| {
+                                            view_chip.lock().unwrap().apps_period = days.parse().unwrap_or(1);
+                                        },
+                                        "{text}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    AppList { apps: all_apps.clone(), top: top_period,
                         empty: "Aucune application ne correspond.".to_string(),
                         on_open: move |name| open_app.set(Some(name)) }
-                    OtherRow { other_rx: snapshot.other_rx, other_tx: snapshot.other_tx,
-                        top: top_app, since: snapshot.since_label.clone() }
+                    OtherRow { other_rx: snapshot.apps_period_other_rx, other_tx: snapshot.apps_period_other_tx,
+                        top: top_period, since: snapshot.apps_period_label.clone() }
                     div { class: "note",
-                        "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que le helper KDE n'attribue à personne : système, noyau et processus trop courts."
+                        "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que le helper KDE n'attribue à personne : système, noyau et processus trop courts. L'historique par application est gardé 30 jours."
                     }
                 }
             }
@@ -1119,7 +1177,10 @@ body { background: #fff; color: #546e7a;
 .kvrow:last-child { border-bottom: 0; }
 .kk { color: #90a4ae; font-size: 13px; }
 .chip { font-size: 12px; padding: 3px 9px; border-radius: 10px; background: #f0f4f7;
-  color: #78909c; }
+  color: #78909c; border: 0; font-family: inherit; }
+.perchips { display: flex; gap: 8px; padding: 2px 16px 10px; }
+.perchips .chip { padding: 5px 12px; cursor: pointer; }
+.perchips .chip:hover { color: #0288d1; }
 .chip.on { background: #eaf6d9; color: #6d8a00; }
 .linkrow { display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 10px 16px; font-size: 14px; color: #546e7a; border-bottom: 1px solid #f4f8fb; }

@@ -57,8 +57,7 @@ Données affichées :
   `events.jsonl` (le point rouge de la barre du bas suit le même chiffre) ;
 - portée des chiffres : le graphique, l'anneau et les colonnes ↓/↑ couvrent le
   **jour affiché** ; les applications indiquent leur heure de départ
-  (« depuis 13:00 ») et la page Applications affiche « 8 applications suivies
-  depuis 13:00 » ; la part de chaque application est calculée sur le trafic
+  (« depuis 13:00 ») ; la part de chaque application est calculée sur le trafic
   attribué, pas sur le total du jour ;
 - aide au survol sur les icônes, les barres, les chiffres et les applications ;
 - bouton **Jour / Mois** pour changer l'échelle du graphique ;
@@ -77,12 +76,17 @@ La barre du bas a cinq onglets, un seul actif à la fois (icône bleue et nom en
 - **Historique** : totaux par jour (historique horaire de vnstat) et par mois ;
   un clic sur un jour l'affiche dans le graphique ;
 - **Alertes** : journal du démon pour le jour affiché (heure, type, valeurs) ;
-- **Applications** : liste complète filtrée par la recherche, même page détail.
+- **Applications** : liste complète filtrée par la recherche, même page détail,
+  avec un **sélecteur de période** (`Aujourd'hui`, `7 jours`, `30 jours`) qui
+  additionne les jours mesurés ; la ligne **Autre** de ces périodes est calculée
+  de la même façon que pour le jour en cours.
 
-Les totaux par application viennent de `ksgrd_network_helper`. Ils sont écrits
-dans `$XDG_STATE_HOME/glasswire-companion/app-totals.json` (par défaut
-`~/.local/state/glasswire-companion/`) et rechargés au lancement : la liste
-continue donc d'un lancement à l'autre et repart de zéro au changement de jour.
+Les totaux par application viennent de `ksgrd_network_helper`. Le jour en cours
+est écrit dans `$XDG_STATE_HOME/glasswire-companion/app-totals.json` (par défaut
+`~/.local/state/glasswire-companion/`) et rechargé au lancement. Au changement
+de jour, le jour écoulé passe dans `app-days.json`, qui garde **30 jours** ;
+l'onglet Applications les additionne. Un jour sans archive n'est pas compté
+dans la période (le titre indique alors « N jours mesurés »).
 
 ## Installation
 
