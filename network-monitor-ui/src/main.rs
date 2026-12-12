@@ -72,6 +72,7 @@ fn App() -> Element {
     let mut query = use_signal(String::new);
     let mut show_rx = use_signal(|| true);
     let mut show_tx = use_signal(|| true);
+    let mut selected_bin = use_signal(|| None::<usize>);
 
     use_future(move || {
         let shared = handle.snap.clone();
@@ -158,7 +159,25 @@ fn App() -> Element {
     );
 
     let search_class = if search_open() { "iconbtn on" } else { "iconbtn" };
-    let view_prev = view.clone();
+
+    // Détail de la tranche choisie en cliquant une barre.
+    let bin_pick: Option<(String, u64, u64, u64, String)> = selected_bin().and_then(|index| {
+        buckets.get(index).map(|bucket| {
+            let start: u32 = bucket.label.trim_end_matches('h').parse().unwrap_or(0);
+            let title = if bucket.label.ends_with('h') {
+                format!("Tranche {:02}:00 → {:02}:00", start, (start + 3) % 24)
+            } else {
+                bucket.label.clone()
+            };
+            let energy = bucket.rx + bucket.tx;
+            let share = if total > 0 {
+                energy as f64 / total as f64 * 100.0
+            } else {
+                0.0
+            };
+            (title, bucket.rx, bucket.tx, energy, format!("{share:.0} %"))
+        })
+    });    let view_prev = view.clone();
     let view_next = view.clone();
     let view_all = view.clone();
     let can_go_back = snapshot.day_offset < snapshot.max_offset;
@@ -339,8 +358,13 @@ fn App() -> Element {
                                     fmt_bytes(bucket.rx),
                                     fmt_bytes(bucket.tx)
                                 );
-                                rsx! {
-                                    div { class: "bar", "title": "{row}",
+                                                                rsx! {
+                                    button { class: if Some(index) == selected_bin() { "bar on" } else { "bar" },
+                                        "title": "{row}",
+                                        onclick: move |_| {
+                                            let current = selected_bin();
+                                            selected_bin.set(if current == Some(index) { None } else { Some(index) });
+                                        },
                                         if Some(index) == peak && energy > 0 {
                                             div { class: "marker", "title": "Pic de la période" }
                                         }
@@ -383,6 +407,24 @@ fn App() -> Element {
                         },
                         span { class: "swatch tx" }
                         "Envoyé"
+                    }
+                }
+            }
+
+            if let Some((bin_title, bin_rx, bin_tx, bin_total, bin_share)) = bin_pick {
+                div { class: "bininfo",
+                    div { class: "binhead",
+                        span { class: "bintitle", "{bin_title}" }
+                        button { class: "binclose", "title": "Fermer le détail",
+                            onclick: move |_| selected_bin.set(None),
+                            "×"
+                        }
+                    }
+                    div { class: "binvals",
+                        span { class: "rx", "Reçu {fmt_bytes(bin_rx)}" }
+                        span { class: "tx", "Envoyé {fmt_bytes(bin_tx)}" }
+                        span { "Total {fmt_bytes(bin_total)}" }
+                        span { class: "share", "{bin_share} de la période" }
                     }
                 }
             }
@@ -609,7 +651,21 @@ body { background: #fff; color: #546e7a;
 .bars { display: flex; align-items: flex-end; justify-content: space-around;
   gap: 8px; height: 100%; padding-top: 26px; }
 .bar { flex: 0 0 24px; display: flex; flex-direction: column; justify-content: flex-end;
-  align-items: center; height: 100%; position: relative; }
+  align-items: center; height: 100%; position: relative; background: none; border: 0;
+  padding: 0; cursor: pointer; }
+.bar.on .stack { outline: 2px solid #ffb74d; outline-offset: 2px; }
+.bininfo { display: flex; flex-direction: column; gap: 5px; padding: 9px 16px 10px;
+  background: #f7fbfd; border-bottom: 1px solid #e6eff5; font-size: 13px;
+  color: #607d8b; }
+.binhead { display: flex; align-items: center; justify-content: space-between; }
+.bintitle { font-weight: 600; color: #455a64; }
+.binclose { background: none; border: 0; font-size: 18px; line-height: 1; padding: 0 2px;
+  color: #90a4ae; cursor: pointer; }
+.binclose:hover { color: #546e7a; }
+.binvals { display: flex; flex-wrap: wrap; gap: 14px; }
+.binvals .rx { color: #0298d8; }
+.binvals .tx { color: #7f9c00; }
+.binvals .share { color: #90a4ae; }
 .stack { width: 20px; border-radius: 10px; overflow: hidden; display: flex;
   flex-direction: column; justify-content: flex-end; }
 .stack .rx { background: #29b6f6; width: 100%; }
