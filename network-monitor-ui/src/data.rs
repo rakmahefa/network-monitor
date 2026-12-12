@@ -1,11 +1,16 @@
 //! Collecte des données : vnstat, trafic par application, interfaces.
+//!
+//! Les totaux par application sont conservés d'un lancement à l'autre dans
+//! `$XDG_STATE_HOME/glasswire-companion/app-totals.json`.
 
+use crate::icons;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use std::io::{BufRead, BufReader};
 
 pub const HELPER: &str = "/usr/lib/ksysguard/ksgrd_network_helper";
 const MONTHS: [&str; 12] = [
@@ -25,6 +30,8 @@ pub struct AppUse {
     pub name: String,
     pub rx: u64,
     pub tx: u64,
+    /// Icône réelle du thème d'icônes, sous forme d'URI `data:`.
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -59,6 +66,94 @@ pub fn fmt_bytes(value: u64) -> String {
     }
     .replace('.', ",")
 }
+
+// ---------------------------------------------------------------- persistance
+
+/// Totaux par application, remis à zéro au changement de jour.
+struct AppStore {
+    day: String,
+    totals: HashMap<String, (u64, u64)>,
+    /// Somme déjà écrite sur disque, pour éviter les écritures inutiles.
+    saved: u64,
+}
+
+impl Default for AppStore {
+    fn default() -> Self {
+        Self { day: today(), totals: HashMap::new(), saved: 0 }
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+fn totals_path() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/state"));
+    base.join("glasswire-companion").join("app-totals.json")
+}
+
+fn today() -> String {
+    let out = Command::new("date").arg("+%F").output();
+    match out {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        _ => String::new(),
+    }
+}
+
+fn sum_of(totals: &HashMap<String, (u64, u64)>) -> u64 {
+    totals.values().map(|(rx, tx)| rx + tx).sum()
+}
+
+fn load_store() -> AppStore {
+    let mut store = AppStore::default();
+    let Ok(text) = std::fs::read_to_string(totals_path()) else {
+        return store;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return store;
+    };
+    if value["day"].as_str() != Some(store.day.as_str()) {
+        return store;
+    }
+    if let Some(map) = value["apps"].as_object() {
+        for (name, entry) in map {
+            let rx = entry["rx"].as_u64().unwrap_or(0);
+            let tx = entry["tx"].as_u64().unwrap_or(0);
+            if rx + tx > 0 {
+                store.totals.insert(name.clone(), (rx, tx));
+            }
+        }
+    }
+    store.saved = sum_of(&store.totals);
+    store
+}
+
+fn save_store(store: &AppStore) {
+    let mut apps = serde_json::Map::new();
+    for (name, (rx, tx)) in &store.totals {
+        apps.insert(name.clone(), serde_json::json!({ "rx": rx, "tx": tx }));
+    }
+    let doc = serde_json::json!({
+        "version": 1,
+        "day": store.day,
+        "apps": apps,
+    });
+
+    let path = totals_path();
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, doc.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+// --------------------------------------------------------------------- vnstat
 
 fn vnstat(period: &str) -> Option<Value> {
     let out = Command::new("vnstat").args(["--json", period]).output().ok()?;
@@ -197,7 +292,7 @@ fn process_name(pid: u32) -> Option<String> {
 }
 
 /// Lit en continu la sortie du helper KDE : chaque ligne est un delta par PID.
-fn read_helper(totals: Arc<Mutex<HashMap<String, (u64, u64)>>>) {
+fn read_helper(store: Arc<Mutex<AppStore>>) {
     let child = Command::new(HELPER)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -230,8 +325,12 @@ fn read_helper(totals: Arc<Mutex<HashMap<String, (u64, u64)>>>) {
             if rx + tx < 1024 {
                 continue;
             }
-            let mut guard = totals.lock().unwrap();
-            let slot = guard.entry(name).or_insert((0, 0));
+            let mut guard = store.lock().unwrap();
+            if guard.day != today() {
+                guard.day = today();
+                guard.totals.clear();
+            }
+            let slot = guard.totals.entry(name).or_insert((0, 0));
             slot.0 += rx;
             slot.1 += tx;
         }
@@ -240,7 +339,7 @@ fn read_helper(totals: Arc<Mutex<HashMap<String, (u64, u64)>>>) {
     let _ = child.wait();
 }
 
-fn collect(apps: &Arc<Mutex<HashMap<String, (u64, u64)>>>) -> Snapshot {
+fn collect(store: &Arc<Mutex<AppStore>>) -> Snapshot {
     let day = vnstat("d");
     let (_, _, date_label) = day
         .as_ref()
@@ -256,14 +355,36 @@ fn collect(apps: &Arc<Mutex<HashMap<String, (u64, u64)>>>) -> Snapshot {
         months = months.split_off(months.len() - 12);
     }
 
-    let mut list: Vec<AppUse> = apps
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(name, (rx, tx))| AppUse { name: name.clone(), rx: *rx, tx: *tx })
-        .collect();
+    let mut list: Vec<AppUse> = {
+        let mut guard = store.lock().unwrap();
+        if guard.day != today() {
+            guard.day = today();
+            guard.totals.clear();
+            guard.saved = 0;
+        }
+        let sum = sum_of(&guard.totals);
+        if sum != guard.saved {
+            save_store(&guard);
+            guard.saved = sum;
+        }
+
+        guard
+            .totals
+            .iter()
+            .map(|(name, (rx, tx))| AppUse {
+                name: name.clone(),
+                rx: *rx,
+                tx: *tx,
+                icon: None,
+            })
+            .collect()
+    };
+
     list.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
     list.truncate(6);
+    for app in &mut list {
+        app.icon = icons::data_uri(&app.name);
+    }
 
     Snapshot {
         iface: primary_interface(),
@@ -279,17 +400,17 @@ fn collect(apps: &Arc<Mutex<HashMap<String, (u64, u64)>>>) -> Snapshot {
 /// Démarre les fils de collecte ; l'état partagé est mis à jour toutes les 5 s.
 pub fn spawn() -> Arc<Mutex<Snapshot>> {
     let state = Arc::new(Mutex::new(Snapshot::default()));
-    let apps: Arc<Mutex<HashMap<String, (u64, u64)>>> = Arc::new(Mutex::new(HashMap::new()));
+    let store = Arc::new(Mutex::new(load_store()));
 
-    let helper_apps = apps.clone();
+    let helper_store = store.clone();
     std::thread::spawn(move || loop {
-        read_helper(helper_apps.clone());
+        read_helper(helper_store.clone());
         std::thread::sleep(Duration::from_secs(5));
     });
 
     let shared = state.clone();
     std::thread::spawn(move || loop {
-        let snapshot = collect(&apps);
+        let snapshot = collect(&store);
         *shared.lock().unwrap() = snapshot;
         std::thread::sleep(Duration::from_secs(5));
     });

@@ -42,12 +42,15 @@ Données affichées :
   de la période marqué d'un point orange ;
 - anneau central : volume de la période, part reçue en bleu, part envoyée en vert ;
 - colonnes ↓ / ↑, partage (0 B par défaut), volume du mois ;
-- applications triées par trafic, barre proportionnelle à la plus grosse app ;
+- applications triées par trafic, avec leur vraie icône prise dans le thème
+  d'icônes (repli sur une pastille à initiale quand l'icône manque), barre
+  proportionnelle à la plus grosse app ;
 - bouton **Jour / Mois** pour changer l'échelle du graphique.
 
-Les totaux par application viennent de `ksgrd_network_helper` et sont cumulés
-pendant la session : ils repartent de zéro à chaque lancement (l'historique par
-application n'est pas encore persisté).
+Les totaux par application viennent de `ksgrd_network_helper`. Ils sont écrits
+dans `$XDG_STATE_HOME/glasswire-companion/app-totals.json` (par défaut
+`~/.local/state/glasswire-companion/`) et rechargés au lancement : la liste
+continue donc d'un lancement à l'autre et repart de zéro au changement de jour.
 
 ## Installation
 

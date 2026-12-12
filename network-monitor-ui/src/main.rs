@@ -6,6 +6,7 @@ use dioxus::prelude::*;
 use std::time::Duration;
 
 mod data;
+mod icons;
 use data::{fmt_bytes, Snapshot};
 
 const CHART_H: f64 = 168.0;
@@ -300,7 +301,13 @@ fn App() -> Element {
                         let tx_part = if energy > 0 { app.tx as f64 / energy as f64 } else { 0.0 };
                         rsx! {
                             div { class: "approw",
-                                div { class: "avatar", style: "background: {avatar_color(&app.name)}", "{monogram(&app.name)}" }
+                                if let Some(icon) = app.icon.clone() {
+                                    div { class: "avatar icon",
+                                        img { class: "appicon", src: "{icon}", alt: "{app.name}" }
+                                    }
+                                } else {
+                                    div { class: "avatar", style: "background: {avatar_color(&app.name)}", "{monogram(&app.name)}" }
+                                }
                                 div { class: "appmain",
                                     div { class: "appline",
                                         span { class: "appname", "{app.name}" }
@@ -417,6 +424,8 @@ body { background: #fff; color: #546e7a;
 .approw { display: flex; align-items: center; gap: 14px; padding: 11px 16px; }
 .avatar { width: 40px; height: 40px; border-radius: 50%; flex: none; display: flex;
   align-items: center; justify-content: center; color: #fff; font-size: 16px; font-weight: 600; }
+.avatar.icon { background: #f2f8fb; }
+.appicon { width: 28px; height: 28px; object-fit: contain; display: block; }
 .appmain { flex: 1; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .appline { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .appname { font-size: 16px; color: #546e7a; overflow: hidden; text-overflow: ellipsis;
