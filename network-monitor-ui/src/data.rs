@@ -442,26 +442,11 @@ fn label_from_date(day: &str) -> String {
     format!("{date} {name}")
 }
 
-/// Trafic des dernières 24 h, regroupé en tranches de 3 h (8 barres).
-fn bins_24h(points: &[HourPoint]) -> Vec<Bucket> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let cutoff = now - 24 * 3600;
-
-    let recent: Vec<&HourPoint> = points.iter().filter(|point| point.2 >= cutoff).collect();
-    recent
-        .chunks(3)
-        .map(|chunk| Bucket {
-            label: format!("{:02}h", chunk[0].1),
-            rx: chunk.iter().map(|point| point.3).sum(),
-            tx: chunk.iter().map(|point| point.4).sum(),
-        })
-        .collect()
-}
-
-/// Trafic d'un jour passé, en tranches fixes de 3 h (8 barres).
+/// Trafic d'un jour, en tranches fixes de 3 h (8 barres).
+///
+/// Les tranches sont calées sur l'horloge (00 h, 03 h…) et non sur le nombre
+/// de points : vnstat omet les heures sans trafic, donc un regroupement par
+/// nombre de points décale les barres et leurs étiquettes.
 fn bins_for_day(points: &[HourPoint], day: &str) -> Vec<Bucket> {
     let mut bins: Vec<Bucket> = (0..8)
         .map(|slot| Bucket { label: format!("{:02}h", slot * 3), rx: 0, tx: 0 })
@@ -634,11 +619,7 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
         .cloned()
         .unwrap_or_default();
 
-    let bins = if offset == 0 {
-        bins_24h(&points)
-    } else {
-        bins_for_day(&points, &target)
-    };
+    let bins = bins_for_day(&points, &target);
     let period_rx = bins.iter().map(|bin| bin.rx).sum();
     let period_tx = bins.iter().map(|bin| bin.tx).sum();
 

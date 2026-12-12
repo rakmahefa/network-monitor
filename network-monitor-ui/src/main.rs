@@ -292,7 +292,11 @@ fn App() -> Element {
 
     let x_labels: Vec<String> = if buckets.is_empty() {
         vec!["—".to_string()]
+    } else if mode() == "Jour" {
+        // Huit tranches fixes : chaque barre a son heure, l'axe ne bouge plus.
+        buckets.iter().map(|bucket| time_label(&bucket.label)).collect()
     } else {
+        // Mois : cinq étiquettes réparties sur la période.
         let last = buckets.len() - 1;
         let mut labels: Vec<String> = Vec::new();
         for index in 0..5 {

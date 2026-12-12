@@ -38,9 +38,10 @@ les suivantes prennent moins d'une minute. Le rendu est une fenêtre de
 
 Données affichées :
 
-- barres des **24 dernières heures**, regroupées en tranches de 3 h, avec le pic
-  de la période marqué d'un point orange ; un clic sur une barre ouvre le détail
-  de la tranche (reçu, envoyé, total, part de la période) ;
+- barres du **jour affiché**, en huit tranches fixes de 3 h (00 h → 21 h),
+  calées sur l'horloge comme dans l'historique ; le pic de la période est marqué
+  d'un point orange ; un clic sur une barre ouvre le détail de la tranche (reçu,
+  envoyé, total, part de la période) ;
 - anneau central : volume de la période, part reçue en bleu, part envoyée en vert ;
 - légende **Reçu / Envoyé** sous le graphique : un clic masque une série et
   l'échelle se recalcule sur l'autre ;
