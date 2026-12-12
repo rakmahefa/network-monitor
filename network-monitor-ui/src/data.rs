@@ -89,11 +89,29 @@ pub struct Snapshot {
     pub days: Vec<DayUse>,
     pub links: Vec<Link>,
     pub firewall: Firewall,
+    /// Trafic du jour que le helper KDE n'attribue à aucune application.
+    pub other_rx: u64,
+    pub other_tx: u64,
+    /// Trafic attribué aux applications depuis le premier relevé.
+    pub attr_rx: u64,
+    pub attr_tx: u64,
+    /// Heure du premier relevé de la session (HH:MM).
+    pub since_label: String,
 }
 
 impl Snapshot {
     pub fn period_total(&self) -> u64 {
         self.period_rx + self.period_tx
+    }
+
+    /// Trafic non attribué (système, noyau, processus trop courts).
+    pub fn other_total(&self) -> u64 {
+        self.other_rx + self.other_tx
+    }
+
+    /// Trafic attribué aux applications depuis le premier relevé.
+    pub fn attributed(&self) -> u64 {
+        self.attr_rx + self.attr_tx
     }
 }
 
@@ -121,11 +139,25 @@ struct AppStore {
     totals: HashMap<String, (u64, u64)>,
     /// Somme déjà écrite sur disque, pour éviter les écritures inutiles.
     saved: u64,
+    /// Totaux vnstat du jour au premier relevé : base du calcul « Autre ».
+    start_rx: u64,
+    start_tx: u64,
+    started: bool,
+    /// Heure locale du premier relevé (HH:MM).
+    started_at: String,
 }
 
 impl Default for AppStore {
     fn default() -> Self {
-        Self { day: today(), totals: HashMap::new(), saved: 0 }
+        Self {
+            day: today(),
+            totals: HashMap::new(),
+            saved: 0,
+            start_rx: 0,
+            start_tx: 0,
+            started: false,
+            started_at: String::new(),
+        }
     }
 }
 
@@ -276,6 +308,21 @@ fn sum_of(totals: &HashMap<String, (u64, u64)>) -> u64 {
     totals.values().map(|(rx, tx)| rx + tx).sum()
 }
 
+fn sums(totals: &HashMap<String, (u64, u64)>) -> (u64, u64) {
+    totals
+        .values()
+        .fold((0, 0), |(rx, tx), (r, t)| (rx + r, tx + t))
+}
+
+/// Heure locale au format HH:MM.
+fn clock() -> String {
+    let out = Command::new("date").arg("+%H:%M").output();
+    match out {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        _ => String::new(),
+    }
+}
+
 fn load_store() -> AppStore {
     let mut store = AppStore::default();
     let Ok(text) = std::fs::read_to_string(totals_path()) else {
@@ -296,6 +343,16 @@ fn load_store() -> AppStore {
             }
         }
     }
+    // Un fichier écrit par une version plus ancienne n'a pas de base vnstat.
+    if let (Some(start_rx), Some(start_tx)) = (
+        value["start_rx"].as_u64(),
+        value["start_tx"].as_u64(),
+    ) {
+        store.start_rx = start_rx;
+        store.start_tx = start_tx;
+        store.started = true;
+        store.started_at = value["since"].as_str().unwrap_or("").to_string();
+    }
     store.saved = sum_of(&store.totals);
     store
 }
@@ -306,8 +363,11 @@ fn save_store(store: &AppStore) {
         apps.insert(name.clone(), serde_json::json!({ "rx": rx, "tx": tx }));
     }
     let doc = serde_json::json!({
-        "version": 1,
+        "version": 2,
         "day": store.day,
+        "since": store.started_at,
+        "start_rx": store.start_rx,
+        "start_tx": store.start_tx,
         "apps": apps,
     });
 
@@ -598,20 +658,45 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
         months = months.split_off(months.len() - 12);
     }
 
-    let mut list: Vec<AppUse> = {
+    // Total du jour, toutes interfaces : base du calcul du trafic non attribué.
+    let day_all = vnstat("d")
+        .map(|data| day_totals(&data, None))
+        .unwrap_or((0, 0, String::new()));
+
+    let (mut list, other_rx, other_tx, attr_rx, attr_tx, since_label): (
+        Vec<AppUse>,
+        u64,
+        u64,
+        u64,
+        u64,
+        String,
+    ) = {
         let mut guard = store.lock().unwrap();
         if guard.day != today() {
             guard.day = today();
             guard.totals.clear();
             guard.saved = 0;
+            guard.started = false;
+        }
+        let mut dirty = false;
+        if !guard.started {
+            guard.start_rx = day_all.0;
+            guard.start_tx = day_all.1;
+            guard.started = true;
+            guard.started_at = clock();
+            dirty = true;
         }
         let sum = sum_of(&guard.totals);
-        if sum != guard.saved {
+        if dirty || sum != guard.saved {
             save_store(&guard);
             guard.saved = sum;
         }
 
-        guard
+        let (arx, atx) = sums(&guard.totals);
+        let orx = day_all.0.saturating_sub(guard.start_rx).saturating_sub(arx);
+        let otx = day_all.1.saturating_sub(guard.start_tx).saturating_sub(atx);
+
+        let apps: Vec<AppUse> = guard
             .totals
             .iter()
             .map(|(name, (rx, tx))| AppUse {
@@ -620,7 +705,9 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
                 tx: *tx,
                 icon: None,
             })
-            .collect()
+            .collect();
+
+        (apps, orx, otx, arx, atx, guard.started_at.clone())
     };
 
     list.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
@@ -639,6 +726,11 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
         days: day_list(&points),
         links: links(),
         firewall: system_firewall(),
+        other_rx,
+        other_tx,
+        attr_rx,
+        attr_tx,
+        since_label,
         iface: only
             .clone()
             .or_else(|| ifaces.first().cloned())

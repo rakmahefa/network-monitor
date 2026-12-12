@@ -124,6 +124,46 @@ fn AppList(
     }
 }
 
+/// Ligne « Autre » : trafic du jour que le helper n'attribue à aucune application.
+#[component]
+fn OtherRow(other_rx: u64, other_tx: u64, top: u64, since: String) -> Element {
+    let energy = other_rx + other_tx;
+    if energy == 0 {
+        return rsx! {};
+    }
+    let share = (energy as f64 / top.max(1) as f64).clamp(0.04, 1.0);
+    let tx_part = other_tx as f64 / energy as f64;
+    let when = if since.is_empty() { "le lancement".to_string() } else { since.clone() };
+    let tip = format!(
+        "Trafic non attribué : total du jour (vnstat, toutes interfaces) moins le trafic des applications, depuis {when}. Système, noyau et processus trop courts."
+    );
+    let track_tip = format!(
+        "{:.0} % envoyé, {:.0} % reçu",
+        tx_part * 100.0,
+        (1.0 - tx_part) * 100.0
+    );
+    rsx! {
+        div { class: "approw static", "title": "{tip}",
+            div { class: "avatar", style: "background: #90a4ae", "A" }
+            div { class: "appmain",
+                div { class: "appline",
+                    span { class: "appname", "Autre" }
+                    span { class: "appval",
+                        "title": "Reçu {fmt_bytes(other_rx)} · envoyé {fmt_bytes(other_tx)}",
+                        "{fmt_bytes(energy)}"
+                    }
+                }
+                div { class: "track", "title": "{track_tip}",
+                    div { class: "fill", style: "width: {share * 100.0:.1}%",
+                        div { class: "fillrx", style: "width: {(1.0 - tx_part) * 100.0:.1}%" }
+                        div { class: "filltx", style: "width: {tx_part * 100.0:.1}%" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Barre du bas : cinq onglets, un seul actif.
 #[component]
 fn Nav(tab: String, alerts: usize, alert_tip: String, onpick: EventHandler<String>) -> Element {
@@ -216,12 +256,14 @@ fn App() -> Element {
 
     let snapshot = snap();
     let total = snapshot.period_total();
+    // Échelle des barres : la plus grosse application ou « Autre ».
     let top_app = snapshot
         .apps
         .iter()
         .map(|app| app.rx + app.tx)
         .max()
         .unwrap_or(0)
+        .max(snapshot.other_total())
         .max(1);
 
     let buckets = if mode() == "Mois" {
@@ -731,6 +773,8 @@ fn App() -> Element {
             div { class: "applist",
                 AppList { apps: visible.clone(), top: top_app, empty: empty_preview.clone(),
                     on_open: move |name| open_app.set(Some(name)) }
+                OtherRow { other_rx: snapshot.other_rx, other_tx: snapshot.other_tx,
+                    top: top_app, since: snapshot.since_label.clone() }
             }
             }
 
@@ -871,8 +915,10 @@ fn App() -> Element {
                     AppList { apps: all_apps.clone(), top: top_app,
                         empty: "Aucune application ne correspond.".to_string(),
                         on_open: move |name| open_app.set(Some(name)) }
+                    OtherRow { other_rx: snapshot.other_rx, other_tx: snapshot.other_tx,
+                        top: top_app, since: snapshot.since_label.clone() }
                     div { class: "note",
-                        "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang)."
+                        "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que le helper KDE n'attribue à personne : système, noyau et processus trop courts."
                     }
                 }
             }
@@ -988,6 +1034,7 @@ body { background: #fff; color: #546e7a;
 .empty { padding: 28px 18px; color: #b0bec5; font-size: 14px; text-align: center; }
 .approw { display: flex; align-items: center; gap: 14px; padding: 11px 16px;
   cursor: pointer; }
+.approw.static { cursor: default; border-top: 1px solid #eef4f7; }
 .detailpage { position: fixed; inset: 0; z-index: 20; background: #fff;
   display: flex; flex-direction: column; overflow-y: auto; }
 .detailbar { display: flex; align-items: center; gap: 10px; padding: 12px 14px 8px;

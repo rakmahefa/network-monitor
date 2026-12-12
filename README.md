@@ -49,6 +49,9 @@ Données affichées :
   d'icônes (repli sur une pastille à initiale quand l'icône manque), barre
   proportionnelle à la plus grosse app ; un clic ouvre la page **détail de
   l'application** (total, reçu, envoyé, part de la période, rang) ;
+- ligne **Autre** en fin de liste : trafic du jour vu par vnstat (toutes
+  interfaces) que le helper KDE n'attribue à aucune application — système,
+  noyau et processus trop courts — avec son volume et sa barre ;
 - cloche du graphique : nombre d'alertes du démon pour le jour affiché, lu dans
   `events.jsonl` (le point rouge de la barre du bas suit le même chiffre) ;
 - aide au survol sur les icônes, les barres, les chiffres et les applications ;
