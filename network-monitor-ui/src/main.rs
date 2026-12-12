@@ -70,6 +70,8 @@ fn App() -> Element {
     let mut iface_menu = use_signal(|| false);
     let mut search_open = use_signal(|| false);
     let mut query = use_signal(String::new);
+    let mut show_rx = use_signal(|| true);
+    let mut show_tx = use_signal(|| true);
 
     use_future(move || {
         let shared = handle.snap.clone();
@@ -97,16 +99,17 @@ fn App() -> Element {
     } else {
         snapshot.bins.clone()
     };
-    let max = buckets
-        .iter()
-        .map(|bucket| bucket.rx + bucket.tx)
-        .max()
-        .unwrap_or(0)
-        .max(1);
+    // Une série masquée par la légende ne compte plus dans l'échelle.
+    let rx_on = show_rx();
+    let tx_on = show_tx();
+    let energy_of = |bucket: &data::Bucket| -> u64 {
+        (if rx_on { bucket.rx } else { 0 }) + (if tx_on { bucket.tx } else { 0 })
+    };
+    let max = buckets.iter().map(energy_of).max().unwrap_or(0).max(1);
     let peak = buckets
         .iter()
         .enumerate()
-        .max_by_key(|(_, bucket)| bucket.rx + bucket.tx)
+        .max_by_key(|(_, bucket)| energy_of(bucket))
         .map(|(index, _)| index);
 
     let (ring_value, ring_unit) = split_amount(&fmt_bytes(total));
@@ -318,13 +321,13 @@ fn App() -> Element {
                     div { class: "bars",
                         for (index, bucket) in buckets.iter().enumerate() {
                             {
-                                let energy = bucket.rx + bucket.tx;
+                                let energy = energy_of(bucket);
                                 let height = if energy == 0 {
                                     2.0
                                 } else {
                                     ((energy as f64 / max as f64) * CHART_H).max(6.0)
                                 };
-                                let tx_height = if energy > 0 {
+                                let tx_height = if energy > 0 && tx_on {
                                     height * bucket.tx as f64 / energy as f64
                                 } else {
                                     0.0
@@ -354,6 +357,32 @@ fn App() -> Element {
                 div { class: "xlabels",
                     for label in x_labels.iter() {
                         span { "{label}" }
+                    }
+                }
+                div { class: "legend",
+                    button { class: if rx_on { "legbtn" } else { "legbtn off" },
+                        "title": "Afficher ou masquer le trafic reçu (bleu)",
+                        onclick: move |_| {
+                            let now = show_rx();
+                            if now && !show_tx() {
+                                return;
+                            }
+                            show_rx.set(!now);
+                        },
+                        span { class: "swatch rx" }
+                        "Reçu"
+                    }
+                    button { class: if tx_on { "legbtn" } else { "legbtn off" },
+                        "title": "Afficher ou masquer le trafic envoyé (vert)",
+                        onclick: move |_| {
+                            let now = show_tx();
+                            if now && !show_rx() {
+                                return;
+                            }
+                            show_tx.set(!now);
+                        },
+                        span { class: "swatch tx" }
+                        "Envoyé"
                     }
                 }
             }
@@ -587,8 +616,17 @@ body { background: #fff; color: #546e7a;
 .stack .tx { background: #b5e61d; width: 100%; }
 .marker { width: 11px; height: 11px; border-radius: 50%; background: #f4511e;
   position: absolute; top: 12px; z-index: 2; }
+.legend { display: flex; gap: 18px; justify-content: center; padding: 2px 0 9px; }
+.legbtn { background: none; border: 0; font-family: inherit; font-size: 12px;
+  color: #607d8b; display: flex; align-items: center; gap: 6px; cursor: pointer;
+  padding: 2px 4px; border-radius: 6px; }
+.legbtn:hover { background: #eef7fc; }
+.legbtn.off { opacity: .45; text-decoration: line-through; }
+.swatch { width: 10px; height: 10px; border-radius: 3px; }
+.swatch.rx { background: #29b6f6; }
+.swatch.tx { background: #b5e61d; }
 .xlabels { display: flex; justify-content: space-between; font-size: 11px;
-  color: #90a4ae; padding: 8px 6px 10px; }
+  color: #90a4ae; padding: 8px 6px 2px; }
 
 .statsrow { display: grid; grid-template-columns: 1fr 1fr 1.2fr 1fr 1fr;
   align-items: center; padding: 10px 6px; border-bottom: 1px solid #e9f1f6; }
