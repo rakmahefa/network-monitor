@@ -61,6 +61,133 @@ fn time_label(label: &str) -> String {
     label.to_string()
 }
 
+/// Ligne d'application, réutilisée par l'aperçu et par la page Applications.
+#[component]
+fn AppList(
+    apps: Vec<data::AppUse>,
+    top: u64,
+    empty: String,
+    on_open: EventHandler<String>,
+) -> Element {
+    rsx! {
+        if apps.is_empty() {
+            div { class: "empty", "{empty}" }
+        }
+        for app in apps.iter() {
+            {
+                let energy = app.rx + app.tx;
+                let share = (energy as f64 / top as f64).clamp(0.04, 1.0);
+                let tx_part = if energy > 0 { app.tx as f64 / energy as f64 } else { 0.0 };
+                let track_tip = format!(
+                    "{:.0} % envoyé, {:.0} % reçu",
+                    tx_part * 100.0,
+                    (1.0 - tx_part) * 100.0
+                );
+                let app_tip = format!(
+                    "{} · reçu {} · envoyé {} · {:.0} % du plus gros usage",
+                    app.name,
+                    fmt_bytes(app.rx),
+                    fmt_bytes(app.tx),
+                    share * 100.0
+                );
+                let pick = app.name.clone();
+                let tip_name = app.name.clone();
+                rsx! {
+                    div { class: "approw", "title": "{app_tip}",
+                        onclick: move |_| on_open.call(pick.clone()),
+                        if let Some(icon) = app.icon.clone() {
+                            div { class: "avatar icon",
+                                img { class: "appicon", src: "{icon}", alt: "{tip_name}", "title": "{tip_name}" }
+                            }
+                        } else {
+                            div { class: "avatar", style: "background: {avatar_color(&app.name)}", "{monogram(&app.name)}" }
+                        }
+                        div { class: "appmain",
+                            div { class: "appline",
+                                span { class: "appname", "title": "{app.name}", "{app.name}" }
+                                span { class: "appval",
+                                    "title": "Reçu {fmt_bytes(app.rx)} · envoyé {fmt_bytes(app.tx)}",
+                                    "{fmt_bytes(energy)}"
+                                }
+                            }
+                            div { class: "track", "title": "{track_tip}",
+                                div { class: "fill", style: "width: {share * 100.0:.1}%",
+                                    div { class: "fillrx", style: "width: {(1.0 - tx_part) * 100.0:.1}%" }
+                                    div { class: "filltx", style: "width: {tx_part * 100.0:.1}%" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Barre du bas : cinq onglets, un seul actif.
+#[component]
+fn Nav(tab: String, alerts: usize, alert_tip: String, onpick: EventHandler<String>) -> Element {
+    let cls = |key: &str| if tab == key { "nav on" } else { "nav" };
+    rsx! {
+        div { class: "bottomnav",
+            button { class: cls("apercu"),
+                "title": "Vue d'ensemble : graphique, chiffres et applications",
+                onclick: move |_| onpick.call("apercu".to_string()),
+                svg { view_box: "0 0 24 24", width: "24", height: "24", fill: "none",
+                    stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round",
+                    path { d: "M20 12a8 8 0 1 1-2.3-5.6" }
+                    polyline { points: "20,3 20,8 15,8" }
+                }
+                span { class: "navlabel", "Aperçu" }
+            }
+            button { class: cls("pare-feu"),
+                "title": "Pare-feu et interfaces, en lecture seule",
+                onclick: move |_| onpick.call("pare-feu".to_string()),
+                svg { view_box: "0 0 24 24", width: "24", height: "24", fill: "none",
+                    stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
+                    path { d: "M12 3l8 3v6c0 5-3.4 8.4-8 9.7C7.4 20.4 4 17 4 12V6z" }
+                }
+                span { class: "navlabel", "Pare-feu" }
+            }
+            button { class: cls("historique"),
+                "title": "Historique par jour et par mois",
+                onclick: move |_| onpick.call("historique".to_string()),
+                svg { view_box: "0 0 24 24", width: "24", height: "24", fill: "none",
+                    stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
+                    circle { cx: "12", cy: "13", r: "8" }
+                    polyline { points: "12,9 12,13 15,15" }
+                    line { x1: "9", y1: "2.5", x2: "15", y2: "2.5" }
+                }
+                span { class: "navlabel", "Historique" }
+            }
+            button { class: cls("alertes"),
+                "title": "{alert_tip}",
+                onclick: move |_| onpick.call("alertes".to_string()),
+                svg { view_box: "0 0 24 24", width: "24", height: "24", fill: "none",
+                    stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
+                    path { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }
+                    path { d: "M13.7 21a2 2 0 0 1-3.4 0" }
+                }
+                if alerts > 0 {
+                    span { class: "dot" }
+                }
+                span { class: "navlabel", "Alertes" }
+            }
+            button { class: cls("applications"),
+                "title": "Applications : liste complète et détail",
+                onclick: move |_| onpick.call("applications".to_string()),
+                svg { view_box: "0 0 24 24", width: "24", height: "24", fill: "none",
+                    stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round",
+                    line { x1: "4", y1: "7", x2: "20", y2: "7" }
+                    line { x1: "4", y1: "12", x2: "20", y2: "12" }
+                    line { x1: "4", y1: "17", x2: "20", y2: "17" }
+                }
+                span { class: "navlabel", "Applications" }
+            }
+        }
+    }
+}
+
 #[component]
 fn App() -> Element {
     let handle = use_hook(data::spawn);
@@ -74,6 +201,7 @@ fn App() -> Element {
     let mut show_tx = use_signal(|| true);
     let mut selected_bin = use_signal(|| None::<usize>);
     let mut open_app = use_signal(|| None::<String>);
+    let mut tab = use_signal(|| "apercu".to_string());
 
     use_future(move || {
         let shared = handle.snap.clone();
@@ -150,6 +278,15 @@ fn App() -> Element {
         .take(if needle.is_empty() { 6 } else { 24 })
         .cloned()
         .collect();
+    // Liste complète pour la page Applications (24 au plus).
+    let all_apps: Vec<data::AppUse> = snapshot
+        .apps
+        .iter()
+        .filter(|app| needle.is_empty() || app.name.to_lowercase().contains(&needle))
+        .take(24)
+        .cloned()
+        .collect();
+
     let ring_title = format!(
         "{} au total — reçu {} ({:.0} %), envoyé {} ({:.0} %)",
         fmt_bytes(total),
@@ -160,6 +297,24 @@ fn App() -> Element {
     );
 
     let search_class = if search_open() { "iconbtn on" } else { "iconbtn" };
+
+    // Onglet affiché dans la barre du bas.
+    let current_tab = tab();
+    let apps_tab = current_tab == "apercu" || current_tab == "applications";
+    let wall_state = match snapshot.firewall.state.as_str() {
+        "active" => "actif",
+        "inactive" => "inactif",
+        "failed" => "en échec",
+        "activating" => "démarrage",
+        "" => "non détecté",
+        other => other,
+    };
+    let wall_active = snapshot.firewall.state == "active";
+    let empty_preview = if needle.is_empty() {
+        "En attente du trafic par application…".to_string()
+    } else {
+        "Aucune application ne correspond.".to_string()
+    };
 
     // Page détail d'une application : rang, parts et volumes de la période.
     let app_page = open_app().and_then(|name| {
@@ -282,6 +437,7 @@ fn App() -> Element {
 
             // En-tête
             div { class: "topbar",
+                if apps_tab {
                 button { class: "{search_class}", aria_label: "Rechercher",
                     "title": "Rechercher une application",
                     onclick: move |_| {
@@ -297,6 +453,9 @@ fn App() -> Element {
                         line { x1: "16.5", y1: "16.5", x2: "21", y2: "21" }
                     }
                 }
+                } else {
+                    span { class: "iconbtn", "title": "La recherche filtre les applications : ouvrez l'onglet Applications" }
+                }
                 div { class: "title", "title": "Network Monitor — trafic réseau", "Network Monitor" }
                 button { class: "pill", aria_label: "Activité", "title": "Activité réseau en direct",
                     svg { view_box: "0 0 48 24", width: "42", height: "22", fill: "none",
@@ -307,7 +466,7 @@ fn App() -> Element {
                 }
             }
 
-            if search_open() {
+            if search_open() && apps_tab {
                 div { class: "searchbar",
                     input {
                         class: "searchinput",
@@ -329,6 +488,7 @@ fn App() -> Element {
                 }
             }
 
+            if current_tab == "apercu" {
             // Sélecteurs
             div { class: "controls",
                 button { class: "select", "title": "Période du graphique : jour ou mois", onclick: move |_| {
@@ -567,107 +727,159 @@ fn App() -> Element {
                 }
             }
 
-            // Applications
+            // Applications de l'aperçu
             div { class: "applist",
-                if visible.is_empty() {
-                    div { class: "empty",
-                        if needle.is_empty() {
-                            "En attente du trafic par application…"
-                        } else {
-                            "Aucune application ne correspond."
+                AppList { apps: visible.clone(), top: top_app, empty: empty_preview.clone(),
+                    on_open: move |name| open_app.set(Some(name)) }
+            }
+            }
+
+            // Onglet Pare-feu (lecture seule)
+            if current_tab == "pare-feu" {
+                div { class: "tabpage",
+                    div { class: "pagehead",
+                        span { class: "pagetitle", "Pare-feu" }
+                        span { class: "ro", "title": "Cette page ne change aucune règle", "lecture seule" }
+                    }
+                    div { class: "notice",
+                        "Cette page lit l'état du système. Elle ne modifie aucune règle et ne demande aucun droit d'administrateur."
+                    }
+                    div { class: "secthead", "Pare-feu du système" }
+                    div { class: "kvgrid",
+                        div { class: "kvrow", "title": "Gestionnaire de pare-feu trouvé par systemctl",
+                            span { class: "kk", "Gestionnaire" }
+                            span {
+                                if snapshot.firewall.manager.is_empty() { "aucun" } else { "{snapshot.firewall.manager}" }
+                            }
+                        }
+                        div { class: "kvrow", "title": "État renvoyé par systemctl is-active",
+                            span { class: "kk", "État" }
+                            span { class: if wall_active { "chip on" } else { "chip" }, "{wall_state}" }
                         }
                     }
+                    div { class: "secthead", "Interfaces réseau" }
+                    if snapshot.links.is_empty() {
+                        div { class: "empty", "Aucune interface lue." }
+                    }
+                    for link in snapshot.links.iter() {
+                        div { class: "linkrow",
+                            "title": "Interface {link.name} — état {link.state}",
+                            span { class: "linkname", "{link.name}" }
+                            span { class: if link.state == "UP" { "chip on" } else { "chip" }, "{link.state}" }
+                        }
+                    }
+                    div { class: "note",
+                        "Les règles se modifient dans le module Pare-feu de Plasma ou avec l'outil du système (firewalld, ufw, nftables)."
+                    }
                 }
-                for app in visible.iter() {
-                    {
-                        let energy = app.rx + app.tx;
-                        let share = (energy as f64 / top_app as f64).clamp(0.04, 1.0);
-                        let tx_part = if energy > 0 { app.tx as f64 / energy as f64 } else { 0.0 };
-                        let track_tip = format!(
-                            "{:.0} % envoyé, {:.0} % reçu",
-                            tx_part * 100.0,
-                            (1.0 - tx_part) * 100.0
-                        );
-                        let open_name = app.name.clone();
-                        let app_tip = format!(
-                            "{} · reçu {} · envoyé {} · {:.0} % du plus gros usage",
-                            app.name,
-                            fmt_bytes(app.rx),
-                            fmt_bytes(app.tx),
-                            share * 100.0
-                        );
-                        rsx! {
-                            div { class: "approw", "title": "{app_tip}",
-                                onclick: move |_| open_app.set(Some(open_name.clone())),
-                                if let Some(icon) = app.icon.clone() {
-                                    div { class: "avatar icon",
-                                        img { class: "appicon", src: "{icon}", alt: "{app.name}", "title": "{app.name}" }
-                                    }
-                                } else {
-                                    div { class: "avatar", style: "background: {avatar_color(&app.name)}", "{monogram(&app.name)}" }
-                                }
-                                div { class: "appmain",
-                                    div { class: "appline",
-                                        span { class: "appname", "title": "{app.name}", "{app.name}" }
-                                        span { class: "appval",
-                                            "title": "Reçu {fmt_bytes(app.rx)} · envoyé {fmt_bytes(app.tx)}",
-                                            "{fmt_bytes(energy)}"
-                                        }
-                                    }
-                                    div { class: "track", "title": "{track_tip}",
-                                        div { class: "fill", style: "width: {share * 100.0:.1}%",
-                                            div { class: "fillrx", style: "width: {(1.0 - tx_part) * 100.0:.1}%" }
-                                            div { class: "filltx", style: "width: {tx_part * 100.0:.1}%" }
-                                        }
+            }
+
+            // Onglet Historique
+            if current_tab == "historique" {
+                div { class: "tabpage",
+                    div { class: "pagehead",
+                        span { class: "pagetitle", "Historique" }
+                        span { class: "pagesub", "{snapshot.date_label}" }
+                    }
+                    div { class: "secthead", "Jours" }
+                    if snapshot.days.is_empty() {
+                        div { class: "empty", "Aucun historique horaire." }
+                    }
+                    for (index, day) in snapshot.days.iter().enumerate() {
+                        {
+                            let total = day.rx + day.tx;
+                            let on = index as i64 == snapshot.day_offset;
+                            let view_day = view.clone();
+                            let tip = if on {
+                                "Jour affiché dans le graphique".to_string()
+                            } else {
+                                format!("Afficher {} dans le graphique", day.label)
+                            };
+                            rsx! {
+                                button {
+                                    class: if on { "dayrow on" } else { "dayrow" },
+                                    "title": "{tip}",
+                                    onclick: move |_| {
+                                        view_day.lock().unwrap().day_offset = index as i64;
+                                        tab.set("apercu".to_string());
+                                    },
+                                    span { class: "dayname", "{day.label}" }
+                                    span { class: "dayval",
+                                        span { class: "rx", "↓ {fmt_bytes(day.rx)}" }
+                                        span { class: "tx", "↑ {fmt_bytes(day.tx)}" }
+                                        span { class: "tot", "{fmt_bytes(total)}" }
                                     }
                                 }
                             }
                         }
                     }
+                    div { class: "secthead", "Mois" }
+                    if snapshot.months.is_empty() {
+                        div { class: "empty", "Aucun historique mensuel." }
+                    }
+                    for month in snapshot.months.iter().rev() {
+                        div { class: "dayrow static",
+                            "title": "Total de {month.label} : {fmt_bytes(month.rx + month.tx)}",
+                            span { class: "dayname", "{month.label}" }
+                            span { class: "dayval",
+                                span { class: "rx", "↓ {fmt_bytes(month.rx)}" }
+                                span { class: "tx", "↑ {fmt_bytes(month.tx)}" }
+                                span { class: "tot", "{fmt_bytes(month.rx + month.tx)}" }
+                            }
+                        }
+                    }
+                    div { class: "note",
+                        "Les jours viennent de l'historique horaire de vnstat, les mois de vnstat --json m."
+                    }
+                }
+            }
+
+            // Onglet Alertes
+            if current_tab == "alertes" {
+                div { class: "tabpage",
+                    div { class: "pagehead",
+                        span { class: "pagetitle", "Alertes" }
+                        span { class: "pagesub", "{snapshot.date_label}" }
+                    }
+                    div { class: "notice", "{alert_title} — journal du démon glasswire-alertd." }
+                    if snapshot.alerts_list.is_empty() {
+                        div { class: "empty", "Aucune alerte enregistrée ce jour." }
+                    }
+                    for alert in snapshot.alerts_list.iter() {
+                        div { class: "alertrow",
+                            "title": "{alert.kind} à {alert.time} · {alert.detail}",
+                            span { class: "atime", "{alert.time}" }
+                            div { class: "abody",
+                                span { class: "akind", "{alert.kind}" }
+                                span { class: "adetail", "{alert.detail}" }
+                            }
+                        }
+                    }
+                    div { class: "note",
+                        "Fichier lu : ~/.local/state/glasswire-companion/events.jsonl. Les flèches du graphique changent aussi le jour affiché ici."
+                    }
+                }
+            }
+
+            // Onglet Applications
+            if current_tab == "applications" {
+                div { class: "tabpage",
+                    div { class: "pagehead",
+                        span { class: "pagetitle", "Applications" }
+                        span { class: "pagesub", "{apps_title}" }
+                    }
+                    AppList { apps: all_apps.clone(), top: top_app,
+                        empty: "Aucune application ne correspond.".to_string(),
+                        on_open: move |name| open_app.set(Some(name)) }
+                    div { class: "note",
+                        "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang)."
+                    }
                 }
             }
 
             // Barre de navigation
-            div { class: "bottomnav",
-                span { class: "nav on", "title": "Vue d'ensemble",
-                    svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
-                        stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round",
-                        path { d: "M20 12a8 8 0 1 1-2.3-5.6" }
-                        polyline { points: "20,3 20,8 15,8" }
-                    }
-                }
-                span { class: "nav", "title": "Pare-feu — non géré par cette application",
-                    svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
-                        stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
-                        path { d: "M12 3l8 3v6c0 5-3.4 8.4-8 9.7C7.4 20.4 4 17 4 12V6z" }
-                    }
-                }
-                span { class: "nav", "title": "Historique jour et mois",
-                    svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
-                        stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
-                        circle { cx: "12", cy: "13", r: "8" }
-                        polyline { points: "12,9 12,13 15,15" }
-                        line { x1: "9", y1: "2.5", x2: "15", y2: "2.5" }
-                    }
-                }
-                span { class: "nav bellnav", "title": "{alert_title}",
-                    svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
-                        stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
-                        path { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }
-                        path { d: "M13.7 21a2 2 0 0 1-3.4 0" }
-                    }
-                    if snapshot.alerts > 0 {
-                        span { class: "dot" }
-                    }
-                }
-                span { class: "nav", "title": "Applications",
-                    svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
-                        stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round",
-                        line { x1: "4", y1: "7", x2: "20", y2: "7" }
-                        line { x1: "4", y1: "12", x2: "20", y2: "12" }
-                        line { x1: "4", y1: "17", x2: "20", y2: "17" }
-                    }
-                }
+            Nav { tab: current_tab.clone(), alerts: snapshot.alerts, alert_tip: alert_title.clone(),
+                onpick: move |key| tab.set(key)
             }
         }
     }
@@ -810,8 +1022,52 @@ body { background: #fff; color: #546e7a;
 
 .bottomnav { display: flex; align-items: center; justify-content: space-around;
   padding: 9px 6px 12px; border-top: 1px solid #eef4f7; background: #fff; }
-.nav { color: #90a4ae; display: flex; position: relative; padding: 2px 6px; }
+.nav { color: #90a4ae; display: flex; flex-direction: column; align-items: center; gap: 3px;
+  position: relative; padding: 2px 6px; background: none; border: 0; font-family: inherit;
+  cursor: pointer; }
 .nav.on { color: #29b6f6; }
-.dot { position: absolute; top: 0; right: 2px; width: 7px; height: 7px;
+.navlabel { font-size: 10px; line-height: 1; }
+.nav.on .navlabel { font-weight: 600; }
+.dot { position: absolute; top: 0; right: 10px; width: 7px; height: 7px;
   border-radius: 50%; background: #ff5252; }
+
+.tabpage { flex: 1; overflow-y: auto; min-height: 60px; }
+.pagehead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  padding: 14px 16px 6px; }
+.pagetitle { font-size: 19px; font-weight: 600; color: #455a64; }
+.pagesub { font-size: 13px; color: #90a4ae; }
+.ro { font-size: 11px; color: #0288d1; background: #e6f5fd; border-radius: 10px;
+  padding: 3px 9px; }
+.notice { margin: 4px 16px 6px; padding: 10px 12px; background: #f7fbfd;
+  border-radius: 10px; font-size: 12px; line-height: 1.5; color: #78909c; }
+.secthead { padding: 12px 16px 6px; font-size: 11px; font-weight: 600; letter-spacing: .4px;
+  text-transform: uppercase; color: #90a4ae; }
+.kvgrid { margin: 0 16px 4px; border: 1px solid #eef4f7; border-radius: 10px; overflow: hidden; }
+.kvrow { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
+  font-size: 14px; color: #546e7a; border-bottom: 1px solid #f2f7fa; }
+.kvrow:last-child { border-bottom: 0; }
+.kk { color: #90a4ae; font-size: 13px; }
+.chip { font-size: 12px; padding: 3px 9px; border-radius: 10px; background: #f0f4f7;
+  color: #78909c; }
+.chip.on { background: #eaf6d9; color: #6d8a00; }
+.linkrow { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 16px; font-size: 14px; color: #546e7a; border-bottom: 1px solid #f4f8fb; }
+.linkname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dayrow { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 11px 16px; font-family: inherit; font-size: 14px; color: #546e7a;
+  background: none; border: 0; border-bottom: 1px solid #f4f8fb; width: 100%;
+  text-align: left; cursor: pointer; }
+.dayrow.static { cursor: default; }
+.dayrow:hover:not(.static) { background: #f7fbfd; }
+.dayrow.on { background: #f0f9fe; box-shadow: inset 3px 0 0 #29b6f6; }
+.dayval { display: flex; gap: 10px; font-size: 13px; flex: none; }
+.dayval .rx { color: #0298d8; }
+.dayval .tx { color: #7f9c00; }
+.dayval .tot { color: #78909c; }
+.alertrow { display: flex; gap: 12px; padding: 11px 16px; border-bottom: 1px solid #f4f8fb; }
+.atime { font-size: 13px; color: #90a4ae; flex: none; width: 42px; }
+.abody { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.akind { font-size: 14px; color: #546e7a; }
+.adetail { font-size: 12px; color: #90a4ae; }
+.note { padding: 14px 16px 20px; font-size: 12px; line-height: 1.5; color: #b0bec5; }
 "#;

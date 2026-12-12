@@ -59,6 +59,17 @@ Données affichées :
   sur toutes ;
 - loupe pour rechercher une application par son nom.
 
+La barre du bas a cinq onglets, un seul actif à la fois (icône bleue et nom en gras) :
+
+- **Aperçu** : graphique, anneau, chiffres et premières applications ;
+- **Pare-feu** : **lecture seule**, sans privilèges — gestionnaire de pare-feu
+  (`firewalld`, `ufw` ou `nftables`) et son état lus avec `systemctl`, puis les
+  interfaces de `ip -o link` avec leur état ; aucune règle n'est modifiée ;
+- **Historique** : totaux par jour (historique horaire de vnstat) et par mois ;
+  un clic sur un jour l'affiche dans le graphique ;
+- **Alertes** : journal du démon pour le jour affiché (heure, type, valeurs) ;
+- **Applications** : liste complète filtrée par la recherche, même page détail.
+
 Les totaux par application viennent de `ksgrd_network_helper`. Ils sont écrits
 dans `$XDG_STATE_HOME/glasswire-companion/app-totals.json` (par défaut
 `~/.local/state/glasswire-companion/`) et rechargés au lancement : la liste

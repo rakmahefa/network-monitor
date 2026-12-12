@@ -5,7 +5,7 @@
 
 use crate::icons;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -35,6 +35,36 @@ pub struct AppUse {
 }
 
 #[derive(Clone, Default, PartialEq)]
+pub struct DayUse {
+    pub day: String,
+    pub label: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+/// Une ligne de `events.jsonl`, mise en forme pour la page Alertes.
+#[derive(Clone, Default, PartialEq)]
+pub struct Alert {
+    pub time: String,
+    pub kind: String,
+    pub detail: String,
+}
+
+/// Une interface réseau et son état, lus dans `ip -o link`.
+#[derive(Clone, Default, PartialEq)]
+pub struct Link {
+    pub name: String,
+    pub state: String,
+}
+
+/// Pare-feu du système, lu sans privilèges (lecture seule).
+#[derive(Clone, Default, PartialEq)]
+pub struct Firewall {
+    pub manager: String,
+    pub state: String,
+}
+
+#[derive(Clone, Default, PartialEq)]
 pub struct Snapshot {
     pub iface: String,
     /// Interfaces connues de vnstat.
@@ -53,6 +83,12 @@ pub struct Snapshot {
     pub apps_total: usize,
     /// Alertes du démon pour le jour affiché.
     pub alerts: usize,
+    /// Détail des alertes du jour affiché, de la plus récente à la plus ancienne.
+    pub alerts_list: Vec<Alert>,
+    /// Jours de l'historique horaire, du plus récent au plus ancien.
+    pub days: Vec<DayUse>,
+    pub links: Vec<Link>,
+    pub firewall: Firewall,
 }
 
 impl Snapshot {
@@ -128,6 +164,104 @@ fn alert_count(day: &str) -> usize {
         return 0;
     };
     text.lines().filter(|line| event_day(line) == Some(day)).count()
+}
+
+/// Détail des alertes d'un jour : heure, type et valeurs.
+fn alerts_for(day: &str) -> Vec<Alert> {
+    let Ok(text) = std::fs::read_to_string(events_path()) else {
+        return Vec::new();
+    };
+    let mut list: Vec<Alert> = text
+        .lines()
+        .filter(|line| event_day(line) == Some(day))
+        .filter_map(|line| {
+            let value: Value = serde_json::from_str(line).ok()?;
+            let time = value["ts"].as_str()?.get(11..16)?.to_string();
+            match value["type"].as_str()? {
+                "spike" => Some(Alert {
+                    time,
+                    kind: "Pic de trafic".to_string(),
+                    detail: format!(
+                        "↓ {}/s · ↑ {}/s",
+                        fmt_bytes(value["down_bps"].as_u64().unwrap_or(0)),
+                        fmt_bytes(value["up_bps"].as_u64().unwrap_or(0))
+                    ),
+                }),
+                "new_app" => Some(Alert {
+                    time,
+                    kind: "Nouvelle application".to_string(),
+                    detail: format!(
+                        "{} · {}",
+                        value["app"].as_str().unwrap_or("?"),
+                        fmt_bytes(value["bytes"].as_u64().unwrap_or(0))
+                    ),
+                }),
+                _ => None,
+            }
+        })
+        .collect();
+    list.reverse();
+    list
+}
+
+/// Totaux par jour de l'historique horaire, du plus récent au plus ancien.
+fn day_list(points: &[HourPoint]) -> Vec<DayUse> {
+    let mut map: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for point in points {
+        let slot = map.entry(point.0.clone()).or_insert((0, 0));
+        slot.0 += point.3;
+        slot.1 += point.4;
+    }
+    map.into_iter()
+        .rev()
+        .map(|(day, (rx, tx))| DayUse { label: label_from_date(&day), day, rx, tx })
+        .collect()
+}
+
+/// Interfaces du noyau avec leur état (UP, DOWN, UNKNOWN).
+fn links() -> Vec<Link> {
+    let Ok(out) = Command::new("ip").args(["-o", "link", "show"]).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, ':');
+            parts.next()?;
+            let name = parts.next()?.trim().to_string();
+            let rest = parts.next()?;
+            let state = rest
+                .find("state ")
+                .and_then(|at| rest[at + 6..].split_whitespace().next())
+                .unwrap_or("?")
+                .to_string();
+            Some(Link { name, state })
+        })
+        .collect()
+}
+
+/// Pare-feu installé et son état, lus avec `systemctl` (aucun privilège).
+fn system_firewall() -> Firewall {
+    for unit in ["firewalld", "ufw", "nftables"] {
+        let loaded = Command::new("systemctl")
+            .args(["show", "-p", "LoadState", "--value", unit])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim() == "loaded")
+            .unwrap_or(false);
+        if !loaded {
+            continue;
+        }
+        let state = Command::new("systemctl")
+            .args(["is-active", unit])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .unwrap_or_default();
+        return Firewall { manager: unit.to_string(), state };
+    }
+    Firewall::default()
 }
 
 fn today() -> String {
@@ -496,13 +630,15 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
         app.icon = icons::data_uri(&app.name);
     }
 
-    let alerts = if offset == 0 {
-        alert_count(&today())
-    } else {
-        alert_count(&target)
-    };
+    let shown_day = if offset == 0 { today() } else { target.clone() };
+    let alerts = alert_count(&shown_day);
+    let alerts_list = alerts_for(&shown_day);
 
     Snapshot {
+        alerts_list,
+        days: day_list(&points),
+        links: links(),
+        firewall: system_firewall(),
         iface: only
             .clone()
             .or_else(|| ifaces.first().cloned())
