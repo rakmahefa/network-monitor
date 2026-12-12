@@ -37,12 +37,22 @@ pub struct AppUse {
 #[derive(Clone, Default, PartialEq)]
 pub struct Snapshot {
     pub iface: String,
+    /// Interfaces connues de vnstat.
+    pub ifaces: Vec<String>,
+    /// Décalage en jours de la vue affichée (0 = aujourd'hui).
+    pub day_offset: i64,
+    /// Nombre de jours en arrière disponibles dans l'historique horaire.
+    pub max_offset: i64,
     pub date_label: String,
     pub bins: Vec<Bucket>,
     pub months: Vec<Bucket>,
     pub period_rx: u64,
     pub period_tx: u64,
     pub apps: Vec<AppUse>,
+    /// Nombre total d'applications suivies (la liste affichée peut être coupée).
+    pub apps_total: usize,
+    /// Alertes du démon pour le jour affiché.
+    pub alerts: usize,
 }
 
 impl Snapshot {
@@ -87,11 +97,37 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
-fn totals_path() -> PathBuf {
+fn state_dir() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".local/state"));
-    base.join("glasswire-companion").join("app-totals.json")
+    base.join("glasswire-companion")
+}
+
+fn totals_path() -> PathBuf {
+    state_dir().join("app-totals.json")
+}
+
+fn events_path() -> PathBuf {
+    state_dir().join("events.jsonl")
+}
+
+/// Jour (AAAA-MM-JJ) d'un événement du démon d'alertes.
+fn event_day(line: &str) -> Option<&str> {
+    const KEY: &str = "\"ts\": \"";
+    let start = line.find(KEY)? + KEY.len();
+    line.get(start..start + 10)
+}
+
+/// Nombre d'alertes enregistrées par `glasswire-alertd` pour un jour donné.
+fn alert_count(day: &str) -> usize {
+    if day.len() != 10 {
+        return 0;
+    }
+    let Ok(text) = std::fs::read_to_string(events_path()) else {
+        return 0;
+    };
+    text.lines().filter(|line| event_day(line) == Some(day)).count()
 }
 
 fn today() -> String {
@@ -163,56 +199,91 @@ fn vnstat(period: &str) -> Option<Value> {
     serde_json::from_slice(&out.stdout).ok()
 }
 
-fn interfaces(data: &Value) -> Vec<(String, Value)> {
+fn interfaces(data: &Value, only: Option<&str>) -> Vec<(String, Value)> {
     data.get("interfaces")
         .and_then(Value::as_array)
         .map(|list| {
             list.iter()
                 .filter_map(|item| Some((item.get("name")?.as_str()?.to_string(), item.clone())))
+                .filter(|(name, _)| only.is_none_or(|want| want == name))
                 .collect()
         })
         .unwrap_or_default()
 }
 
+/// Une heure de trafic : (jour local, heure, horodatage, octets reçus, envoyés).
+type HourPoint = (String, i64, i64, u64, u64);
+
+fn hourly_points(data: &Value, only: Option<&str>) -> Vec<HourPoint> {
+    let mut points: Vec<HourPoint> = Vec::new();
+    for (_, iface) in interfaces(data, only) {
+        let entries = iface["traffic"]["hour"].as_array().cloned().unwrap_or_default();
+        for entry in entries {
+            let date = &entry["date"];
+            let day = format!(
+                "{:04}-{:02}-{:02}",
+                date["year"].as_i64().unwrap_or(0),
+                date["month"].as_i64().unwrap_or(0),
+                date["day"].as_i64().unwrap_or(0),
+            );
+            points.push((
+                day,
+                entry["time"]["hour"].as_i64().unwrap_or(0),
+                entry["timestamp"].as_i64().unwrap_or(0),
+                entry["rx"].as_u64().unwrap_or(0),
+                entry["tx"].as_u64().unwrap_or(0),
+            ));
+        }
+    }
+    points.sort_by_key(|point| point.2);
+    points
+}
+
+fn label_from_date(day: &str) -> String {
+    let mut parts = day.split('-');
+    let _year = parts.next();
+    let month: usize = parts.next().and_then(|part| part.parse().ok()).unwrap_or(1);
+    let date: u64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(1);
+    let name = MONTHS.get(month.saturating_sub(1)).copied().unwrap_or("");
+    format!("{date} {name}")
+}
+
 /// Trafic des dernières 24 h, regroupé en tranches de 3 h (8 barres).
-fn bins_24h(data: &Value) -> Vec<Bucket> {
+fn bins_24h(points: &[HourPoint]) -> Vec<Bucket> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let cutoff = now - 24 * 3600;
 
-    let mut points: Vec<(i64, u64, u64, i64)> = Vec::new();
-    for (_, iface) in interfaces(data) {
-        let entries = iface["traffic"]["hour"].as_array().cloned().unwrap_or_default();
-        for entry in entries {
-            let ts = entry["timestamp"].as_i64().unwrap_or(0);
-            if ts < cutoff {
-                continue;
-            }
-            points.push((
-                ts,
-                entry["rx"].as_u64().unwrap_or(0),
-                entry["tx"].as_u64().unwrap_or(0),
-                entry["time"]["hour"].as_i64().unwrap_or(0),
-            ));
-        }
-    }
-    points.sort_by_key(|point| point.0);
+    let recent: Vec<&HourPoint> = points.iter().filter(|point| point.2 >= cutoff).collect();
+    recent
+        .chunks(3)
+        .map(|chunk| Bucket {
+            label: format!("{:02}h", chunk[0].1),
+            rx: chunk.iter().map(|point| point.3).sum(),
+            tx: chunk.iter().map(|point| point.4).sum(),
+        })
+        .collect()
+}
 
-    let mut bins = Vec::new();
-    for chunk in points.chunks(3) {
-        let rx = chunk.iter().map(|point| point.1).sum();
-        let tx = chunk.iter().map(|point| point.2).sum();
-        bins.push(Bucket { label: format!("{:02}h", chunk[0].3), rx, tx });
+/// Trafic d'un jour passé, en tranches fixes de 3 h (8 barres).
+fn bins_for_day(points: &[HourPoint], day: &str) -> Vec<Bucket> {
+    let mut bins: Vec<Bucket> = (0..8)
+        .map(|slot| Bucket { label: format!("{:02}h", slot * 3), rx: 0, tx: 0 })
+        .collect();
+    for (_, hour, _, rx, tx) in points.iter().filter(|point| point.0 == day) {
+        let slot = ((*hour).div_euclid(3) as usize).min(7);
+        bins[slot].rx += rx;
+        bins[slot].tx += tx;
     }
     bins
 }
 
 /// Trafic par mois (12 derniers), agrégé sur toutes les interfaces.
-fn monthly(data: &Value) -> Vec<Bucket> {
+fn monthly(data: &Value, only: Option<&str>) -> Vec<Bucket> {
     let mut merged: HashMap<i64, (String, u64, u64)> = HashMap::new();
-    for (_, iface) in interfaces(data) {
+    for (_, iface) in interfaces(data, only) {
         let entries = iface["traffic"]["month"].as_array().cloned().unwrap_or_default();
         for entry in entries {
             let ts = entry["timestamp"].as_i64().unwrap_or(0);
@@ -237,11 +308,11 @@ fn monthly(data: &Value) -> Vec<Bucket> {
     list.into_iter().map(|(_, b)| b).collect()
 }
 
-fn day_totals(data: &Value) -> (u64, u64, String) {
+fn day_totals(data: &Value, only: Option<&str>) -> (u64, u64, String) {
     let mut rx = 0;
     let mut tx = 0;
     let mut label = String::new();
-    for (_, iface) in interfaces(data) {
+    for (_, iface) in interfaces(data, only) {
         let entries = iface["traffic"]["day"].as_array().cloned().unwrap_or_default();
         if let Some(today) = entries.last() {
             rx += today["rx"].as_u64().unwrap_or(0);
@@ -259,7 +330,7 @@ fn day_totals(data: &Value) -> (u64, u64, String) {
 
 fn primary_interface() -> String {
     if let Some(data) = vnstat("d") {
-        if let Some((name, _)) = interfaces(&data).into_iter().next() {
+        if let Some((name, _)) = interfaces(&data, None).into_iter().next() {
             return name;
         }
     }
@@ -339,18 +410,56 @@ fn read_helper(store: Arc<Mutex<AppStore>>) {
     let _ = child.wait();
 }
 
-fn collect(store: &Arc<Mutex<AppStore>>) -> Snapshot {
-    let day = vnstat("d");
-    let (_, _, date_label) = day
+fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
+    // Interfaces et historique horaire (seul historique qui couvre les jours passés).
+    let hours = vnstat("h");
+    let mut names: Vec<String> = hours
         .as_ref()
-        .map(day_totals)
-        .unwrap_or((0, 0, String::new()));
+        .map(|data| interfaces(data, None).into_iter().map(|(name, _)| name).collect())
+        .unwrap_or_default();
+    names.sort();
+    let ifaces = if names.is_empty() {
+        vec![primary_interface()]
+    } else {
+        names.clone()
+    };
+    let only = view.iface.clone().filter(|name| names.is_empty() || names.contains(name));
 
-    let bins = vnstat("h").map(|data| bins_24h(&data)).unwrap_or_default();
+    let points = hours
+        .as_ref()
+        .map(|data| hourly_points(data, only.as_deref()))
+        .unwrap_or_default();
+
+    let mut days: Vec<String> = points.iter().map(|point| point.0.clone()).collect();
+    days.sort();
+    days.dedup();
+    let max_offset = days.len().saturating_sub(1) as i64;
+    let offset = view.day_offset.clamp(0, max_offset);
+    let target = days
+        .get(days.len().saturating_sub(1 + offset as usize))
+        .cloned()
+        .unwrap_or_default();
+
+    let bins = if offset == 0 {
+        bins_24h(&points)
+    } else {
+        bins_for_day(&points, &target)
+    };
     let period_rx = bins.iter().map(|bin| bin.rx).sum();
     let period_tx = bins.iter().map(|bin| bin.tx).sum();
 
-    let mut months = vnstat("m").map(|data| monthly(&data)).unwrap_or_default();
+    let date_label = if offset == 0 {
+        vnstat("d")
+            .as_ref()
+            .map(|data| day_totals(data, only.as_deref()).2)
+            .unwrap_or_default()
+    } else {
+        label_from_date(&target)
+    };
+
+    let mut months = vnstat("m")
+        .map(|data| monthly(&data, only.as_deref()))
+        .unwrap_or_default();
     if months.len() > 12 {
         months = months.split_off(months.len() - 12);
     }
@@ -381,25 +490,55 @@ fn collect(store: &Arc<Mutex<AppStore>>) -> Snapshot {
     };
 
     list.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
-    list.truncate(6);
+    let apps_total = list.len();
+    list.truncate(24);
     for app in &mut list {
         app.icon = icons::data_uri(&app.name);
     }
 
+    let alerts = if offset == 0 {
+        alert_count(&today())
+    } else {
+        alert_count(&target)
+    };
+
     Snapshot {
-        iface: primary_interface(),
+        iface: only
+            .clone()
+            .or_else(|| ifaces.first().cloned())
+            .unwrap_or_else(primary_interface),
+        ifaces,
+        day_offset: offset,
+        max_offset,
         date_label,
         bins,
         months,
         period_rx,
         period_tx,
         apps: list,
+        apps_total,
+        alerts,
     }
 }
 
+/// Choix faits par l'utilisateur : jour affiché et interface réseau.
+#[derive(Clone, Default)]
+pub struct View {
+    pub day_offset: i64,
+    pub iface: Option<String>,
+}
+
+/// État partagé entre l'interface et les fils de collecte.
+#[derive(Clone)]
+pub struct Handle {
+    pub snap: Arc<Mutex<Snapshot>>,
+    pub view: Arc<Mutex<View>>,
+}
+
 /// Démarre les fils de collecte ; l'état partagé est mis à jour toutes les 5 s.
-pub fn spawn() -> Arc<Mutex<Snapshot>> {
+pub fn spawn() -> Handle {
     let state = Arc::new(Mutex::new(Snapshot::default()));
+    let view = Arc::new(Mutex::new(View::default()));
     let store = Arc::new(Mutex::new(load_store()));
 
     let helper_store = store.clone();
@@ -409,11 +548,13 @@ pub fn spawn() -> Arc<Mutex<Snapshot>> {
     });
 
     let shared = state.clone();
+    let view_handle = view.clone();
     std::thread::spawn(move || loop {
-        let snapshot = collect(&store);
+        let current = view_handle.lock().unwrap().clone();
+        let snapshot = collect(&store, &current);
         *shared.lock().unwrap() = snapshot;
         std::thread::sleep(Duration::from_secs(5));
     });
 
-    state
+    Handle { snap: state, view }
 }

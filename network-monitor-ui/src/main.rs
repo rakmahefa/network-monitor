@@ -63,12 +63,16 @@ fn time_label(label: &str) -> String {
 
 #[component]
 fn App() -> Element {
-    let shared = use_hook(data::spawn);
+    let handle = use_hook(data::spawn);
+    let view = handle.view.clone();
     let mut snap = use_signal(Snapshot::default);
     let mut mode = use_signal(|| "Jour".to_string());
+    let mut iface_menu = use_signal(|| false);
+    let mut search_open = use_signal(|| false);
+    let mut query = use_signal(String::new);
 
     use_future(move || {
-        let shared = shared.clone();
+        let shared = handle.snap.clone();
         async move {
             loop {
                 let current = shared.lock().unwrap().clone();
@@ -132,13 +136,37 @@ fn App() -> Element {
         .map(|month| month.rx + month.tx)
         .unwrap_or(0);
 
+    // Recherche : filtre sur le nom des applications.
+    let needle = query().trim().to_lowercase();
+    let visible: Vec<data::AppUse> = snapshot
+        .apps
+        .iter()
+        .filter(|app| needle.is_empty() || app.name.to_lowercase().contains(&needle))
+        .take(if needle.is_empty() { 6 } else { 24 })
+        .cloned()
+        .collect();
+
+    let search_class = if search_open() { "iconbtn on" } else { "iconbtn" };
+    let view_prev = view.clone();
+    let view_next = view.clone();
+    let view_all = view.clone();
+    let can_go_back = snapshot.day_offset < snapshot.max_offset;
+    let can_go_next = snapshot.day_offset > 0;
+
     rsx! {
         style { dangerous_inner_html: CSS }
         div { class: "app",
 
             // En-tête
             div { class: "topbar",
-                button { class: "iconbtn", aria_label: "Rechercher",
+                button { class: "{search_class}", aria_label: "Rechercher",
+                    onclick: move |_| {
+                        let open = search_open();
+                        search_open.set(!open);
+                        if open {
+                            query.set(String::new());
+                        }
+                    },
                     svg { view_box: "0 0 24 24", width: "24", height: "24", fill: "none",
                         stroke: "currentColor", stroke_width: "1.8", stroke_linecap: "round",
                         circle { cx: "11", cy: "11", r: "7" }
@@ -155,6 +183,26 @@ fn App() -> Element {
                 }
             }
 
+            if search_open() {
+                div { class: "searchbar",
+                    input {
+                        class: "searchinput",
+                        r#type: "text",
+                        placeholder: "Rechercher une application",
+                        value: "{query}",
+                        autofocus: true,
+                        oninput: move |event| query.set(event.value()),
+                    }
+                    button { class: "clear", aria_label: "Fermer la recherche",
+                        onclick: move |_| {
+                            query.set(String::new());
+                            search_open.set(false);
+                        },
+                        "×"
+                    }
+                }
+            }
+
             // Sélecteurs
             div { class: "controls",
                 button { class: "select", onclick: move |_| {
@@ -166,10 +214,39 @@ fn App() -> Element {
                         polygon { points: "6,9 18,9 12,16" }
                     }
                 }
-                button { class: "select",
-                    "{snapshot.iface}"
-                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
-                        polygon { points: "6,9 18,9 12,16" }
+                div { class: "ifacepick",
+                    button { class: "select", onclick: move |_| {
+                        let open = iface_menu();
+                        iface_menu.set(!open);
+                    },
+                        "{snapshot.iface}"
+                        svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
+                            polygon { points: "6,9 18,9 12,16" }
+                        }
+                    }
+                    if iface_menu() {
+                        div { class: "menu",
+                            button { class: "menuitem", onclick: move |_| {
+                                view_all.lock().unwrap().iface = None;
+                                iface_menu.set(false);
+                            },
+                                "Toutes les interfaces"
+                            }
+                            for name in snapshot.ifaces.iter() {
+                                {
+                                    let name = name.clone();
+                                    let view_item = view.clone();
+                                    rsx! {
+                                        button { class: "menuitem", onclick: move |_| {
+                                            view_item.lock().unwrap().iface = Some(name.clone());
+                                            iface_menu.set(false);
+                                        },
+                                            "{name}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -183,13 +260,33 @@ fn App() -> Element {
                             path { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }
                             path { d: "M13.7 21a2 2 0 0 1-3.4 0" }
                         }
-                        span { "2" }
+                        if snapshot.alerts > 0 {
+                            span { "{snapshot.alerts}" }
+                        }
                     }
-                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
-                        stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
-                        polyline { points: "15,5 8,12 15,19" }
+                    button { class: "arrow", aria_label: "Jour précédent",
+                        disabled: !can_go_back,
+                        onclick: move |_| {
+                            view_prev.lock().unwrap().day_offset += 1;
+                        },
+                        svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                            stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
+                            polyline { points: "15,5 8,12 15,19" }
+                        }
                     }
                     span { class: "date", "{snapshot.date_label}" }
+                    if can_go_next {
+                        button { class: "arrow", aria_label: "Jour suivant",
+                            onclick: move |_| {
+                                let mut guard = view_next.lock().unwrap();
+                                guard.day_offset = (guard.day_offset - 1).max(0);
+                            },
+                            svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                                stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
+                                polyline { points: "9,5 16,12 9,19" }
+                            }
+                        }
+                    }
                 }
                 div { class: "chart",
                     div { class: "ymax", "{fmt_bytes(max)}" }
@@ -275,7 +372,7 @@ fn App() -> Element {
                         path { d: "M4 21c0-4 3.6-6 8-6s8 2 8 6" }
                         path { d: "M9 21c0-2 1.4-3.4 3-3.4s3 1.4 3 3.4" }
                     }
-                    div { class: "val", "0 B" }
+                    div { class: "val", "{snapshot.apps_total}" }
                 }
                 div { class: "stat",
                     svg { view_box: "0 0 24 24", width: "19", height: "19", fill: "none",
@@ -291,10 +388,16 @@ fn App() -> Element {
 
             // Applications
             div { class: "applist",
-                if snapshot.apps.is_empty() {
-                    div { class: "empty", "En attente du trafic par application…" }
+                if visible.is_empty() {
+                    div { class: "empty",
+                        if needle.is_empty() {
+                            "En attente du trafic par application…"
+                        } else {
+                            "Aucune application ne correspond."
+                        }
+                    }
                 }
-                for app in snapshot.apps.iter() {
+                for app in visible.iter() {
                     {
                         let energy = app.rx + app.tx;
                         let share = (energy as f64 / top_app as f64).clamp(0.04, 1.0);
@@ -355,7 +458,9 @@ fn App() -> Element {
                         path { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }
                         path { d: "M13.7 21a2 2 0 0 1-3.4 0" }
                     }
-                    span { class: "dot" }
+                    if snapshot.alerts > 0 {
+                        span { class: "dot" }
+                    }
                 }
                 span { class: "nav",
                     svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
@@ -383,6 +488,24 @@ body { background: #fff; color: #546e7a;
 .title { font-size: 21px; font-weight: 600; color: #546e7a; letter-spacing: .2px; }
 .iconbtn { width: 36px; height: 34px; display: flex; align-items: center;
   justify-content: center; color: #8fa8b8; background: none; border: 0; cursor: pointer; }
+.iconbtn.on { color: #29b6f6; }
+.searchbar { display: flex; align-items: center; gap: 8px; padding: 2px 16px 10px;
+  background: #f3fafd; border-bottom: 1px solid #e2eef6; }
+.searchinput { flex: 1; min-width: 0; border: 1px solid #dbe8f0; border-radius: 16px;
+  padding: 7px 14px; font-family: inherit; font-size: 14px; color: #546e7a;
+  background: #fff; outline: none; }
+.searchinput:focus { border-color: #29b6f6; }
+.clear { background: none; border: 0; font-size: 22px; line-height: 1; color: #90a4ae;
+  cursor: pointer; padding: 0 4px; font-family: inherit; }
+.ifacepick { position: relative; }
+.menu { position: absolute; right: 0; top: 130%; z-index: 5; min-width: 190px;
+  background: #fff; border: 1px solid #e2eef6; border-radius: 10px;
+  box-shadow: 0 8px 22px rgba(84,110,122,.16); padding: 4px;
+  display: flex; flex-direction: column; }
+.menuitem { background: none; border: 0; text-align: left; font-family: inherit;
+  font-size: 14px; color: #546e7a; padding: 8px 10px; border-radius: 7px;
+  cursor: pointer; white-space: nowrap; }
+.menuitem:hover { background: #f0f8fc; }
 .pill { border: 1px solid #dbe8f0; background: #fff; border-radius: 18px;
   padding: 4px 12px; display: flex; align-items: center; cursor: pointer; }
 
@@ -397,6 +520,9 @@ body { background: #fff; color: #546e7a;
   font-size: 13px; padding: 4px 6px 6px; }
 .bell { display: flex; align-items: center; gap: 5px; }
 .date { flex: 1; text-align: center; font-size: 14px; color: #78909c; }
+.arrow { background: none; border: 0; padding: 2px; display: flex; align-items: center;
+  color: #8fa8b8; cursor: pointer; }
+.arrow:disabled { opacity: .35; cursor: default; }
 .chart { position: relative; height: 208px; padding: 0 4px; }
 .ymax { position: absolute; top: 2px; left: 2px; font-size: 11px; color: #90a4ae; }
 .bars { display: flex; align-items: flex-end; justify-content: space-around;
