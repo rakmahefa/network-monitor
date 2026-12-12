@@ -39,13 +39,25 @@ les suivantes prennent moins d'une minute. Le rendu est une fenêtre de
 Données affichées :
 
 - barres des **24 dernières heures**, regroupées en tranches de 3 h, avec le pic
-  de la période marqué d'un point orange ;
+  de la période marqué d'un point orange ; un clic sur une barre ouvre le détail
+  de la tranche (reçu, envoyé, total, part de la période) ;
 - anneau central : volume de la période, part reçue en bleu, part envoyée en vert ;
-- colonnes ↓ / ↑, partage (0 B par défaut), volume du mois ;
+- légende **Reçu / Envoyé** sous le graphique : un clic masque une série et
+  l'échelle se recalcule sur l'autre ;
+- colonnes ↓ / ↑, nombre d'applications suivies, volume du mois ;
 - applications triées par trafic, avec leur vraie icône prise dans le thème
   d'icônes (repli sur une pastille à initiale quand l'icône manque), barre
-  proportionnelle à la plus grosse app ;
-- bouton **Jour / Mois** pour changer l'échelle du graphique.
+  proportionnelle à la plus grosse app ; un clic ouvre la page **détail de
+  l'application** (total, reçu, envoyé, part de la période, rang) ;
+- cloche du graphique : nombre d'alertes du démon pour le jour affiché, lu dans
+  `events.jsonl` (le point rouge de la barre du bas suit le même chiffre) ;
+- aide au survol sur les icônes, les barres, les chiffres et les applications ;
+- bouton **Jour / Mois** pour changer l'échelle du graphique ;
+- flèche ‹ pour reculer d'un jour dans l'historique horaire de vnstat (jusqu'à
+  plusieurs jours en arrière), flèche › pour revenir ;
+- menu d'interface réseau : filtre le graphique sur une seule interface, ou
+  sur toutes ;
+- loupe pour rechercher une application par son nom.
 
 Les totaux par application viennent de `ksgrd_network_helper`. Ils sont écrits
 dans `$XDG_STATE_HOME/glasswire-companion/app-totals.json` (par défaut

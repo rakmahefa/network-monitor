@@ -73,6 +73,7 @@ fn App() -> Element {
     let mut show_rx = use_signal(|| true);
     let mut show_tx = use_signal(|| true);
     let mut selected_bin = use_signal(|| None::<usize>);
+    let mut open_app = use_signal(|| None::<String>);
 
     use_future(move || {
         let shared = handle.snap.clone();
@@ -160,6 +161,29 @@ fn App() -> Element {
 
     let search_class = if search_open() { "iconbtn on" } else { "iconbtn" };
 
+    // Page détail d'une application : rang, parts et volumes de la période.
+    let app_page = open_app().and_then(|name| {
+        let rank = snapshot.apps.iter().position(|app| app.name == name)?;
+        let app = &snapshot.apps[rank];
+        let energy = app.rx + app.tx;
+        let share = if total > 0 {
+            energy as f64 / total as f64 * 100.0
+        } else {
+            0.0
+        };
+        let biggest = energy as f64 / top_app as f64 * 100.0;
+        Some((
+            app.name.clone(),
+            app.icon.clone(),
+            energy,
+            app.rx,
+            app.tx,
+            format!("{share:.1} %").replace('.', ","),
+            rank + 1,
+            format!("{biggest:.0} %"),
+        ))
+    });
+
     // Détail de la tranche choisie en cliquant une barre.
     let bin_pick: Option<(String, u64, u64, u64, String)> = selected_bin().and_then(|index| {
         buckets.get(index).map(|bucket| {
@@ -200,6 +224,61 @@ fn App() -> Element {
     rsx! {
         style { dangerous_inner_html: CSS }
         div { class: "app",
+
+            if let Some((name, icon, energy, rx, tx, share, rank, biggest)) = app_page {
+                div { class: "detailpage",
+                    div { class: "detailbar",
+                        button { class: "arrow", "title": "Retour à la liste des applications",
+                            onclick: move |_| open_app.set(None),
+                            svg { view_box: "0 0 24 24", width: "20", height: "20", fill: "none",
+                                stroke: "currentColor", stroke_width: "1.8", stroke_linecap: "round",
+                                polyline { points: "15,5 8,12 15,19" }
+                            }
+                        }
+                        span { class: "detailtitle", "Détail de l'application" }
+                    }
+                    div { class: "detailhead",
+                        if let Some(src) = icon {
+                            div { class: "avatar icon",
+                                img { class: "appicon big", src: "{src}", alt: "{name}", "title": "{name}" }
+                            }
+                        } else {
+                            div { class: "avatar", style: "background: {avatar_color(&name)}", "{monogram(&name)}" }
+                        }
+                        div { class: "detailname", "{name}" }
+                        div { class: "detaildate", "{snapshot.date_label}" }
+                    }
+                    div { class: "detailgrid",
+                        div { class: "dcell",
+                            span { class: "dlabel", "Total" }
+                            span { class: "dvalue", "{fmt_bytes(energy)}" }
+                        }
+                        div { class: "dcell",
+                            span { class: "dlabel", "Reçu" }
+                            span { class: "dvalue rx", "{fmt_bytes(rx)}" }
+                        }
+                        div { class: "dcell",
+                            span { class: "dlabel", "Envoyé" }
+                            span { class: "dvalue tx", "{fmt_bytes(tx)}" }
+                        }
+                        div { class: "dcell",
+                            span { class: "dlabel", "Part de la période" }
+                            span { class: "dvalue", "{share}" }
+                        }
+                        div { class: "dcell",
+                            span { class: "dlabel", "Rang" }
+                            span { class: "dvalue", "#{rank}" }
+                        }
+                        div { class: "dcell",
+                            span { class: "dlabel", "Du plus gros usage" }
+                            span { class: "dvalue", "{biggest}" }
+                        }
+                    }
+                    div { class: "detailnote",
+                        "Ces chiffres couvrent le {snapshot.date_label}. L'historique par application n'existe pas encore : le helper KDE ne donne que l'instant présent."
+                    }
+                }
+            }
 
             // En-tête
             div { class: "topbar",
@@ -509,6 +588,7 @@ fn App() -> Element {
                             tx_part * 100.0,
                             (1.0 - tx_part) * 100.0
                         );
+                        let open_name = app.name.clone();
                         let app_tip = format!(
                             "{} · reçu {} · envoyé {} · {:.0} % du plus gros usage",
                             app.name,
@@ -518,6 +598,7 @@ fn App() -> Element {
                         );
                         rsx! {
                             div { class: "approw", "title": "{app_tip}",
+                                onclick: move |_| open_app.set(Some(open_name.clone())),
                                 if let Some(icon) = app.icon.clone() {
                                     div { class: "avatar icon",
                                         img { class: "appicon", src: "{icon}", alt: "{app.name}", "title": "{app.name}" }
@@ -693,7 +774,26 @@ body { background: #fff; color: #546e7a;
 
 .applist { flex: 1; overflow-y: auto; min-height: 60px; }
 .empty { padding: 28px 18px; color: #b0bec5; font-size: 14px; text-align: center; }
-.approw { display: flex; align-items: center; gap: 14px; padding: 11px 16px; }
+.approw { display: flex; align-items: center; gap: 14px; padding: 11px 16px;
+  cursor: pointer; }
+.detailpage { position: fixed; inset: 0; z-index: 20; background: #fff;
+  display: flex; flex-direction: column; overflow-y: auto; }
+.detailbar { display: flex; align-items: center; gap: 10px; padding: 12px 14px 8px;
+  background: #f3fafd; color: #8fa8b8; }
+.detailtitle { font-size: 15px; font-weight: 600; color: #546e7a; }
+.detailhead { display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 18px 18px 14px; border-bottom: 1px solid #eef4f7; }
+.detailhead .avatar { width: 64px; height: 64px; font-size: 26px; }
+.appicon.big { width: 44px; height: 44px; }
+.detailname { font-size: 19px; font-weight: 600; color: #455a64; text-align: center; }
+.detaildate { font-size: 13px; color: #90a4ae; }
+.detailgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: #eef4f7; }
+.dcell { background: #fff; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.dlabel { font-size: 12px; color: #90a4ae; }
+.dvalue { font-size: 17px; color: #546e7a; }
+.dvalue.rx { color: #0298d8; }
+.dvalue.tx { color: #7f9c00; }
+.detailnote { padding: 16px 18px; font-size: 12px; line-height: 1.5; color: #90a4ae; }
 .avatar { width: 40px; height: 40px; border-radius: 50%; flex: none; display: flex;
   align-items: center; justify-content: center; color: #fff; font-size: 16px; font-weight: 600; }
 .avatar.icon { background: #f2f8fb; }
