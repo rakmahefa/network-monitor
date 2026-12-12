@@ -145,6 +145,14 @@ fn App() -> Element {
         .take(if needle.is_empty() { 6 } else { 24 })
         .cloned()
         .collect();
+    let ring_title = format!(
+        "{} au total — reçu {} ({:.0} %), envoyé {} ({:.0} %)",
+        fmt_bytes(total),
+        fmt_bytes(snapshot.period_rx),
+        rx_share * 100.0,
+        fmt_bytes(snapshot.period_tx),
+        (1.0 - rx_share) * 100.0
+    );
 
     let search_class = if search_open() { "iconbtn on" } else { "iconbtn" };
     let view_prev = view.clone();
@@ -153,6 +161,20 @@ fn App() -> Element {
     let can_go_back = snapshot.day_offset < snapshot.max_offset;
     let can_go_next = snapshot.day_offset > 0;
 
+    // Textes d'aide au survol.
+    let alert_title = if snapshot.alerts == 0 {
+        format!("Aucune alerte le {}", snapshot.date_label)
+    } else if snapshot.alerts == 1 {
+        format!("1 alerte le {}", snapshot.date_label)
+    } else {
+        format!("{} alertes le {}", snapshot.alerts, snapshot.date_label)
+    };
+    let apps_title = if snapshot.apps_total == 1 {
+        "1 application suivie".to_string()
+    } else {
+        format!("{} applications suivies", snapshot.apps_total)
+    };
+
     rsx! {
         style { dangerous_inner_html: CSS }
         div { class: "app",
@@ -160,6 +182,7 @@ fn App() -> Element {
             // En-tête
             div { class: "topbar",
                 button { class: "{search_class}", aria_label: "Rechercher",
+                    "title": "Rechercher une application",
                     onclick: move |_| {
                         let open = search_open();
                         search_open.set(!open);
@@ -173,8 +196,8 @@ fn App() -> Element {
                         line { x1: "16.5", y1: "16.5", x2: "21", y2: "21" }
                     }
                 }
-                div { class: "title", "Network Monitor" }
-                button { class: "pill", aria_label: "Activité",
+                div { class: "title", "title": "Network Monitor — trafic réseau", "Network Monitor" }
+                button { class: "pill", aria_label: "Activité", "title": "Activité réseau en direct",
                     svg { view_box: "0 0 48 24", width: "42", height: "22", fill: "none",
                         stroke: CYAN, stroke_width: "2", stroke_linecap: "round",
                         path { d: "M2 20 L10 20 L14 8 L18 20 L22 20" }
@@ -189,11 +212,13 @@ fn App() -> Element {
                         class: "searchinput",
                         r#type: "text",
                         placeholder: "Rechercher une application",
+                        "title": "Filtrer la liste par nom d'application",
                         value: "{query}",
                         autofocus: true,
                         oninput: move |event| query.set(event.value()),
                     }
                     button { class: "clear", aria_label: "Fermer la recherche",
+                        "title": "Fermer la recherche",
                         onclick: move |_| {
                             query.set(String::new());
                             search_open.set(false);
@@ -205,7 +230,7 @@ fn App() -> Element {
 
             // Sélecteurs
             div { class: "controls",
-                button { class: "select", onclick: move |_| {
+                button { class: "select", "title": "Période du graphique : jour ou mois", onclick: move |_| {
                     let next = if mode() == "Jour" { "Mois" } else { "Jour" };
                     mode.set(next.to_string());
                 },
@@ -215,7 +240,7 @@ fn App() -> Element {
                     }
                 }
                 div { class: "ifacepick",
-                    button { class: "select", onclick: move |_| {
+                    button { class: "select", "title": "Interface réseau filtrée", onclick: move |_| {
                         let open = iface_menu();
                         iface_menu.set(!open);
                     },
@@ -226,7 +251,7 @@ fn App() -> Element {
                     }
                     if iface_menu() {
                         div { class: "menu",
-                            button { class: "menuitem", onclick: move |_| {
+                            button { class: "menuitem", "title": "Graphique sur toutes les interfaces", onclick: move |_| {
                                 view_all.lock().unwrap().iface = None;
                                 iface_menu.set(false);
                             },
@@ -237,7 +262,7 @@ fn App() -> Element {
                                     let name = name.clone();
                                     let view_item = view.clone();
                                     rsx! {
-                                        button { class: "menuitem", onclick: move |_| {
+                                        button { class: "menuitem", "title": "Graphique sur {name}", onclick: move |_| {
                                             view_item.lock().unwrap().iface = Some(name.clone());
                                             iface_menu.set(false);
                                         },
@@ -254,7 +279,7 @@ fn App() -> Element {
             // Graphique
             div { class: "chartcard",
                 div { class: "datebar",
-                    span { class: "bell",
+                    span { class: "bell", "title": "{alert_title}",
                         svg { view_box: "0 0 24 24", width: "17", height: "17", fill: "none",
                             stroke: MUTED, stroke_width: "1.7", stroke_linecap: "round",
                             path { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }
@@ -264,7 +289,7 @@ fn App() -> Element {
                             span { "{snapshot.alerts}" }
                         }
                     }
-                    button { class: "arrow", aria_label: "Jour précédent",
+                    button { class: "arrow", aria_label: "Jour précédent", "title": "Jour précédent",
                         disabled: !can_go_back,
                         onclick: move |_| {
                             view_prev.lock().unwrap().day_offset += 1;
@@ -274,9 +299,9 @@ fn App() -> Element {
                             polyline { points: "15,5 8,12 15,19" }
                         }
                     }
-                    span { class: "date", "{snapshot.date_label}" }
+                    span { class: "date", "title": "Jour affiché dans le graphique", "{snapshot.date_label}" }
                     if can_go_next {
-                        button { class: "arrow", aria_label: "Jour suivant",
+                        button { class: "arrow", aria_label: "Jour suivant", "title": "Jour suivant",
                             onclick: move |_| {
                                 let mut guard = view_next.lock().unwrap();
                                 guard.day_offset = (guard.day_offset - 1).max(0);
@@ -289,7 +314,7 @@ fn App() -> Element {
                     }
                 }
                 div { class: "chart",
-                    div { class: "ymax", "{fmt_bytes(max)}" }
+                    div { class: "ymax", "title": "Pic de la période : {fmt_bytes(max)}", "{fmt_bytes(max)}" }
                     div { class: "bars",
                         for (index, bucket) in buckets.iter().enumerate() {
                             {
@@ -305,10 +330,16 @@ fn App() -> Element {
                                     0.0
                                 };
                                 let rx_height = height - tx_height;
+                                let row = format!(
+                                    "{} · reçu {} · envoyé {}",
+                                    bucket.label,
+                                    fmt_bytes(bucket.rx),
+                                    fmt_bytes(bucket.tx)
+                                );
                                 rsx! {
-                                    div { class: "bar",
+                                    div { class: "bar", "title": "{row}",
                                         if Some(index) == peak && energy > 0 {
-                                            div { class: "marker" }
+                                            div { class: "marker", "title": "Pic de la période" }
                                         }
                                         div { class: "stack",
                                             div { class: "rx", style: "height: {rx_height:.1}px" }
@@ -335,7 +366,7 @@ fn App() -> Element {
                         line { x1: "12", y1: "4", x2: "12", y2: "20" }
                         polyline { points: "6,14 12,20 18,14" }
                     }
-                    div { class: "val", "{fmt_bytes(snapshot.period_rx)}" }
+                    div { class: "val", "title": "Reçu sur la période affichée", "{fmt_bytes(snapshot.period_rx)}" }
                 }
                 div { class: "stat",
                     svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
@@ -343,10 +374,10 @@ fn App() -> Element {
                         line { x1: "12", y1: "20", x2: "12", y2: "4" }
                         polyline { points: "6,10 12,4 18,10" }
                     }
-                    div { class: "val", "{fmt_bytes(snapshot.period_tx)}" }
+                    div { class: "val", "title": "Envoyé sur la période affichée", "{fmt_bytes(snapshot.period_tx)}" }
                 }
-                div { class: "stat ringcell",
-                    svg { view_box: "0 0 120 120", class: "ring", width: "112", height: "112",
+                div { class: "stat ringcell", "title": "{ring_title}",
+                    svg { view_box: "0 0 120 120", class: "ring", "title": "{ring_title}", width: "112", height: "112",
                         circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: "#dceef7",
                             stroke_width: "9" }
                         circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: CYAN,
@@ -372,7 +403,7 @@ fn App() -> Element {
                         path { d: "M4 21c0-4 3.6-6 8-6s8 2 8 6" }
                         path { d: "M9 21c0-2 1.4-3.4 3-3.4s3 1.4 3 3.4" }
                     }
-                    div { class: "val", "{snapshot.apps_total}" }
+                    div { class: "val", "title": "{apps_title}", "{snapshot.apps_total}" }
                 }
                 div { class: "stat",
                     svg { view_box: "0 0 24 24", width: "19", height: "19", fill: "none",
@@ -382,7 +413,7 @@ fn App() -> Element {
                         path { d: "M8.5 16a6 6 0 0 1 7 0" }
                         circle { cx: "12", cy: "19.5", r: "1.2", fill: "#b0bec5", stroke: "none" }
                     }
-                    div { class: "val", "{fmt_bytes(month_total)}" }
+                    div { class: "val", "title": "Total du mois en cours", "{fmt_bytes(month_total)}" }
                 }
             }
 
@@ -402,21 +433,36 @@ fn App() -> Element {
                         let energy = app.rx + app.tx;
                         let share = (energy as f64 / top_app as f64).clamp(0.04, 1.0);
                         let tx_part = if energy > 0 { app.tx as f64 / energy as f64 } else { 0.0 };
+                        let track_tip = format!(
+                            "{:.0} % envoyé, {:.0} % reçu",
+                            tx_part * 100.0,
+                            (1.0 - tx_part) * 100.0
+                        );
+                        let app_tip = format!(
+                            "{} · reçu {} · envoyé {} · {:.0} % du plus gros usage",
+                            app.name,
+                            fmt_bytes(app.rx),
+                            fmt_bytes(app.tx),
+                            share * 100.0
+                        );
                         rsx! {
-                            div { class: "approw",
+                            div { class: "approw", "title": "{app_tip}",
                                 if let Some(icon) = app.icon.clone() {
                                     div { class: "avatar icon",
-                                        img { class: "appicon", src: "{icon}", alt: "{app.name}" }
+                                        img { class: "appicon", src: "{icon}", alt: "{app.name}", "title": "{app.name}" }
                                     }
                                 } else {
                                     div { class: "avatar", style: "background: {avatar_color(&app.name)}", "{monogram(&app.name)}" }
                                 }
                                 div { class: "appmain",
                                     div { class: "appline",
-                                        span { class: "appname", "{app.name}" }
-                                        span { class: "appval", "{fmt_bytes(energy)}" }
+                                        span { class: "appname", "title": "{app.name}", "{app.name}" }
+                                        span { class: "appval",
+                                            "title": "Reçu {fmt_bytes(app.rx)} · envoyé {fmt_bytes(app.tx)}",
+                                            "{fmt_bytes(energy)}"
+                                        }
                                     }
-                                    div { class: "track",
+                                    div { class: "track", "title": "{track_tip}",
                                         div { class: "fill", style: "width: {share * 100.0:.1}%",
                                             div { class: "fillrx", style: "width: {(1.0 - tx_part) * 100.0:.1}%" }
                                             div { class: "filltx", style: "width: {tx_part * 100.0:.1}%" }
@@ -431,20 +477,20 @@ fn App() -> Element {
 
             // Barre de navigation
             div { class: "bottomnav",
-                span { class: "nav on",
+                span { class: "nav on", "title": "Vue d'ensemble",
                     svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
                         stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round",
                         path { d: "M20 12a8 8 0 1 1-2.3-5.6" }
                         polyline { points: "20,3 20,8 15,8" }
                     }
                 }
-                span { class: "nav",
+                span { class: "nav", "title": "Pare-feu — non géré par cette application",
                     svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
                         stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
                         path { d: "M12 3l8 3v6c0 5-3.4 8.4-8 9.7C7.4 20.4 4 17 4 12V6z" }
                     }
                 }
-                span { class: "nav",
+                span { class: "nav", "title": "Historique jour et mois",
                     svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
                         stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
                         circle { cx: "12", cy: "13", r: "8" }
@@ -452,7 +498,7 @@ fn App() -> Element {
                         line { x1: "9", y1: "2.5", x2: "15", y2: "2.5" }
                     }
                 }
-                span { class: "nav bellnav",
+                span { class: "nav bellnav", "title": "{alert_title}",
                     svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
                         stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
                         path { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }
@@ -462,7 +508,7 @@ fn App() -> Element {
                         span { class: "dot" }
                     }
                 }
-                span { class: "nav",
+                span { class: "nav", "title": "Applications",
                     svg { view_box: "0 0 24 24", width: "26", height: "26", fill: "none",
                         stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round",
                         line { x1: "4", y1: "7", x2: "20", y2: "7" }
@@ -507,7 +553,13 @@ body { background: #fff; color: #546e7a;
   cursor: pointer; white-space: nowrap; }
 .menuitem:hover { background: #f0f8fc; }
 .pill { border: 1px solid #dbe8f0; background: #fff; border-radius: 18px;
-  padding: 4px 12px; display: flex; align-items: center; cursor: pointer; }
+  padding: 4px 12px; display: flex; align-items: center; cursor: default; }
+.iconbtn:hover { color: #29b6f6; }
+.select:hover { color: #29b6f6; }
+.pill:hover { border-color: #29b6f6; }
+.arrow:hover:not(:disabled) { color: #29b6f6; }
+.approw:hover { background: #f7fbfd; }
+.nav:hover { color: #607d8b; }
 
 .controls { display: flex; align-items: center; justify-content: space-between;
   padding: 4px 18px 12px; background: #f3fafd; border-bottom: 1px solid #e2eef6; }
