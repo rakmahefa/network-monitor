@@ -334,7 +334,7 @@ fn App() -> Element {
         .collect();
 
     let ring_title = format!(
-        "{} au total — reçu {} ({:.0} %), envoyé {} ({:.0} %)",
+        "{} sur le jour affiché — reçu {} ({:.0} %), envoyé {} ({:.0} %)",
         fmt_bytes(total),
         fmt_bytes(snapshot.period_rx),
         rx_share * 100.0,
@@ -362,16 +362,25 @@ fn App() -> Element {
         "Aucune application ne correspond.".to_string()
     };
 
-    // Page détail d'une application : rang, parts et volumes de la période.
+    // Trafic attribué aux applications : base de la part de chaque application.
+    let attributed = snapshot.attributed().max(1);
+    let since_note = if snapshot.since_label.is_empty() {
+        String::new()
+    } else {
+        format!("depuis {}", snapshot.since_label)
+    };
+    let since_short = if snapshot.since_label.is_empty() {
+        snapshot.date_label.clone()
+    } else {
+        format!("depuis {}", snapshot.since_label)
+    };
+
+    // Page détail d'une application : rang, parts et volumes du trafic attribué.
     let app_page = open_app().and_then(|name| {
         let rank = snapshot.apps.iter().position(|app| app.name == name)?;
         let app = &snapshot.apps[rank];
         let energy = app.rx + app.tx;
-        let share = if total > 0 {
-            energy as f64 / total as f64 * 100.0
-        } else {
-            0.0
-        };
+        let share = energy as f64 / attributed as f64 * 100.0;
         let biggest = energy as f64 / top_app as f64 * 100.0;
         Some((
             app.name.clone(),
@@ -421,6 +430,11 @@ fn App() -> Element {
     } else {
         format!("{} applications suivies", snapshot.apps_total)
     };
+    let apps_title = if since_note.is_empty() {
+        apps_title
+    } else {
+        format!("{apps_title} {since_note}")
+    };
 
     rsx! {
         style { dangerous_inner_html: CSS }
@@ -447,7 +461,7 @@ fn App() -> Element {
                             div { class: "avatar", style: "background: {avatar_color(&name)}", "{monogram(&name)}" }
                         }
                         div { class: "detailname", "{name}" }
-                        div { class: "detaildate", "{snapshot.date_label}" }
+                        div { class: "detaildate", "{since_short}" }
                     }
                     div { class: "detailgrid",
                         div { class: "dcell",
@@ -463,7 +477,8 @@ fn App() -> Element {
                             span { class: "dvalue tx", "{fmt_bytes(tx)}" }
                         }
                         div { class: "dcell",
-                            span { class: "dlabel", "Part de la période" }
+                            "title": "Part du trafic attribué aux applications {since_note}",
+                            span { class: "dlabel", "Part attribuée" }
                             span { class: "dvalue", "{share}" }
                         }
                         div { class: "dcell",
@@ -476,7 +491,7 @@ fn App() -> Element {
                         }
                     }
                     div { class: "detailnote",
-                        "Ces chiffres couvrent le {snapshot.date_label}. L'historique par application n'existe pas encore : le helper KDE ne donne que l'instant présent."
+                        "Ces chiffres couvrent le trafic mesuré {since_note} (premier relevé de la session). Le graphique, lui, couvre le jour affiché. L'historique par application n'existe pas encore : le helper KDE ne donne que l'instant présent."
                     }
                 }
             }
@@ -709,20 +724,20 @@ fn App() -> Element {
                         span { class: "rx", "Reçu {fmt_bytes(bin_rx)}" }
                         span { class: "tx", "Envoyé {fmt_bytes(bin_tx)}" }
                         span { "Total {fmt_bytes(bin_total)}" }
-                        span { class: "share", "{bin_share} de la période" }
+                        span { class: "share", "{bin_share} du jour" }
                     }
                 }
             }
 
             // Chiffres du jour
             div { class: "statsrow",
-                div { class: "stat",
+                                    div { class: "stat",
                     svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                         stroke: CYAN, stroke_width: "2", stroke_linecap: "round",
                         line { x1: "12", y1: "4", x2: "12", y2: "20" }
                         polyline { points: "6,14 12,20 18,14" }
                     }
-                    div { class: "val", "title": "Reçu sur la période affichée", "{fmt_bytes(snapshot.period_rx)}" }
+                    div { class: "val", "title": "Reçu sur le jour affiché", "{fmt_bytes(snapshot.period_rx)}" }
                 }
                 div { class: "stat",
                     svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
@@ -730,7 +745,7 @@ fn App() -> Element {
                         line { x1: "12", y1: "20", x2: "12", y2: "4" }
                         polyline { points: "6,10 12,4 18,10" }
                     }
-                    div { class: "val", "title": "Envoyé sur la période affichée", "{fmt_bytes(snapshot.period_tx)}" }
+                    div { class: "val", "title": "Envoyé sur le jour affiché", "{fmt_bytes(snapshot.period_tx)}" }
                 }
                 div { class: "stat ringcell", "title": "{ring_title}",
                     svg { view_box: "0 0 120 120", class: "ring", "title": "{ring_title}", width: "112", height: "112",
@@ -779,6 +794,11 @@ fn App() -> Element {
                     on_open: move |name| open_app.set(Some(name)) }
                 OtherRow { other_rx: snapshot.other_rx, other_tx: snapshot.other_tx,
                     top: top_app, since: snapshot.since_label.clone() }
+            }
+            if snapshot.day_offset > 0 {
+                div { class: "note",
+                    "Les applications montrent le trafic mesuré {since_note}, pas celui du {snapshot.date_label} : le helper KDE ne garde pas d'historique par application."
+                }
             }
             }
 

@@ -55,6 +55,11 @@ Données affichées :
   noyau et processus trop courts — avec son volume et sa barre ;
 - cloche du graphique : nombre d'alertes du démon pour le jour affiché, lu dans
   `events.jsonl` (le point rouge de la barre du bas suit le même chiffre) ;
+- portée des chiffres : le graphique, l'anneau et les colonnes ↓/↑ couvrent le
+  **jour affiché** ; les applications indiquent leur heure de départ
+  (« depuis 13:00 ») et la page Applications affiche « 8 applications suivies
+  depuis 13:00 » ; la part de chaque application est calculée sur le trafic
+  attribué, pas sur le total du jour ;
 - aide au survol sur les icônes, les barres, les chiffres et les applications ;
 - bouton **Jour / Mois** pour changer l'échelle du graphique ;
 - flèche ‹ pour reculer d'un jour dans l'historique horaire de vnstat (jusqu'à
