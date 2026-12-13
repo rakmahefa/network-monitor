@@ -8,9 +8,108 @@ use crate::icons;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::process::Command;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Nombre de sous-processus lancés depuis le démarrage du programme.
+static SPAWN_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(6);
+const VNSTAT_TIMEOUT: Duration = Duration::from_secs(4);
+const VNSTAT_MONTH_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[cfg(test)]
+fn subprocess_count() -> usize {
+    SPAWN_COUNT.load(Ordering::Relaxed)
+}
+
+/// Lance une commande avec une attente bornée.
+///
+/// Le fils qui exécute garde la main pour lire les tuyaux (pas de blocage si la
+/// sortie dépasse le tampon) ; l'appelant n'attend jamais plus que `timeout`.
+fn run(program: &str, args: &[&str], timeout: Duration) -> Option<Output> {
+    SPAWN_COUNT.fetch_add(1, Ordering::Relaxed);
+    let program = program.to_string();
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let output = Command::new(program).args(args).output().ok();
+        let _ = sender.send(output);
+    });
+    receiver.recv_timeout(timeout).ok().flatten()
+}
+
+#[derive(Clone)]
+struct Cached<T> {
+    value: T,
+    at: Instant,
+}
+
+/// Résultat d'un cache avec sa provenance.
+#[derive(Clone)]
+struct Fetched<T> {
+    value: Option<T>,
+    /// Âge de la valeur renvoyée, en secondes.
+    age_s: u64,
+    /// Vrai quand une ancienne valeur est réutilisée après un échec.
+    stale: bool,
+    /// Vrai quand aucune valeur n'est disponible.
+    failed: bool,
+}
+
+/// Valeur en cache si elle est dans le TTL, sinon rafraîchissement.
+///
+/// En cas d'échec, l'ancienne valeur est renvoyée et marquée périmée avec son
+/// âge : elle n'est jamais présentée comme fraîche.
+fn cached_fetch<T: Clone>(
+    slot: &mut Option<Cached<T>>,
+    ttl: Duration,
+    now: Instant,
+    produce: impl FnOnce() -> Option<T>,
+) -> Fetched<T> {
+    if let Some(entry) = slot.as_ref() {
+        let age = now.duration_since(entry.at);
+        if age <= ttl {
+            return Fetched {
+                value: Some(entry.value.clone()),
+                age_s: age.as_secs(),
+                stale: false,
+                failed: false,
+            };
+        }
+    }
+    match produce() {
+        Some(value) => {
+            *slot = Some(Cached { value: value.clone(), at: now });
+            Fetched { value: Some(value), age_s: 0, stale: false, failed: false }
+        }
+        None => match slot.as_ref() {
+            Some(entry) => {
+                let age = now.duration_since(entry.at);
+                Fetched {
+                    value: Some(entry.value.clone()),
+                    age_s: age.as_secs(),
+                    stale: true,
+                    failed: false,
+                }
+            }
+            None => Fetched { value: None, age_s: 0, stale: false, failed: true },
+        },
+    }
+}
+
+static VNSTAT_CACHE: OnceLock<Mutex<HashMap<&'static str, Option<Cached<Value>>>>> = OnceLock::new();
+static LINKS_CACHE: OnceLock<Mutex<Option<Cached<Vec<Link>>>>> = OnceLock::new();
+static FIREWALL_CACHE: OnceLock<Mutex<Option<Cached<Firewall>>>> = OnceLock::new();
+
+// vnstat ne met à jour son historique que toutes les 5 minutes : 15 s reste
+// frais pour h et d, et 5 minutes suffisent pour m.
+const TTL_HOURS: Duration = Duration::from_secs(15);
+const TTL_DAY: Duration = Duration::from_secs(15);
+const TTL_MONTH: Duration = Duration::from_secs(300);
+const TTL_SYSTEM: Duration = Duration::from_secs(45);
 
 const MONTHS: [&str; 12] = [
     "janvier", "février", "mars", "avril", "mai", "juin",
@@ -98,6 +197,12 @@ pub struct Snapshot {
     pub since_label: String,
     /// Vrai quand aucun relevé récent n'arrive : le démon n'est pas lancé.
     pub apps_stale: bool,
+    /// Problème de collecte à afficher (vide si tout va bien).
+    pub data_problem: String,
+    /// Vrai quand une ancienne valeur est réutilisée après un échec.
+    pub data_stale: bool,
+    /// Âge de la plus ancienne valeur réutilisée, en secondes.
+    pub data_age_s: u64,
     /// Applications agrégées sur la période choisie dans l'onglet Applications.
     pub apps_period: Vec<AppUse>,
     /// Nombre total d'applications sur la période (la liste peut être coupée).
@@ -320,56 +425,67 @@ fn day_list(points: &[HourPoint]) -> Vec<DayUse> {
         .collect()
 }
 
-/// Interfaces du noyau avec leur état (UP, DOWN, UNKNOWN).
-fn links() -> Vec<Link> {
-    let Ok(out) = Command::new("ip").args(["-o", "link", "show"]).output() else {
-        return Vec::new();
-    };
+fn read_links() -> Option<Vec<Link>> {
+    let out = run("ip", &["-o", "link", "show"], COMMAND_TIMEOUT)?;
     if !out.status.success() {
-        return Vec::new();
+        return None;
     }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, ':');
-            parts.next()?;
-            let name = parts.next()?.trim().to_string();
-            let rest = parts.next()?;
-            let state = rest
-                .find("state ")
-                .and_then(|at| rest[at + 6..].split_whitespace().next())
-                .unwrap_or("?")
-                .to_string();
-            Some(Link { name, state })
-        })
-        .collect()
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, ':');
+                parts.next()?;
+                let name = parts.next()?.trim().to_string();
+                let rest = parts.next()?;
+                let state = rest
+                    .find("state ")
+                    .and_then(|at| rest[at + 6..].split_whitespace().next())
+                    .unwrap_or("?")
+                    .to_string();
+                Some(Link { name, state })
+            })
+            .collect(),
+    )
 }
 
-/// Pare-feu installé et son état, lus avec `systemctl` (aucun privilège).
-fn system_firewall() -> Firewall {
+/// Interfaces du noyau avec leur état, cache 45 s.
+fn links() -> Fetched<Vec<Link>> {
+    let cache = LINKS_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap();
+    cached_fetch(&mut guard, TTL_SYSTEM, Instant::now(), read_links)
+}
+
+fn read_firewall() -> Option<Firewall> {
     for unit in ["firewalld", "ufw", "nftables"] {
-        let loaded = Command::new("systemctl")
-            .args(["show", "-p", "LoadState", "--value", unit])
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim() == "loaded")
-            .unwrap_or(false);
-        if !loaded {
+        let out = run(
+            "systemctl",
+            &["show", "-p", "LoadState", "--value", unit],
+            COMMAND_TIMEOUT,
+        )?;
+        if !out.status.success() || String::from_utf8_lossy(&out.stdout).trim() != "loaded" {
             continue;
         }
-        let state = Command::new("systemctl")
-            .args(["is-active", unit])
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-            .unwrap_or_default();
-        return Firewall { manager: unit.to_string(), state };
+        let state = run("systemctl", &["is-active", unit], COMMAND_TIMEOUT)?;
+        return Some(Firewall {
+            manager: unit.to_string(),
+            state: String::from_utf8_lossy(&state.stdout).trim().to_string(),
+        });
     }
-    Firewall::default()
+    Some(Firewall::default())
+}
+
+/// Pare-feu installé et son état, cache 45 s (aucun privilège).
+fn system_firewall() -> Fetched<Firewall> {
+    let cache = FIREWALL_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap();
+    cached_fetch(&mut guard, TTL_SYSTEM, Instant::now(), read_firewall)
 }
 
 fn today() -> String {
-    let out = Command::new("date").arg("+%F").output();
+    let out = run("date", &["+%F"], COMMAND_TIMEOUT);
     match out {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        Some(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         _ => String::new(),
     }
 }
@@ -446,7 +562,7 @@ struct Totals {
 
 /// Lit les totaux du jour écrits par le démon. Un fichier d'un autre jour est
 /// ignoré : c'est le démon qui archive le jour écoulé.
-fn read_totals() -> Totals {
+fn read_totals(today: &str) -> Totals {
     let mut totals = Totals { stale: true, ..Default::default() };
     let path = totals_path();
     let age = std::fs::metadata(&path)
@@ -462,7 +578,7 @@ fn read_totals() -> Totals {
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
         return totals;
     };
-    if value["day"].as_str() != Some(today().as_str()) {
+    if value["day"].as_str() != Some(today) {
         return totals;
     }
 
@@ -516,12 +632,23 @@ fn read_archive() -> Archive {
 
 // --------------------------------------------------------------------- vnstat
 
-fn vnstat(period: &str) -> Option<Value> {
-    let out = Command::new("vnstat").args(["--json", period]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&out.stdout).ok()
+/// Sortie vnstat mise en cache : courte pour h et d, longue pour m.
+fn vnstat(period: &'static str) -> Fetched<Value> {
+    let (ttl, timeout) = match period {
+        "h" => (TTL_HOURS, VNSTAT_TIMEOUT),
+        "d" => (TTL_DAY, VNSTAT_TIMEOUT),
+        _ => (TTL_MONTH, VNSTAT_MONTH_TIMEOUT),
+    };
+    let cache = VNSTAT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().unwrap();
+    let slot = guard.entry(period).or_insert(None);
+    cached_fetch(slot, ttl, Instant::now(), || {
+        let out = run("vnstat", &["--json", period], timeout)?;
+        if !out.status.success() {
+            return None;
+        }
+        serde_json::from_slice(&out.stdout).ok()
+    })
 }
 
 fn interfaces(data: &Value, only: Option<&str>) -> Vec<(String, Value)> {
@@ -638,14 +765,14 @@ fn day_totals(data: &Value, only: Option<&str>) -> (u64, u64, String) {
     (rx, tx, label)
 }
 
-fn primary_interface() -> String {
-    if let Some(data) = vnstat("d") {
-        if let Some((name, _)) = interfaces(&data, None).into_iter().next() {
+fn primary_interface(day: Option<&Value>) -> String {
+    if let Some(data) = day {
+        if let Some((name, _)) = interfaces(data, None).into_iter().next() {
             return name;
         }
     }
-    let out = Command::new("ip").args(["-o", "-4", "route", "show", "default"]).output();
-    if let Ok(out) = out {
+    let out = run("ip", &["-o", "-4", "route", "show", "default"], COMMAND_TIMEOUT);
+    if let Some(out) = out {
         let text = String::from_utf8_lossy(&out.stdout);
         if let Some(pos) = text.find("dev ") {
             let rest = &text[pos + 4..];
@@ -658,15 +785,34 @@ fn primary_interface() -> String {
 }
 
 fn collect(view: &View) -> Snapshot {
+    // Une seule lecture par période et par cycle, puis cache court.
+    let hours_fetch = vnstat("h");
+    let day_fetch = vnstat("d");
+    let month_fetch = vnstat("m");
+    let hours = hours_fetch.value.clone();
+    let day_data = day_fetch.value.clone();
+    let month_data = month_fetch.value.clone();
+
+    let mut problems: Vec<String> = Vec::new();
+    let mut data_stale = false;
+    let mut data_age_s = 0u64;
+    for (label, fetched) in [("h", &hours_fetch), ("d", &day_fetch), ("m", &month_fetch)] {
+        if fetched.failed {
+            problems.push(format!("vnstat --json {label} indisponible"));
+        } else if fetched.stale {
+            data_stale = true;
+            data_age_s = data_age_s.max(fetched.age_s);
+        }
+    }
+
     // Interfaces et historique horaire (seul historique qui couvre les jours passés).
-    let hours = vnstat("h");
     let mut names: Vec<String> = hours
         .as_ref()
         .map(|data| interfaces(data, None).into_iter().map(|(name, _)| name).collect())
         .unwrap_or_default();
     names.sort();
     let ifaces = if names.is_empty() {
-        vec![primary_interface()]
+        vec![primary_interface(day_data.as_ref())]
     } else {
         names.clone()
     };
@@ -699,7 +845,7 @@ fn collect(view: &View) -> Snapshot {
     let period_tx = bins.iter().map(|bin| bin.tx).sum();
 
     let date_label = if offset == 0 {
-        vnstat("d")
+        day_data
             .as_ref()
             .map(|data| day_totals(data, only.as_deref()).2)
             .unwrap_or_default()
@@ -707,20 +853,23 @@ fn collect(view: &View) -> Snapshot {
         label_from_date(&target)
     };
 
-    let mut months = vnstat("m")
-        .map(|data| monthly(&data, only.as_deref()))
+    let mut months = month_data
+        .as_ref()
+        .map(|data| monthly(data, only.as_deref()))
         .unwrap_or_default();
     if months.len() > 12 {
         months = months.split_off(months.len() - 12);
     }
 
     // Total du jour, toutes interfaces : base du calcul du trafic non attribué.
-    let day_all = vnstat("d")
-        .map(|data| day_totals(&data, None))
+    let day_all = day_data
+        .as_ref()
+        .map(|data| day_totals(data, None))
         .unwrap_or((0, 0, String::new()));
 
     // Totaux écrits par le démon d'alertes, seul collecteur.
-    let totals = read_totals();
+    let today_str = today();
+    let totals = read_totals(&today_str);
     let attr_rx = totals.rx;
     let attr_tx = totals.tx;
     let other_rx = day_all.0.saturating_sub(totals.start_rx).saturating_sub(attr_rx);
@@ -738,7 +887,6 @@ fn collect(view: &View) -> Snapshot {
     };
     let chart_days = day_list(&points);
     let all_day_uses = day_list(&all_points);
-    let today_str = today();
     let archive = read_archive();
     let aggregate = aggregate_period(
         &today_str,
@@ -780,15 +928,35 @@ fn collect(view: &View) -> Snapshot {
         app.icon = icons::data_uri(&app.name);
     }
 
-    let shown_day = if offset == 0 { today() } else { target.clone() };
+    let shown_day = if offset == 0 { today_str.clone() } else { target.clone() };
     let alerts = alert_count(&shown_day);
     let alerts_list = alerts_for(&shown_day);
 
+    let links_fetch = links();
+    let firewall_fetch = system_firewall();
+    if links_fetch.failed {
+        problems.push("interfaces indisponibles".to_string());
+    }
+    if firewall_fetch.failed {
+        problems.push("état du pare-feu indisponible".to_string());
+    }
+    if links_fetch.stale {
+        data_stale = true;
+        data_age_s = data_age_s.max(links_fetch.age_s);
+    }
+    if firewall_fetch.stale {
+        data_stale = true;
+        data_age_s = data_age_s.max(firewall_fetch.age_s);
+    }
+
     Snapshot {
+        data_problem: problems.join(" · "),
+        data_stale,
+        data_age_s,
         alerts_list,
         days: chart_days,
-        links: links(),
-        firewall: system_firewall(),
+        links: links_fetch.value.unwrap_or_default(),
+        firewall: firewall_fetch.value.unwrap_or_default(),
         other_rx,
         other_tx,
         attr_rx,
@@ -806,7 +974,7 @@ fn collect(view: &View) -> Snapshot {
         iface: only
             .clone()
             .or_else(|| ifaces.first().cloned())
-            .unwrap_or_else(primary_interface),
+            .unwrap_or_else(|| primary_interface(day_data.as_ref())),
         ifaces,
         day_offset: offset,
         max_offset,
@@ -955,6 +1123,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "mesure locale : lance de vrais sous-processus"]
+    fn measure_collection_cycles() {
+        let view = View { day_offset: 0, iface: None, apps_period: 1 };
+        let cycles = 5;
+        let mut spawns = Vec::new();
+        let mut durations = Vec::new();
+        for _ in 0..cycles {
+            let before = subprocess_count();
+            let start = Instant::now();
+            let _ = collect(&view);
+            durations.push(start.elapsed());
+            spawns.push(subprocess_count() - before);
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        let total: u128 = durations.iter().map(|d| d.as_millis()).sum();
+        println!("sous-processus par cycle : {spawns:?}");
+        println!(
+            "durees (ms) : {:?}",
+            durations.iter().map(|d| d.as_millis()).collect::<Vec<_>>()
+        );
+        println!("duree moyenne (ms) : {:.1}", total as f64 / cycles as f64);
+    }
+
+    #[test]
     fn monthly_detail_merges_interfaces_and_shares_sum() {
         let data = json!({"interfaces": [
             {"name": "eth0", "traffic": {"month": [
@@ -976,5 +1168,63 @@ mod tests {
         assert_eq!(total, 385);
         let share = bucket_share(months[1].rx + months[1].tx, total);
         assert!((share - 57.142).abs() < 0.01, "part = {share}");
+    }
+
+    #[test]
+    fn cache_reuses_fresh_value_and_marks_stale_reuse() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(10);
+        let mut slot: Option<Cached<u64>> = None;
+        let mut calls = 0;
+
+        let first = cached_fetch(&mut slot, ttl, now, || {
+            calls += 1;
+            Some(1)
+        });
+        assert_eq!(first.value, Some(1));
+        assert!(!first.stale && !first.failed);
+
+        let hit = cached_fetch(&mut slot, ttl, now + Duration::from_secs(5), || {
+            calls += 1;
+            Some(2)
+        });
+        assert_eq!(hit.value, Some(1));
+        assert_eq!(calls, 1);
+
+        // Après le TTL, un échec renvoie l'ancienne valeur avec son âge.
+        let stale = cached_fetch(&mut slot, ttl, now + Duration::from_secs(42), || {
+            calls += 1;
+            None
+        });
+        assert_eq!(stale.value, Some(1));
+        assert!(stale.stale);
+        assert!(!stale.failed);
+        assert_eq!(stale.age_s, 42);
+        assert_eq!(calls, 2);
+
+        let fresh = cached_fetch(&mut slot, ttl, now + Duration::from_secs(43), || {
+            calls += 1;
+            Some(3)
+        });
+        assert_eq!(fresh.value, Some(3));
+        assert!(!fresh.stale);
+        assert_eq!(fresh.age_s, 0);
+    }
+
+    #[test]
+    fn cache_failure_without_value_is_an_error_not_zero() {
+        let mut slot: Option<Cached<u64>> = None;
+        let result = cached_fetch(&mut slot, Duration::from_secs(10), Instant::now(), || None);
+        assert!(result.failed);
+        assert!(!result.stale);
+        assert_eq!(result.value, None);
+    }
+
+    #[test]
+    fn cache_ttl_choices_stay_coherent() {
+        assert!(TTL_MONTH > TTL_DAY);
+        assert!(TTL_DAY >= Duration::from_secs(5));
+        assert!(TTL_SYSTEM >= Duration::from_secs(30));
+        assert!(TTL_SYSTEM <= Duration::from_secs(60));
     }
 }

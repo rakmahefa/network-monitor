@@ -287,7 +287,13 @@ fn App() -> Element {
         .max_by_key(|(_, bucket)| energy_of(bucket))
         .map(|(index, _)| index);
 
-    let (ring_value, ring_unit) = split_amount(&fmt_bytes(total));
+    // vnstat indisponible : afficher « — » plutôt qu'un zéro trompeur.
+    let vnstat_missing = snapshot.data_problem.contains("vnstat");
+    let (ring_value, ring_unit) = if vnstat_missing {
+        ("—".to_string(), String::new())
+    } else {
+        split_amount(&fmt_bytes(total))
+    };
     let circumference = 2.0 * std::f64::consts::PI * 52.0;
     let rx_share = if total > 0 { snapshot.period_rx as f64 / total as f64 } else { 0.0 };
     let cyan_len = circumference * rx_share;
@@ -587,6 +593,16 @@ fn App() -> Element {
                 }
             }
 
+            if !snapshot.data_problem.is_empty() {
+                div { class: "datanote error",
+                    "Données indisponibles : {snapshot.data_problem}"
+                }
+            } else if snapshot.data_stale {
+                div { class: "datanote",
+                    "Donnée réutilisée après un échec, âgée de {snapshot.data_age_s} s."
+                }
+            }
+
             if current_tab == "apercu" {
             // Sélecteurs
             div { class: "controls",
@@ -679,7 +695,9 @@ fn App() -> Element {
                     }
                 }
                 div { class: "chart",
-                    div { class: "ymax", "title": "Pic de la période : {fmt_bytes(max)}", "{fmt_bytes(max)}" }
+                    div { class: "ymax", "title": "Pic de la période : {fmt_bytes(max)}",
+                        if vnstat_missing { "—" } else { "{fmt_bytes(max)}" }
+                    }
                     div { class: "bars",
                         for (index, bucket) in buckets.iter().enumerate() {
                             {
@@ -780,7 +798,9 @@ fn App() -> Element {
                         line { x1: "12", y1: "4", x2: "12", y2: "20" }
                         polyline { points: "6,14 12,20 18,14" }
                     }
-                    div { class: "val", "title": "Reçu sur le jour affiché", "{fmt_bytes(snapshot.period_rx)}" }
+                    div { class: "val", "title": "Reçu sur le jour affiché",
+                        if vnstat_missing { "—" } else { "{fmt_bytes(snapshot.period_rx)}" }
+                    }
                 }
                 div { class: "stat",
                     svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
@@ -788,7 +808,9 @@ fn App() -> Element {
                         line { x1: "12", y1: "20", x2: "12", y2: "4" }
                         polyline { points: "6,10 12,4 18,10" }
                     }
-                    div { class: "val", "title": "Envoyé sur le jour affiché", "{fmt_bytes(snapshot.period_tx)}" }
+                    div { class: "val", "title": "Envoyé sur le jour affiché",
+                        if vnstat_missing { "—" } else { "{fmt_bytes(snapshot.period_tx)}" }
+                    }
                 }
                 div { class: "stat ringcell", "title": "{ring_title}",
                     svg { view_box: "0 0 120 120", class: "ring", "title": "{ring_title}", width: "112", height: "112",
@@ -827,7 +849,9 @@ fn App() -> Element {
                         path { d: "M8.5 16a6 6 0 0 1 7 0" }
                         circle { cx: "12", cy: "19.5", r: "1.2", fill: "#b0bec5", stroke: "none" }
                     }
-                    div { class: "val", "title": "Total du mois en cours", "{fmt_bytes(month_total)}" }
+                    div { class: "val", "title": "Total du mois en cours",
+                        if vnstat_missing { "—" } else { "{fmt_bytes(month_total)}" }
+                    }
                 }
             }
 
@@ -1214,4 +1238,7 @@ body { background: #fff; color: #546e7a;
 .akind { font-size: 14px; color: #546e7a; }
 .adetail { font-size: 12px; color: #90a4ae; }
 .note { padding: 14px 16px 20px; font-size: 12px; line-height: 1.5; color: #b0bec5; }
+.datanote { margin: 6px 16px 8px; padding: 8px 10px; border-radius: 8px;
+  background: #fff7e6; color: #8d6e00; font-size: 12px; line-height: 1.4; }
+.datanote.error { background: #fdecea; color: #b71c1c; }
 "#;
