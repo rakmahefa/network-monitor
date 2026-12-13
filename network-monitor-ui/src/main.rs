@@ -7,6 +7,7 @@ use std::time::Duration;
 
 mod data;
 mod icons;
+mod procs;
 use data::{fmt_bytes, Snapshot};
 
 const CHART_H: f64 = 168.0;
@@ -528,7 +529,7 @@ fn App() -> Element {
                         }
                     }
                     div { class: "detailnote",
-                        "Chiffres mesurés en local pour « {detail_scope} ». Le helper KDE ne donne que l'instant présent : chaque jour mesuré est enregistré dans app-days.json et gardé 30 jours. Le graphique, lui, couvre le jour affiché."
+                        "Chiffres mesurés en local pour « {detail_scope} ». Le noyau ne donne que l'instant présent : chaque jour mesuré est enregistré dans app-days.json et gardé 30 jours. Le graphique, lui, couvre le jour affiché."
                     }
                 }
             }
@@ -838,7 +839,7 @@ fn App() -> Element {
             }
             if snapshot.day_offset > 0 {
                 div { class: "note",
-                    "Les applications montrent le trafic mesuré {since_note}, pas celui du {snapshot.date_label} : le helper KDE ne garde pas d'historique par application."
+                    "Les applications montrent le trafic mesuré {since_note}, pas celui du {snapshot.date_label} : la mesure ne garde pas d'historique par application."
                 }
             }
             }
@@ -1000,7 +1001,7 @@ fn App() -> Element {
                     OtherRow { other_rx: snapshot.apps_period_other_rx, other_tx: snapshot.apps_period_other_tx,
                         top: top_period, since: snapshot.apps_period_label.clone() }
                     div { class: "note",
-                        "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que le helper KDE n'attribue à personne : système, noyau et processus trop courts. L'historique par application est gardé 30 jours."
+                        "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que la mesure par socket n'attribue à personne : système, noyau, UDP et connexions trop courtes. L'historique par application est gardé 30 jours."
                     }
                 }
             }

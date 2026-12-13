@@ -49,8 +49,8 @@ Données affichées :
   proportionnelle à la plus grosse app ; un clic ouvre la page **détail de
   l'application** (total, reçu, envoyé, part de la période, rang) ;
 - ligne **Autre** en fin de liste : trafic du jour vu par vnstat (toutes
-  interfaces) que le helper KDE n'attribue à aucune application — système,
-  noyau et processus trop courts — avec son volume et sa barre ;
+  interfaces) que la mesure par socket n'attribue à aucune application —
+  système, noyau, UDP et connexions trop courtes — avec son volume et sa barre ;
 - cloche du graphique : nombre d'alertes du démon pour le jour affiché, lu dans
   `events.jsonl` (le point rouge de la barre du bas suit le même chiffre) ;
 - portée des chiffres : le graphique, l'anneau et les colonnes ↓/↑ couvrent le
@@ -79,8 +79,9 @@ La barre du bas a cinq onglets, un seul actif à la fois (icône bleue et nom en
   additionne les jours mesurés ; la ligne **Autre** de ces périodes est calculée
   de la même façon que pour le jour en cours.
 
-Les totaux par application viennent de `ksgrd_network_helper`. Le jour en cours
-est écrit dans `$XDG_STATE_HOME/glasswire-companion/app-totals.json` (par défaut
+Les totaux par application viennent des compteurs TCP du noyau, lus par
+`NETLINK_SOCK_DIAG` (le mécanisme de `ss`) puis rattachés au processus par
+`/proc`. Aucun privilège et aucun outil externe. Le jour en cours est écrit dans `$XDG_STATE_HOME/glasswire-companion/app-totals.json` (par défaut
 `~/.local/state/glasswire-companion/`) et rechargé au lancement. Au changement
 de jour, le jour écoulé passe dans `app-days.json`, qui garde **30 jours** ;
 l'onglet Applications les additionne. Un jour sans archive n'est pas compté
@@ -89,7 +90,7 @@ dans la période (le titre indique alors « N jours mesurés »).
 ## Installation
 
 ```bash
-./install.sh                     # page + compagnon + démon d'alertes
+./install.sh                     # compagnon + démon d'alertes
 SKIP_SERVICE=1 ./install.sh      # sans activer le service systemd
 ```
 
@@ -138,9 +139,11 @@ et redémarrer le service.
 
 ## Comment ça marche
 
-- Le trafic par application vient de `/usr/lib/ksysguard/ksgrd_network_helper`
-  (binaire KDE avec `cap_net_raw`, donc utilisable sans privilèges) : pas besoin
-  de `nethogs` ni de root.
+- Le trafic par application vient de `NETLINK_SOCK_DIAG`, le protocole du
+  noyau qui donne les octets cumulés de chaque socket TCP (`bytes_received`,
+  `bytes_sent`), puis d'un parcours de `/proc/<pid>/fd` pour trouver le
+  propriétaire du socket. Pas besoin de `nethogs`, de capture de paquets ni de
+  root.
 - Le débit global est lu dans `/proc/net/dev`.
 - L'historique vient de `vnstat --json d|m`.
 - Les appareils viennent de la table de voisinage du noyau (`ip neigh`), plus un
@@ -152,6 +155,9 @@ et redémarrer le service.
 
 - Les applications des autres utilisateurs et de root ne sont pas visibles
   (lecture de `/proc/<pid>/exe` refusée).
+- **TCP seulement** : l'UDP n'a pas de compteur par socket, donc le QUIC (une
+  partie de la vidéo et du web) va dans « Autre ». Une connexion plus courte
+  que le relevé de 500 ms peut aussi échapper à la mesure.
 - La liste des appareils ne montre que les hôtes déjà vus par le noyau ; un
   appareil silencieux n'apparaît qu'après un balayage (`nmap -sn`, option
   `--scan`).

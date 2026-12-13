@@ -4,15 +4,14 @@
 //! `$XDG_STATE_HOME/glasswire-companion/app-totals.json`.
 
 use crate::icons;
+use crate::procs;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const HELPER: &str = "/usr/lib/ksysguard/ksgrd_network_helper";
 const MONTHS: [&str; 12] = [
     "janvier", "février", "mars", "avril", "mai", "juin",
     "juillet", "août", "septembre", "octobre", "novembre", "décembre",
@@ -89,7 +88,7 @@ pub struct Snapshot {
     pub days: Vec<DayUse>,
     pub links: Vec<Link>,
     pub firewall: Firewall,
-    /// Trafic du jour que le helper KDE n'attribue à aucune application.
+    /// Trafic du jour que la mesure par socket n'attribue à aucune application.
     pub other_rx: u64,
     pub other_tx: u64,
     /// Trafic attribué aux applications depuis le premier relevé.
@@ -651,64 +650,59 @@ fn primary_interface() -> String {
     "réseau".to_string()
 }
 
-fn process_name(pid: u32) -> Option<String> {
-    if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/exe")) {
-        if let Some(name) = path.file_name() {
-            let name = name.to_string_lossy().trim_start_matches("(deleted)").to_string();
-            if !name.is_empty() {
-                return Some(name);
-            }
-        }
-    }
-    std::fs::read_to_string(format!("/proc/{pid}/comm"))
-        .ok()
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty())
-}
-
-/// Lit en continu la sortie du helper KDE : chaque ligne est un delta par PID.
-fn read_helper(store: Arc<Mutex<AppStore>>) {
-    let child = Command::new(HELPER)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(_) => {
-            std::thread::sleep(Duration::from_secs(20));
-            return;
-        }
-    };
-    if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            let parts: Vec<&str> = line.split('|').collect();
-            if parts.len() < 7 || parts[1] != "PID" {
-                continue;
-            }
-            let (Ok(pid), Ok(rx), Ok(tx)) = (
-                parts[2].parse::<u32>(),
-                parts[4].parse::<u64>(),
-                parts[6].parse::<u64>(),
-            ) else {
-                continue;
+/// Lit le trafic par application toutes les 500 ms, par socket TCP.
+///
+/// Chaque socket donne des octets cumulés : on ajoute seulement la différence
+/// depuis le relevé précédent. Un socket vu pour la première fois compte son
+/// historique seulement si son processus est né après nous : sinon ce trafic
+/// date d'avant le lancement et fausserait les totaux.
+fn read_sockets(store: Arc<Mutex<AppStore>>) {
+    let own_start = procs::start_ticks(std::process::id()).unwrap_or(u64::MAX);
+    let mut start_cache: HashMap<u32, u64> = HashMap::new();
+    let mut last: HashMap<u32, (u64, u64)> = HashMap::new();
+    loop {
+        let sockets = procs::sample();
+        let owners = procs::owners();
+        let mut seen: HashMap<u32, (u64, u64)> = HashMap::new();
+        let mut deltas: HashMap<String, (u64, u64)> = HashMap::new();
+        for socket in sockets {
+            seen.insert(socket.inode, (socket.rx, socket.tx));
+            let Some(owner) = owners.get(&socket.inode) else { continue };
+            let previous = match last.get(&socket.inode) {
+                Some(previous) => *previous,
+                None => {
+                    if start_cache.len() > 2000 {
+                        start_cache.clear();
+                    }
+                    let started = *start_cache
+                        .entry(owner.pid)
+                        .or_insert_with(|| procs::start_ticks(owner.pid).unwrap_or(0));
+                    if started > own_start { (0, 0) } else { (socket.rx, socket.tx) }
+                }
             };
-            if rx == 0 && tx == 0 {
+            let rx = socket.rx.saturating_sub(previous.0);
+            let tx = socket.tx.saturating_sub(previous.1);
+            if rx + tx == 0 {
                 continue;
             }
-            let Some(name) = process_name(pid) else { continue };
-            if rx + tx < 1024 {
-                continue;
-            }
-            let mut guard = store.lock().unwrap();
-            roll_day(&mut guard);
-            let slot = guard.totals.entry(name).or_insert((0, 0));
+            let slot = deltas.entry(owner.name.clone()).or_insert((0, 0));
             slot.0 += rx;
             slot.1 += tx;
         }
+        last = seen;
+        if !deltas.is_empty() {
+            let mut guard = store.lock().unwrap();
+            roll_day(&mut guard);
+            for (name, (rx, tx)) in deltas {
+                let slot = guard.totals.entry(name).or_insert((0, 0));
+                slot.0 += rx;
+                slot.1 += tx;
+            }
+        }
+        // Un relevé de 500 ms limite la perte : un socket fermé entre deux
+        // relevés laisse sa dernière tranche dans « Autre ».
+        std::thread::sleep(Duration::from_millis(500));
     }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
@@ -930,11 +924,8 @@ pub fn spawn() -> Handle {
     let view = Arc::new(Mutex::new(View::default()));
     let store = Arc::new(Mutex::new(load_store()));
 
-    let helper_store = store.clone();
-    std::thread::spawn(move || loop {
-        read_helper(helper_store.clone());
-        std::thread::sleep(Duration::from_secs(5));
-    });
+    let socket_store = store.clone();
+    std::thread::spawn(move || read_sockets(socket_store));
 
     let shared = state.clone();
     let view_handle = view.clone();
