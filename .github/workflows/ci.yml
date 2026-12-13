@@ -28,6 +28,19 @@ jobs:
       - name: Compilation
         run: cargo build --locked --manifest-path network-monitor-ui/Cargo.toml
 
+      - name: Archive du binaire
+        run: |
+          set -euo pipefail
+          strip -s network-monitor-ui/target/debug/network-monitor -o /tmp/network-monitor
+          tar -C /tmp -czf network-monitor-ci-x86_64.tar.gz network-monitor
+          ls -l network-monitor-ci-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: network-monitor-ci
+          path: network-monitor-ci-x86_64.tar.gz
+          retention-days: 7
+
   python:
     name: Vérification Python (compagnon)
     runs-on: ubuntu-24.04
@@ -43,3 +56,16 @@ jobs:
           set -euo pipefail
           python -m compileall -q -f glasswire-companion
           echo "Syntaxe OK."
+
+      - name: Archive du compagnon
+        run: |
+          set -euo pipefail
+          find glasswire-companion -name '__pycache__' -type d -prune -exec rm -rf {} +
+          tar -czf glasswire-companion.tar.gz glasswire-companion
+          ls -l glasswire-companion.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glasswire-companion
+          path: glasswire-companion.tar.gz
+          retention-days: 7
