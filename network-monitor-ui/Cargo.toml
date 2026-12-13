@@ -3,6 +3,11 @@ name = "network-monitor-ui"
 version = "0.1.0"
 edition = "2021"
 description = "Interface réseau façon GlassWire (Dioxus + Rust)"
+license = "MIT"
+
+[[bin]]
+name = "network-monitor"
+path = "src/main.rs"
 
 [dependencies]
 dioxus = { version = "0.7", features = ["desktop"] }

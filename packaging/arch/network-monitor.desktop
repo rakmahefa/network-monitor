@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Network Monitor
+GenericName=Surveillance réseau
+Comment=Trafic par application, historique et alertes, sans privilèges
+Exec=network-monitor
+Icon=network-wired
+Terminal=false
+Categories=System;Monitor;
+Keywords=network;trafic;glasswire;vnstat;alertes;
+StartupNotify=true

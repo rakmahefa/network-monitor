@@ -1,0 +1,15 @@
+[Unit]
+Description=GlassWire - alertes réseau (pic de trafic, nouvelles applications)
+Documentation=https://github.com/rakmahefa/network-monitor
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/network-monitor/run alertd
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
