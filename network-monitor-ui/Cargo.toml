@@ -6,9 +6,6 @@ description = "Interface réseau façon GlassWire (Dioxus + Rust)"
 
 [dependencies]
 dioxus = { version = "0.7", features = ["desktop"] }
-netlink-packet-core = "0.9"
-netlink-packet-sock-diag = { version = "0.5", features = ["rich_nlas"] }
-netlink-sys = "0.9"
 serde_json = "1"
 tokio = { version = "1", features = ["time"] }
 

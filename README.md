@@ -79,13 +79,15 @@ La barre du bas a cinq onglets, un seul actif à la fois (icône bleue et nom en
   additionne les jours mesurés ; la ligne **Autre** de ces périodes est calculée
   de la même façon que pour le jour en cours.
 
-Les totaux par application viennent des compteurs TCP du noyau, lus par
-`NETLINK_SOCK_DIAG` (le mécanisme de `ss`) puis rattachés au processus par
-`/proc`. Aucun privilège et aucun outil externe. Le jour en cours est écrit dans `$XDG_STATE_HOME/glasswire-companion/app-totals.json` (par défaut
-`~/.local/state/glasswire-companion/`) et rechargé au lancement. Au changement
-de jour, le jour écoulé passe dans `app-days.json`, qui garde **30 jours** ;
-l'onglet Applications les additionne. Un jour sans archive n'est pas compté
-dans la période (le titre indique alors « N jours mesurés »).
+Le démon d'alertes est le **seul collecteur**. Il lit les compteurs TCP par
+socket avec `ss`, trouve l'application par `/proc/<pid>/fd`, et écrit le jour
+en cours dans `$XDG_STATE_HOME/glasswire-companion/app-totals.json` (par défaut
+`~/.local/state/glasswire-companion/`) toutes les secondes. L'interface ne fait
+que lire ce fichier. Au changement de jour, le démon passe le jour écoulé dans
+`app-days.json`, qui garde **30 jours** ; l'onglet Applications les additionne.
+Un jour sans archive n'est pas compté dans la période (le titre indique alors
+« N jours mesurés »). Service arrêté : l'interface garde les derniers chiffres
+et affiche un rappel.
 
 ## Installation
 
@@ -139,14 +141,11 @@ et redémarrer le service.
 
 ## Comment ça marche
 
-- Le trafic par application vient de `NETLINK_SOCK_DIAG`, le protocole du
-  noyau qui donne les octets cumulés de chaque socket TCP (`bytes_received`,
-  `bytes_sent`), puis d'un parcours de `/proc/<pid>/fd` pour trouver le
-  propriétaire du socket. Pas besoin de `nethogs`, de capture de paquets ni de
-  root.
-- Le démon d'alertes lit les mêmes compteurs avec `ss` (paquet iproute2, déjà
-  nécessaire pour `ip`) : les alertes « nouvelle application » marchent donc
-  aussi sans composant KDE.
+- Le trafic par application est mesuré par le démon d'alertes : `ss` (paquet
+  iproute2, déjà nécessaire pour `ip`) donne les octets cumulés de chaque
+  socket TCP, et `/proc/<pid>/fd` donne le processus propriétaire. Pas besoin
+  de `nethogs`, de capture de paquets ni de root. Le démon écrit les totaux du
+  jour dans `app-totals.json` ; l'interface les lit.
 - Le débit global est lu dans `/proc/net/dev`.
 - L'historique vient de `vnstat --json d|m`.
 - Les appareils viennent de la table de voisinage du noyau (`ip neigh`), plus un

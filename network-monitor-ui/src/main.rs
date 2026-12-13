@@ -7,7 +7,6 @@ use std::time::Duration;
 
 mod data;
 mod icons;
-mod procs;
 use data::{fmt_bytes, Snapshot};
 
 const CHART_H: f64 = 168.0;
@@ -836,6 +835,11 @@ fn App() -> Element {
                     } else {
                         format!("depuis {}", snapshot.since_label)
                     } }
+            }
+            if snapshot.apps_stale {
+                div { class: "note",
+                    "Aucun relevé récent des applications : le service glasswire-alertd est-il lancé ? (systemctl --user status glasswire-alertd)"
+                }
             }
             if snapshot.day_offset > 0 {
                 div { class: "note",

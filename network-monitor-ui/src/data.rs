@@ -1,10 +1,10 @@
-//! Collecte des données : vnstat, trafic par application, interfaces.
+//! Collecte des données : vnstat, applications, interfaces.
 //!
-//! Les totaux par application sont conservés d'un lancement à l'autre dans
-//! `$XDG_STATE_HOME/glasswire-companion/app-totals.json`.
-
+//! L'interface ne mesure rien : le démon d'alertes (`glasswire-alertd`) est le
+//! seul collecteur et écrit les totaux par application dans
+//! `$XDG_STATE_HOME/glasswire-companion/app-totals.json`. Ici on lit ce fichier
+//! et l'archive des jours passés `app-days.json`, et on ajoute vnstat.
 use crate::icons;
-use crate::procs;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -96,6 +96,8 @@ pub struct Snapshot {
     pub attr_tx: u64,
     /// Heure du premier relevé de la session (HH:MM).
     pub since_label: String,
+    /// Vrai quand aucun relevé récent n'arrive : le démon n'est pas lancé.
+    pub apps_stale: bool,
     /// Applications agrégées sur la période choisie dans l'onglet Applications.
     pub apps_period: Vec<AppUse>,
     /// Nombre total d'applications sur la période (la liste peut être coupée).
@@ -146,34 +148,6 @@ pub fn fmt_bytes(value: u64) -> String {
 
 // ---------------------------------------------------------------- persistance
 
-/// Totaux par application, remis à zéro au changement de jour.
-struct AppStore {
-    day: String,
-    totals: HashMap<String, (u64, u64)>,
-    /// Somme déjà écrite sur disque, pour éviter les écritures inutiles.
-    saved: u64,
-    /// Totaux vnstat du jour au premier relevé : base du calcul « Autre ».
-    start_rx: u64,
-    start_tx: u64,
-    started: bool,
-    /// Heure locale du premier relevé (HH:MM).
-    started_at: String,
-}
-
-impl Default for AppStore {
-    fn default() -> Self {
-        Self {
-            day: today(),
-            totals: HashMap::new(),
-            saved: 0,
-            start_rx: 0,
-            start_tx: 0,
-            started: false,
-            started_at: String::new(),
-        }
-    }
-}
-
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
@@ -192,9 +166,6 @@ fn totals_path() -> PathBuf {
 fn days_path() -> PathBuf {
     state_dir().join("app-days.json")
 }
-
-/// Jours conservés dans l'archive des applications.
-const KEEP_DAYS: usize = 30;
 
 /// Archive des jours passés : jour (AAAA-MM-JJ) -> application -> (rx, tx).
 type Archive = BTreeMap<String, HashMap<String, (u64, u64)>>;
@@ -327,73 +298,63 @@ fn today() -> String {
     }
 }
 
-fn sum_of(totals: &HashMap<String, (u64, u64)>) -> u64 {
-    totals.values().map(|(rx, tx)| rx + tx).sum()
-}
-
 fn sums(totals: &HashMap<String, (u64, u64)>) -> (u64, u64) {
     totals
         .values()
         .fold((0, 0), |(rx, tx), (r, t)| (rx + r, tx + t))
 }
 
-/// Heure locale au format HH:MM.
-fn clock() -> String {
-    let out = Command::new("date").arg("+%H:%M").output();
-    match out {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        _ => String::new(),
-    }
+/// Totaux lus dans `app-totals.json`, écrit par le démon d'alertes.
+#[derive(Default)]
+struct Totals {
+    apps: Vec<AppUse>,
+    rx: u64,
+    tx: u64,
+    start_rx: u64,
+    start_tx: u64,
+    since: String,
+    /// Vrai quand le fichier est absent, d'un autre jour, ou trop ancien.
+    stale: bool,
 }
 
-fn load_store() -> AppStore {
-    let mut store = AppStore::default();
-    let Ok(text) = std::fs::read_to_string(totals_path()) else {
-        return store;
+/// Lit les totaux du jour écrits par le démon. Un fichier d'un autre jour est
+/// ignoré : c'est le démon qui archive le jour écoulé.
+fn read_totals() -> Totals {
+    let mut totals = Totals { stale: true, ..Default::default() };
+    let path = totals_path();
+    let age = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| std::time::SystemTime::now().duration_since(time).ok())
+        .map(|age| age.as_secs())
+        .unwrap_or(u64::MAX);
+
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return totals;
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return store;
+        return totals;
     };
-    if value["day"].as_str() != Some(store.day.as_str()) {
-        // Fichier d'un autre jour : on l'archive avant de repartir de zéro.
-        let mut old: HashMap<String, (u64, u64)> = HashMap::new();
-        if let Some(map) = value["apps"].as_object() {
-            for (name, entry) in map {
-                old.insert(
-                    name.clone(),
-                    (
-                        entry["rx"].as_u64().unwrap_or(0),
-                        entry["tx"].as_u64().unwrap_or(0),
-                    ),
-                );
-            }
-        }
-        if let Some(day) = value["day"].as_str() {
-            archive_day(day, &old);
-        }
-        return store;
+    if value["day"].as_str() != Some(today().as_str()) {
+        return totals;
     }
+
+    totals.stale = age > 120;
+    totals.start_rx = value["start_rx"].as_u64().unwrap_or(0);
+    totals.start_tx = value["start_tx"].as_u64().unwrap_or(0);
+    totals.since = value["since"].as_str().unwrap_or("").to_string();
     if let Some(map) = value["apps"].as_object() {
         for (name, entry) in map {
             let rx = entry["rx"].as_u64().unwrap_or(0);
             let tx = entry["tx"].as_u64().unwrap_or(0);
             if rx + tx > 0 {
-                store.totals.insert(name.clone(), (rx, tx));
+                totals.rx += rx;
+                totals.tx += tx;
+                totals.apps.push(AppUse { name: name.clone(), rx, tx, icon: None });
             }
         }
     }
-    // Un fichier écrit par une version plus ancienne n'a pas de base vnstat.
-    if let (Some(start_rx), Some(start_tx)) = (
-        value["start_rx"].as_u64(),
-        value["start_tx"].as_u64(),
-    ) {
-        store.start_rx = start_rx;
-        store.start_tx = start_tx;
-        store.started = true;
-        store.started_at = value["since"].as_str().unwrap_or("").to_string();
-    }
-    store.saved = sum_of(&store.totals);
-    store
+    totals
 }
 
 /// Lit `app-days.json` : les jours passés et leurs applications.
@@ -424,87 +385,6 @@ fn read_archive() -> Archive {
         }
     }
     archive
-}
-
-fn write_archive(archive: &Archive) {
-    let mut days = serde_json::Map::new();
-    for (day, apps) in archive {
-        let mut map = serde_json::Map::new();
-        for (name, (rx, tx)) in apps {
-            map.insert(name.clone(), serde_json::json!({ "rx": rx, "tx": tx }));
-        }
-        days.insert(day.clone(), Value::Object(map));
-    }
-    let doc = serde_json::json!({ "version": 1, "days": days });
-
-    let path = days_path();
-    if let Some(parent) = path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return;
-        }
-    }
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, doc.to_string()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
-}
-
-/// Ajoute un jour à l'archive et ne garde que les 30 derniers jours.
-fn archive_day(day: &str, totals: &HashMap<String, (u64, u64)>) {
-    if day.len() != 10 || totals.is_empty() {
-        return;
-    }
-    let mut archive = read_archive();
-    let apps = archive.entry(day.to_string()).or_default();
-    for (name, (rx, tx)) in totals {
-        let slot = apps.entry(name.clone()).or_insert((0, 0));
-        slot.0 += rx;
-        slot.1 += tx;
-    }
-    while archive.len() > KEEP_DAYS {
-        let Some(oldest) = archive.keys().next().cloned() else { break };
-        archive.remove(&oldest);
-    }
-    write_archive(&archive);
-}
-
-/// Change de jour : archive le jour écoulé, puis repart de zéro.
-fn roll_day(guard: &mut AppStore) {
-    if guard.day == today() {
-        return;
-    }
-    archive_day(&guard.day, &guard.totals);
-    guard.day = today();
-    guard.totals.clear();
-    guard.saved = 0;
-    guard.started = false;
-    guard.started_at.clear();
-}
-
-fn save_store(store: &AppStore) {
-    let mut apps = serde_json::Map::new();
-    for (name, (rx, tx)) in &store.totals {
-        apps.insert(name.clone(), serde_json::json!({ "rx": rx, "tx": tx }));
-    }
-    let doc = serde_json::json!({
-        "version": 2,
-        "day": store.day,
-        "since": store.started_at,
-        "start_rx": store.start_rx,
-        "start_tx": store.start_tx,
-        "apps": apps,
-    });
-
-    let path = totals_path();
-    if let Some(parent) = path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return;
-        }
-    }
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, doc.to_string()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
 }
 
 // --------------------------------------------------------------------- vnstat
@@ -650,62 +530,7 @@ fn primary_interface() -> String {
     "réseau".to_string()
 }
 
-/// Lit le trafic par application toutes les 500 ms, par socket TCP.
-///
-/// Chaque socket donne des octets cumulés : on ajoute seulement la différence
-/// depuis le relevé précédent. Un socket vu pour la première fois compte son
-/// historique seulement si son processus est né après nous : sinon ce trafic
-/// date d'avant le lancement et fausserait les totaux.
-fn read_sockets(store: Arc<Mutex<AppStore>>) {
-    let own_start = procs::start_ticks(std::process::id()).unwrap_or(u64::MAX);
-    let mut start_cache: HashMap<u32, u64> = HashMap::new();
-    let mut last: HashMap<u32, (u64, u64)> = HashMap::new();
-    loop {
-        let sockets = procs::sample();
-        let owners = procs::owners();
-        let mut seen: HashMap<u32, (u64, u64)> = HashMap::new();
-        let mut deltas: HashMap<String, (u64, u64)> = HashMap::new();
-        for socket in sockets {
-            seen.insert(socket.inode, (socket.rx, socket.tx));
-            let Some(owner) = owners.get(&socket.inode) else { continue };
-            let previous = match last.get(&socket.inode) {
-                Some(previous) => *previous,
-                None => {
-                    if start_cache.len() > 2000 {
-                        start_cache.clear();
-                    }
-                    let started = *start_cache
-                        .entry(owner.pid)
-                        .or_insert_with(|| procs::start_ticks(owner.pid).unwrap_or(0));
-                    if started > own_start { (0, 0) } else { (socket.rx, socket.tx) }
-                }
-            };
-            let rx = socket.rx.saturating_sub(previous.0);
-            let tx = socket.tx.saturating_sub(previous.1);
-            if rx + tx == 0 {
-                continue;
-            }
-            let slot = deltas.entry(owner.name.clone()).or_insert((0, 0));
-            slot.0 += rx;
-            slot.1 += tx;
-        }
-        last = seen;
-        if !deltas.is_empty() {
-            let mut guard = store.lock().unwrap();
-            roll_day(&mut guard);
-            for (name, (rx, tx)) in deltas {
-                let slot = guard.totals.entry(name).or_insert((0, 0));
-                slot.0 += rx;
-                slot.1 += tx;
-            }
-        }
-        // Un relevé de 500 ms limite la perte : un socket fermé entre deux
-        // relevés laisse sa dernière tranche dans « Autre ».
-        std::thread::sleep(Duration::from_millis(500));
-    }
-}
-
-fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
+fn collect(view: &View) -> Snapshot {
     // Interfaces et historique horaire (seul historique qui couvre les jours passés).
     let hours = vnstat("h");
     let mut names: Vec<String> = hours
@@ -760,47 +585,15 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
         .map(|data| day_totals(&data, None))
         .unwrap_or((0, 0, String::new()));
 
-    let (mut list, other_rx, other_tx, attr_rx, attr_tx, since_label): (
-        Vec<AppUse>,
-        u64,
-        u64,
-        u64,
-        u64,
-        String,
-    ) = {
-        let mut guard = store.lock().unwrap();
-        roll_day(&mut guard);
-        let mut dirty = false;
-        if !guard.started {
-            guard.start_rx = day_all.0;
-            guard.start_tx = day_all.1;
-            guard.started = true;
-            guard.started_at = clock();
-            dirty = true;
-        }
-        let sum = sum_of(&guard.totals);
-        if dirty || sum != guard.saved {
-            save_store(&guard);
-            guard.saved = sum;
-        }
-
-        let (arx, atx) = sums(&guard.totals);
-        let orx = day_all.0.saturating_sub(guard.start_rx).saturating_sub(arx);
-        let otx = day_all.1.saturating_sub(guard.start_tx).saturating_sub(atx);
-
-        let apps: Vec<AppUse> = guard
-            .totals
-            .iter()
-            .map(|(name, (rx, tx))| AppUse {
-                name: name.clone(),
-                rx: *rx,
-                tx: *tx,
-                icon: None,
-            })
-            .collect();
-
-        (apps, orx, otx, arx, atx, guard.started_at.clone())
-    };
+    // Totaux écrits par le démon d'alertes, seul collecteur.
+    let totals = read_totals();
+    let attr_rx = totals.rx;
+    let attr_tx = totals.tx;
+    let other_rx = day_all.0.saturating_sub(totals.start_rx).saturating_sub(attr_rx);
+    let other_tx = day_all.1.saturating_sub(totals.start_tx).saturating_sub(attr_tx);
+    let since_label = totals.since.clone();
+    let apps_stale = totals.stale;
+    let mut list = totals.apps;
 
     // ---- Période de l'onglet Applications : 1, 7 ou 30 jours ----
     let period = view.apps_period.max(1);
@@ -876,6 +669,7 @@ fn collect(store: &Arc<Mutex<AppStore>>, view: &View) -> Snapshot {
         attr_rx,
         attr_tx,
         since_label,
+        apps_stale,
         apps_period,
         apps_period_total,
         apps_period_days: period,
@@ -918,20 +712,16 @@ pub struct Handle {
     pub view: Arc<Mutex<View>>,
 }
 
-/// Démarre les fils de collecte ; l'état partagé est mis à jour toutes les 5 s.
+/// Démarre le fil de lecture ; l'état partagé est mis à jour toutes les 5 s.
 pub fn spawn() -> Handle {
     let state = Arc::new(Mutex::new(Snapshot::default()));
     let view = Arc::new(Mutex::new(View::default()));
-    let store = Arc::new(Mutex::new(load_store()));
-
-    let socket_store = store.clone();
-    std::thread::spawn(move || read_sockets(socket_store));
 
     let shared = state.clone();
     let view_handle = view.clone();
     std::thread::spawn(move || loop {
         let current = view_handle.lock().unwrap().clone();
-        let snapshot = collect(&store, &current);
+        let snapshot = collect(&current);
         *shared.lock().unwrap() = snapshot;
         std::thread::sleep(Duration::from_secs(5));
     });

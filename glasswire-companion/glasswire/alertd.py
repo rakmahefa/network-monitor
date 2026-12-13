@@ -10,9 +10,11 @@ from pathlib import Path
 from . import config as cfg
 from . import sockets
 from .netstats import RateSampler
+from .store import Store
 from .util import fmt_bytes, fmt_rate, now_iso
 
 WINDOW_SECONDS = 2.0
+SAMPLE_SECONDS = 1.0
 SEED_GRACE_SECONDS = 25.0
 
 
@@ -97,7 +99,7 @@ class SocketTrafficReader(threading.Thread):
             if window:
                 self.on_window({name: (value[0], value[1]) for name, value in window.items()})
             elapsed = time.monotonic() - started
-            self._stop.wait(max(WINDOW_SECONDS - elapsed, 0.2))
+            self._stop.wait(max(SAMPLE_SECONDS - elapsed, 0.2))
 
 
 class AlertDaemon:
@@ -114,12 +116,17 @@ class AlertDaemon:
         self._known = cfg.load_known_apps()
         self._seeded = self._known is not None
         self._known = self._known or {}
+        self._store = Store()
         self._started = time.monotonic()
         self._last_spike = 0.0
         self._above_samples = 0
 
     # --- collecte -----------------------------------------------------
     def on_window(self, window):
+        """Enregistre le trafic de la fenêtre, puis cherche les nouvelles apps."""
+        for name, (inbound, outbound) in window.items():
+            self._store.add(name, inbound, outbound)
+        self._store.save()
         if not self.alerts.get("notify_new_apps", True):
             return
         with self._lock:
