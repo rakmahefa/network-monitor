@@ -1,167 +1,115 @@
-# Network Monitor — un GlassWire pour Linux
+# Network Monitor
 
-Surveillance réseau en deux parties, sans page System Monitor :
+Moniteur réseau pour Linux, inspiré de GlassWire. Il montre le trafic par
+application, sans droits root.
 
-1. **`network-monitor-ui/`** — l'interface « façon GlassWire » en **Dioxus +
-   Rust** : barres de trafic par tranche de 3 h, anneau du volume, chiffres
-   ↓/↑, liste des applications avec barres à deux couleurs.
-2. **`glasswire-companion/`** — un compagnon en Python/PySide6 pour les
-   **alertes** de pic de trafic et de nouvelle application connectée,
-   l'**historique jour/mois** depuis `vnstat`, et la **liste des appareils**
-   du réseau local.
+Il a deux parties :
 
-## Pourquoi pas de page System Monitor ?
+- **`network-monitor-ui/`** — la fenêtre, en Rust avec Dioxus.
+- **`glasswire-companion/`** — le collecteur, en Python avec PySide6.
 
-La première version livrait une page `glasswire.page` pour KDE System Monitor.
-Elle est retirée. Elle n'offrait que 9 faces figées (linechart, barchart,
-textonly, applicationstable…), sans jauge circulaire, sans icônes
-d'application, sans barres à deux couleurs, et surtout **sans historique par
-application** : les capteurs ne donnent que l'instant présent. Tout cela est
-maintenant dans `network-monitor-ui`.
+## Ce que fait l'interface
 
-Rien n'est fait en root, aucun paquet système n'est installé et le pare-feu
-n'est jamais touché.
+Un aperçu du jour affiché :
 
-## Interface Rust (Dioxus)
+- un graphique du trafic en huit tranches de 3 h ;
+- un anneau avec le volume total ;
+- les colonnes ↓ / ↑ et le volume du mois ;
+- la liste des applications, triée par trafic, avec leur icône.
 
-```bash
-cd network-monitor-ui
-cargo run                # mode développement
-cargo build --release    # binaire optimisé
-```
+Cinq onglets : **Aperçu**, **Pare-feu** (lecture seule), **Historique**,
+**Alertes**, **Applications**.
 
-La première compilation télécharge et compile Dioxus (environ 10 minutes) ;
-les suivantes prennent moins d'une minute. Le rendu est une fenêtre de
-440 × 920 px, mise en page type téléphone comme GlassWire.
+## Comment ça marche
 
-Données affichées :
+Le collecteur est le seul à lire les données. Il lit les octets de chaque
+connexion TCP avec `ss` et trouve le programme avec `/proc/<pid>/fd`. Il écrit
+le résultat dans `~/.local/state/glasswire-companion/app-totals.json`, environ
+une fois par seconde. L'interface lit ce fichier et ne fait rien d'autre.
 
-- barres du **jour affiché**, en huit tranches fixes de 3 h (00 h → 21 h),
-  calées sur l'horloge comme dans l'historique ; le pic de la période est marqué
-  d'un point orange ; un clic sur une barre ouvre le détail de la tranche (reçu,
-  envoyé, total, part de la période) ;
-- anneau central : volume de la période, part reçue en bleu, part envoyée en vert ;
-- légende **Reçu / Envoyé** sous le graphique : un clic masque une série et
-  l'échelle se recalcule sur l'autre ;
-- colonnes ↓ / ↑, nombre d'applications suivies, volume du mois ;
-- applications triées par trafic, avec leur vraie icône prise dans le thème
-  d'icônes (repli sur une pastille à initiale quand l'icône manque), barre
-  proportionnelle à la plus grosse app ; un clic ouvre la page **détail de
-  l'application** (total, reçu, envoyé, part de la période, rang) ;
-- ligne **Autre** en fin de liste : trafic du jour vu par vnstat (toutes
-  interfaces) que la mesure par socket n'attribue à aucune application —
-  système, noyau, UDP et connexions trop courtes — avec son volume et sa barre ;
-- cloche du graphique : nombre d'alertes du démon pour le jour affiché, lu dans
-  `events.jsonl` (le point rouge de la barre du bas suit le même chiffre) ;
-- portée des chiffres : le graphique, l'anneau et les colonnes ↓/↑ couvrent le
-  **jour affiché** ; les applications indiquent leur heure de départ
-  (« depuis 13:00 ») ; la part de chaque application est calculée sur le trafic
-  attribué, pas sur le total du jour ;
-- aide au survol sur les icônes, les barres, les chiffres et les applications ;
-- bouton **Jour / Mois** pour changer l'échelle du graphique ;
-- flèche ‹ pour reculer d'un jour dans l'historique horaire de vnstat (jusqu'à
-  plusieurs jours en arrière), flèche › pour revenir ;
-- menu d'interface réseau : filtre le graphique sur une seule interface, ou
-  sur toutes ;
-- loupe pour rechercher une application par son nom.
+L'historique vient de `vnstat`. Les appareils du réseau local viennent de
+`ip neigh`.
 
-La barre du bas a cinq onglets, un seul actif à la fois (icône bleue et nom en gras) :
-
-- **Aperçu** : graphique, anneau, chiffres et premières applications ;
-- **Pare-feu** : **lecture seule**, sans privilèges — gestionnaire de pare-feu
-  (`firewalld`, `ufw` ou `nftables`) et son état lus avec `systemctl`, puis les
-  interfaces de `ip -o link` avec leur état ; aucune règle n'est modifiée ;
-- **Historique** : totaux par jour (historique horaire de vnstat) et par mois ;
-  un clic sur un jour l'affiche dans le graphique ;
-- **Alertes** : journal du démon pour le jour affiché (heure, type, valeurs) ;
-- **Applications** : liste complète filtrée par la recherche, même page détail,
-  avec un **sélecteur de période** (`Aujourd'hui`, `7 jours`, `30 jours`) qui
-  additionne les jours mesurés ; la ligne **Autre** de ces périodes est calculée
-  de la même façon que pour le jour en cours.
-
-Le démon d'alertes est le **seul collecteur**. Il lit les compteurs TCP par
-socket avec `ss`, trouve l'application par `/proc/<pid>/fd`, et écrit le jour
-en cours dans `$XDG_STATE_HOME/glasswire-companion/app-totals.json` (par défaut
-`~/.local/state/glasswire-companion/`) toutes les secondes. L'interface ne fait
-que lire ce fichier. Au changement de jour, le démon passe le jour écoulé dans
-`app-days.json`, qui garde **30 jours** ; l'onglet Applications les additionne.
-Un jour sans archive n'est pas compté dans la période (le titre indique alors
-« N jours mesurés »). Service arrêté : l'interface garde les derniers chiffres
-et affiche un rappel.
+Aucun mot de passe n'est demandé. Aucun paquet système n'est installé par le
+programme. Le pare-feu n'est jamais modifié.
 
 ## Installation
 
+### Paquet Arch / Manjaro
+
+Depuis la [Release](https://github.com/rakmahefa/network-monitor/releases) :
+
 ```bash
-./install.sh                     # compagnon + démon d'alertes
-SKIP_SERVICE=1 ./install.sh      # sans activer le service systemd
+sudo pacman -U network-monitor-bin-0.1.0-1-x86_64.pkg.tar.zst
 ```
 
-L'installeur copie le compagnon dans `~/.local/lib/glasswire-companion`, crée
-le lanceur `~/.local/bin/glasswire-companion`, l'entrée de menu « GlassWire »
-et l'unité `glasswire-alertd.service` (activée en mode `--user`).
+Ce paquet installe l'interface, le collecteur et l'unité
+`glasswire-alertd.service`.
+
+### Depuis les sources
+
+```bash
+cd network-monitor-ui
+cargo build --release
+```
+
+Puis, pour le collecteur :
+
+```bash
+cd glasswire-companion
+./install.sh
+```
+
+`SKIP_SERVICE=1 ./install.sh` installe sans activer le service.
 
 ## Utilisation
 
 ```bash
-glasswire-companion app        # fenêtre : Alertes, Historique, Appareils
-glasswire-companion alertd     # démon d'alertes (notifications bureau)
-glasswire-companion history    # historique vnstat dans le terminal
-glasswire-companion devices    # voisins connus (--scan pour balayer le réseau)
+network-monitor                  # la fenêtre
+glasswire-companion app          # fenêtre du collecteur (alertes, historique, appareils)
+glasswire-companion alertd       # le démon d'alertes
+glasswire-companion history      # historique vnstat dans le terminal
+glasswire-companion devices      # appareils du réseau local (--scan pour balayer)
 ```
 
-Service :
+Le service :
 
 ```bash
 systemctl --user status glasswire-alertd
 journalctl --user -u glasswire-alertd -f
 ```
 
+Sous Wayland, si la fenêtre ne s'ouvre pas, lancez-la avec :
+`GDK_BACKEND=x11 network-monitor`.
+
 ## Réglages
 
-`~/.config/glasswire-companion/config.json` (créé au premier lancement) :
+Le fichier `~/.config/glasswire-companion/config.json` est créé au premier
+lancement.
 
 | Clé | Défaut | Rôle |
 | --- | --- | --- |
 | `alerts.spike_mb_per_s` | `3.0` | seuil du pic de trafic (Mo/s) |
-| `alerts.spike_samples` | `2` | mesures consécutives au-dessus du seuil |
+| `alerts.spike_samples` | `2` | mesures de suite au-dessus du seuil |
 | `alerts.cooldown_s` | `300` | délai minimal entre deux alertes |
 | `alerts.notify_new_apps` | `true` | alerter sur une nouvelle application |
-| `alerts.min_app_bytes` | `4096` | trafic minimal pour considérer une app |
+| `alerts.min_app_bytes` | `4096` | trafic minimal pour suivre une application |
 | `alerts.ignore_interfaces` | `["lo"]` | interfaces ignorées |
 | `devices.refresh_s` | `30` | rafraîchissement de la liste des appareils |
 
-Le démon accepte aussi des surcharges ponctuelles :
-`--threshold-mb`, `--cooldown`, `--min-app-kb`, `--no-notify`, `--debug`,
-`--duration`.
+Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,
+`--no-notify`, `--debug` et `--duration`.
 
-L'état vit dans `~/.local/state/glasswire-companion/` : `events.jsonl`
-(historique des alertes) et `known_apps.json` (applications déjà vues). Pour
-réamorcer la détection de nouvelles applications, supprimer `known_apps.json`
-et redémarrer le service.
+## Limites
 
-## Comment ça marche
+- **TCP seulement.** L'UDP n'a pas de compteur par connexion, donc le QUIC va
+  dans la ligne « Autre ». Les connexions très courtes peuvent aussi échapper à
+  la mesure.
+- Les applications des autres utilisateurs et de root ne sont pas visibles.
+- La liste des appareils ne montre que les hôtes déjà vus par le noyau. Un
+  appareil silencieux apparaît après un balayage (`--scan`).
+- Le pare-feu est en lecture seule.
 
-- Le trafic par application est mesuré par le démon d'alertes : `ss` (paquet
-  iproute2, déjà nécessaire pour `ip`) donne les octets cumulés de chaque
-  socket TCP, et `/proc/<pid>/fd` donne le processus propriétaire. Pas besoin
-  de `nethogs`, de capture de paquets ni de root. Le démon écrit les totaux du
-  jour dans `app-totals.json` ; l'interface les lit.
-- Le débit global est lu dans `/proc/net/dev`.
-- L'historique vient de `vnstat --json d|m`.
-- Les appareils viennent de la table de voisinage du noyau (`ip neigh`), plus un
-  `nmap -sn` optionnel — toujours sans privilèges.
-- Les notifications passent par `notify-send`, avec un
-  `DBUS_SESSION_BUS_ADDRESS` de secours pour fonctionner depuis `systemd --user`.
+## Licence
 
-## Limites connues
-
-- Les applications des autres utilisateurs et de root ne sont pas visibles
-  (lecture de `/proc/<pid>/exe` refusée).
-- **TCP seulement** : l'UDP n'a pas de compteur par socket, donc le QUIC (une
-  partie de la vidéo et du web) va dans « Autre ». Une connexion plus courte
-  que le relevé de 500 ms peut aussi échapper à la mesure.
-- La liste des appareils ne montre que les hôtes déjà vus par le noyau ; un
-  appareil silencieux n'apparaît qu'après un balayage (`nmap -sn`, option
-  `--scan`).
-- Aucune fonction de pare-feu n'est fournie : l'onglet Pare-feu est en lecture
-  seule.
+MIT. Voir [LICENSE](LICENSE).
