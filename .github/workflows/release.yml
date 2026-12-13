@@ -77,6 +77,7 @@ jobs:
           sed -i "s/^pkgver=.*/pkgver=$VER/" PKGBUILD
           sed -i "s/^sha256sums=.*/sha256sums=('$SUM')/" PKGBUILD
           cp "$GITHUB_WORKSPACE/dl/$TARBALL" .
+          useradd -m builder
           chown -R builder:builder /tmp/pkg
           su builder -c 'cd /tmp/pkg && makepkg -f --nodeps --noconfirm'
           bsdtar -xOf ./*.pkg.tar.zst .PKGINFO | grep -E '^(pkgver|depend|provides) '
