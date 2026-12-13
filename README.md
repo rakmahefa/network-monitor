@@ -1,25 +1,23 @@
-# Network Monitor — un GlassWire pour KDE Plasma
+# Network Monitor — un GlassWire pour Linux
 
-Surveillance réseau en deux parties pour Manjaro/Plasma 6 :
+Surveillance réseau en deux parties, sans page System Monitor :
 
-1. **`glasswire.page`** — une page prête pour **KDE System Monitor** : trafic en
-   direct, débit instantané, volume de la session, table des applications et
-   détails de la connexion.
-2. **`glasswire-companion/`** — un compagnon en Python/PySide6 pour ce qu'une
-   page seule ne sait pas faire : **alertes** de pic de trafic et de nouvelle
-   application connectée, **historique jour/mois** depuis `vnstat`, et **liste
-   des appareils** du réseau local.
-3. **`network-monitor-ui/`** — l'interface « façon GlassWire » en **Dioxus +
+1. **`network-monitor-ui/`** — l'interface « façon GlassWire » en **Dioxus +
    Rust** : barres de trafic par tranche de 3 h, anneau du volume, chiffres
    ↓/↑, liste des applications avec barres à deux couleurs.
+2. **`glasswire-companion/`** — un compagnon en Python/PySide6 pour les
+   **alertes** de pic de trafic et de nouvelle application connectée,
+   l'**historique jour/mois** depuis `vnstat`, et la **liste des appareils**
+   du réseau local.
 
-## Pourquoi une UI séparée ?
+## Pourquoi pas de page System Monitor ?
 
-Une page System Monitor ne peut pas reproduire l'écran GlassWire. Elle n'offre
-que 9 faces figées (linechart, barchart, textonly, applicationstable…), sans
-jauge circulaire, sans icônes d'application, sans barres à deux couleurs, et
-surtout **sans historique par application** : les capteurs ne donnent que
-l'instant présent. `network-monitor-ui` existe pour cette raison.
+La première version livrait une page `glasswire.page` pour KDE System Monitor.
+Elle est retirée. Elle n'offrait que 9 faces figées (linechart, barchart,
+textonly, applicationstable…), sans jauge circulaire, sans icônes
+d'application, sans barres à deux couleurs, et surtout **sans historique par
+application** : les capteurs ne donnent que l'instant présent. Tout cela est
+maintenant dans `network-monitor-ui`.
 
 Rien n'est fait en root, aucun paquet système n'est installé et le pare-feu
 n'est jamais touché.
@@ -96,9 +94,8 @@ SKIP_SERVICE=1 ./install.sh      # sans activer le service systemd
 ```
 
 L'installeur copie le compagnon dans `~/.local/lib/glasswire-companion`, crée
-le lanceur `~/.local/bin/glasswire-companion`, l'entrée de menu « GlassWire »,
-la page dans `~/.local/share/plasma-systemmonitor/glasswire.page` et l'unité
-`glasswire-alertd.service` (activée en mode `--user`).
+le lanceur `~/.local/bin/glasswire-companion`, l'entrée de menu « GlassWire »
+et l'unité `glasswire-alertd.service` (activée en mode `--user`).
 
 ## Utilisation
 
@@ -108,9 +105,6 @@ glasswire-companion alertd     # démon d'alertes (notifications bureau)
 glasswire-companion history    # historique vnstat dans le terminal
 glasswire-companion devices    # voisins connus (--scan pour balayer le réseau)
 ```
-
-Dans System Monitor : menu **⋯ → Configurer la page → Ouvrir une page** puis
-`glasswire.page`, ou directement la page « GlassWire » de la liste.
 
 Service :
 
@@ -161,5 +155,5 @@ et redémarrer le service.
 - La liste des appareils ne montre que les hôtes déjà vus par le noyau ; un
   appareil silencieux n'apparaît qu'après un balayage (`nmap -sn`, option
   `--scan`).
-- System Monitor 6.7 n'a ni alarmes ni notifications : c'est le rôle du
-  compagnon. Aucune fonction de pare-feu n'est fournie.
+- Aucune fonction de pare-feu n'est fournie : l'onglet Pare-feu est en lecture
+  seule.

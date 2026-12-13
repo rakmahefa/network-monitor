@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Installe la page System Monitor GlassWire et le compagnon dans le HOME de
-# l'utilisateur. Aucun paquet système n'est installé, rien n'est modifié hors
-# du répertoire personnel.
+# Installe le compagnon GlassWire dans le HOME de l'utilisateur. Aucun paquet
+# système n'est installé, rien n'est modifié hors du répertoire personnel.
 #
 #   ./install.sh              installe tout et active le démon d'alertes
 #   SKIP_SERVICE=1 ./install.sh   installe sans activer le service systemd
@@ -12,13 +11,12 @@ PREFIX="${HOME}/.local"
 LIB="${PREFIX}/lib/glasswire-companion"
 BIN="${PREFIX}/bin"
 APPLICATIONS="${PREFIX}/share/applications"
-PAGES="${PREFIX}/share/plasma-systemmonitor"
 UNITS="${HOME}/.config/systemd/user"
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 
 say "Installation du compagnon dans ${LIB}"
-mkdir -p "${LIB}" "${BIN}" "${APPLICATIONS}" "${PAGES}" "${UNITS}"
+mkdir -p "${LIB}" "${BIN}" "${APPLICATIONS}" "${UNITS}"
 rm -rf "${LIB}/glasswire"
 cp -r "${HERE}/glasswire" "${LIB}/glasswire"
 find "${LIB}/glasswire" -name '__pycache__' -type d -prune -exec rm -rf {} +
@@ -31,9 +29,6 @@ cat > "${BIN}/glasswire-companion" <<EOF
 exec "${LIB}/run" "\$@"
 EOF
 chmod +x "${BIN}/glasswire-companion"
-
-say "Page System Monitor ${PAGES}/glasswire.page"
-cp "${HERE}/../glasswire.page" "${PAGES}/glasswire.page"
 
 say "Entrée de menu GlassWire"
 cat > "${APPLICATIONS}/glasswire-companion.desktop" <<EOF
@@ -78,4 +73,3 @@ else
 fi
 
 say "Terminé. Lancement : glasswire-companion app"
-say "Page : System Monitor → page « GlassWire »"
