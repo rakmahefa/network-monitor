@@ -16,6 +16,8 @@ optdepends=('pyside6: fenêtre du compagnon'
             'libnotify: notifications de bureau')
 source=("$url/releases/download/v$pkgver/network-monitor-$pkgver-x86_64.tar.gz")
 sha256sums=('SKIP')
+# Le binaire livré est déjà allégé : pas de paquet -debug séparé.
+options=('!debug')
 
 package() {
     cd "$srcdir/network-monitor-$pkgver"

@@ -80,9 +80,11 @@ jobs:
           useradd -m builder
           chown -R builder:builder /tmp/pkg
           su builder -c 'cd /tmp/pkg && makepkg -f --nodeps --noconfirm'
-          bsdtar -xOf ./*.pkg.tar.zst .PKGINFO | grep -E '^(pkgver|depend|provides) '
+          PKG=$(ls network-monitor-bin-*.pkg.tar.zst | grep -v -- '-debug')
+          echo "paquet : $PKG"
+          bsdtar -xOf "$PKG" .PKGINFO | grep -E '^(pkgver|depend|provides) '
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp ./*.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
+          cp "$PKG" "$GITHUB_WORKSPACE/dist/"
 
       - uses: actions/upload-artifact@v4
         with:
