@@ -4,9 +4,14 @@ import ipaddress
 import re
 import socket
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 IP_NEIGH = "ip"
+
+# Un seul pool pour toutes les résolutions : le quitter ne doit pas attendre
+# un nom bloqué. Les requêtes restent bornées par le délai global.
+_DNS_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="lan-dns")
 
 
 def _run(args, timeout=6):
@@ -35,10 +40,31 @@ def gateway():
     return None, None
 
 
+def _hostnames(ips, timeout=1.5):
+    """Noms DNS de plusieurs IP, en parallèle, avec un délai global réel.
+
+    L'ancien code créait un pool par IP : sortir du `with` attendait la fin du
+    fil, donc le délai de 1,5 s n'était jamais respecté. Ici le pool est
+    partagé et n'est pas fermé à chaque appel.
+    """
+    deadline = time.monotonic() + timeout
+    futures = {ip: _DNS_POOL.submit(socket.gethostbyaddr, ip) for ip in ips}
+    names = {}
+    for ip, future in futures.items():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            names[ip] = ""
+            continue
+        try:
+            names[ip] = future.result(timeout=remaining)[0]
+        except Exception:
+            names[ip] = ""
+    return names
+
+
 def _hostname(ip):
     try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(socket.gethostbyaddr, ip).result(timeout=1.5)[0]
+        return _DNS_POOL.submit(socket.gethostbyaddr, ip).result(timeout=1.5)[0]
     except Exception:
         return ""
 
@@ -134,18 +160,21 @@ def neighbors(extra_ips=None):
             }
         )
 
-    # Résolution des noms en parallèle, avec délai court.
+    # Résolution des noms en parallèle, avec délai global court.
+    names = _hostnames([device["ip"] for device in devices])
     for device in devices:
-        device["name"] = _hostname(device["ip"])
+        device["name"] = names.get(device["ip"], "")
     for device in devices:
         if not device["name"]:
             device["name"] = device["role"] or device["ip"]
 
     def sort_key(device):
         try:
-            return (0, ipaddress.ip_address(device["ip"]))
+            address = ipaddress.ip_address(device["ip"].split("%")[0])
         except ValueError:
-            return (1, ipaddress.ip_address("255.255.255.255"))
+            return (2, 0)
+        # IPv4 puis IPv6 : comparer les deux familles lève TypeError.
+        return (0 if address.version == 4 else 1, int(address))
 
     devices.sort(key=sort_key)
     return devices

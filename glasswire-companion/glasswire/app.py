@@ -291,18 +291,22 @@ class HistoryTab(QWidget):
             self.table.setItem(index, 3, QTableWidgetItem(fmt_bytes(total)))
 
 
-class ScanWorker(QThread):
-    """Balayage nmap en arrière-plan pour ne pas figer la fenêtre."""
+class DevicesWorker(QThread):
+    """Lecture des voisins hors du fil graphique (ip neigh + DNS)."""
 
-    finished_scan = Signal(list, str)
+    finished_read = Signal(list, str)
+
+    def __init__(self, scan=False, parent=None):
+        super().__init__(parent)
+        self.scan = scan
 
     def run(self):
         try:
-            devices = lan.discover_merged()
+            devices = lan.discover_merged() if self.scan else lan.neighbors()
         except Exception as error:  # noqa: BLE001 - affiché dans l'interface
-            self.finished_scan.emit([], str(error))
+            self.finished_read.emit([], str(error))
             return
-        self.finished_scan.emit(devices, "")
+        self.finished_read.emit(devices, "")
 
 
 class DevicesTab(QWidget):
@@ -310,6 +314,7 @@ class DevicesTab(QWidget):
         super().__init__(parent)
         self.config = cfg.load_config()
         self._worker = None
+        self._busy = False
         layout = QVBoxLayout(self)
 
         controls = QHBoxLayout()
@@ -342,31 +347,37 @@ class DevicesTab(QWidget):
         self.timer.start(interval * 1000)
         self.refresh()
 
+    def _set_busy(self, busy, message=""):
+        self._busy = busy
+        self.refresh_button.setEnabled(not busy)
+        self.scan_button.setEnabled(not busy)
+        if message:
+            self.info.setText(message)
+
+    def _start(self, scan):
+        """Démarre une lecture ; un seul travail à la fois."""
+        if self._busy:
+            return
+        self._set_busy(True, "Balayage du réseau local en cours…" if scan else "Chargement des appareils…")
+        self._worker = DevicesWorker(scan, self)
+        self._worker.finished_read.connect(self._done)
+        self._worker.finished.connect(self._worker.deleteLater)
+        self._worker.start()
+
     def refresh(self):
-        try:
-            devices = lan.neighbors()
-        except (OSError, subprocess.SubprocessError) as error:
-            self.info.setText(f"Impossible de lire les voisins : {error}")
+        self._start(scan=False)
+
+    def scan(self):
+        self._start(scan=True)
+
+    def _done(self, devices, error):
+        self._worker = None
+        self._set_busy(False)
+        if error:
+            self.info.setText(f"Appareils indisponibles : {error}")
             return
         self._populate(devices)
         self.info.setText(f"{len(devices)} appareil(s) · actualisé à {now_iso()[11:16]}")
-
-    def scan(self):
-        if self._worker is not None and self._worker.isRunning():
-            return
-        self.scan_button.setEnabled(False)
-        self.info.setText("Balayage du réseau local en cours…")
-        self._worker = ScanWorker(self)
-        self._worker.finished_scan.connect(self._scan_done)
-        self._worker.start()
-
-    def _scan_done(self, devices, error):
-        self.scan_button.setEnabled(True)
-        if error:
-            self.info.setText(f"Balayage impossible : {error}")
-            return
-        self._populate(devices)
-        self.info.setText(f"{len(devices)} appareil(s) après balayage · {now_iso()[11:16]}")
 
     def _populate(self, devices):
         self.table.setRowCount(len(devices))
