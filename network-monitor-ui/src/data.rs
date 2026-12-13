@@ -230,6 +230,82 @@ fn alerts_for(day: &str) -> Vec<Alert> {
     list
 }
 
+/// Agrégat de l'onglet Applications sur une fenêtre calendaire.
+#[derive(Default)]
+struct PeriodApps {
+    apps: BTreeMap<String, (u64, u64)>,
+    attr: u64,
+    other_rx: u64,
+    other_tx: u64,
+    /// Jours de la fenêtre qui ont réellement des données.
+    covered: usize,
+}
+
+/// Additionne uniquement les jours de la fenêtre calendaire demandée.
+///
+/// L'historique global (`archive`, `day_uses`) ne dépend pas de l'interface
+/// choisie dans l'aperçu : la ligne « Autre » couvre toutes les interfaces.
+#[allow(clippy::too_many_arguments)]
+fn aggregate_period(
+    today: &str,
+    period: i64,
+    archive: &Archive,
+    day_uses: &[DayUse],
+    today_apps: &[AppUse],
+    today_attr: (u64, u64),
+    today_other: (u64, u64),
+    today_covered: bool,
+) -> PeriodApps {
+    let mut out = PeriodApps::default();
+    for day in calendar_window(today, period) {
+        if day == today {
+            for app in today_apps {
+                let slot = out.apps.entry(app.name.clone()).or_insert((0, 0));
+                slot.0 += app.rx;
+                slot.1 += app.tx;
+            }
+            out.attr += today_attr.0 + today_attr.1;
+            out.other_rx += today_other.0;
+            out.other_tx += today_other.1;
+            if today_covered {
+                out.covered += 1;
+            }
+            continue;
+        }
+        let Some(apps) = archive.get(&day) else { continue };
+        if apps.is_empty() {
+            continue;
+        }
+        out.covered += 1;
+        let (rx, tx) = sums(apps);
+        out.attr += rx + tx;
+        if let Some(use_day) = day_uses.iter().find(|item| item.day == day) {
+            out.other_rx += use_day.rx.saturating_sub(rx);
+            out.other_tx += use_day.tx.saturating_sub(tx);
+        }
+        for (name, (rx, tx)) in apps {
+            let slot = out.apps.entry(name.clone()).or_insert((0, 0));
+            slot.0 += rx;
+            slot.1 += tx;
+        }
+    }
+    out
+}
+
+/// Total d'énergie (reçu + envoyé) d'une série de barres.
+pub fn buckets_total(buckets: &[Bucket]) -> u64 {
+    buckets.iter().map(|bucket| bucket.rx + bucket.tx).sum()
+}
+
+/// Part d'une barre dans le total fourni, en pourcentage.
+pub fn bucket_share(energy: u64, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        energy as f64 / total as f64 * 100.0
+    }
+}
+
 /// Totaux par jour de l'historique horaire, du plus récent au plus ancien.
 fn day_list(points: &[HourPoint]) -> Vec<DayUse> {
     let mut map: BTreeMap<String, (u64, u64)> = BTreeMap::new();
@@ -296,6 +372,57 @@ fn today() -> String {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         _ => String::new(),
     }
+}
+
+/// Numéro de jour depuis 1970-01-01 (algorithme civil de Hinnant).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+fn parse_day(day: &str) -> Option<i64> {
+    let mut parts = day.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let date: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&date) {
+        return None;
+    }
+    Some(days_from_civil(year, month, date))
+}
+
+fn format_day(days: i64) -> String {
+    let (year, month, date) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{date:02}")
+}
+
+/// Jours calendaires de la fenêtre, du plus récent au plus ancien.
+///
+/// Une fenêtre de 7 ou 30 jours contient exactement ces dates : un jour sans
+/// données n'est jamais remplacé par un jour plus ancien.
+fn calendar_window(today: &str, period: i64) -> Vec<String> {
+    let Some(base) = parse_day(today) else {
+        return Vec::new();
+    };
+    (0..period.max(1)).map(|back| format_day(base - back)).collect()
 }
 
 fn sums(totals: &HashMap<String, (u64, u64)>) -> (u64, u64) {
@@ -545,6 +672,13 @@ fn collect(view: &View) -> Snapshot {
     };
     let only = view.iface.clone().filter(|name| names.is_empty() || names.contains(name));
 
+    // Historique global : sert aux applications et à « Autre », jamais filtré
+    // par l'interface choisie dans l'aperçu.
+    let all_points = hours
+        .as_ref()
+        .map(|data| hourly_points(data, None))
+        .unwrap_or_default();
+    // Série filtrée : seulement pour le graphique affiché.
     let points = hours
         .as_ref()
         .map(|data| hourly_points(data, only.as_deref()))
@@ -596,39 +730,32 @@ fn collect(view: &View) -> Snapshot {
     let mut list = totals.apps;
 
     // ---- Période de l'onglet Applications : 1, 7 ou 30 jours ----
-    let period = view.apps_period.max(1);
-    let day_uses = day_list(&points);
-    let mut per_apps: HashMap<String, (u64, u64)> = list
-        .iter()
-        .map(|app| (app.name.clone(), (app.rx, app.tx)))
-        .collect();
-    let mut per_attr = attr_rx + attr_tx;
-    let mut per_other_rx = other_rx;
-    let mut per_other_tx = other_tx;
-    let mut covered = 1usize;
-    if period > 1 {
-        let archive = read_archive();
-        for (day, apps) in archive.iter().rev() {
-            if covered >= period as usize {
-                break;
-            }
-            // Un jour sans historique vnstat ne peut pas être réconcilié.
-            let Some(use_day) = day_uses.iter().find(|item| &item.day == day) else {
-                continue;
-            };
-            let (arx, atx) = sums(apps);
-            per_attr += arx + atx;
-            per_other_rx += use_day.rx.saturating_sub(arx);
-            per_other_tx += use_day.tx.saturating_sub(atx);
-            for (name, (rx, tx)) in apps {
-                let slot = per_apps.entry(name.clone()).or_insert((0, 0));
-                slot.0 += rx;
-                slot.1 += tx;
-            }
-            covered += 1;
-        }
-    }
-    let mut apps_period: Vec<AppUse> = per_apps
+    // Fenêtre calendaire stricte : les jours manquants restent manquants.
+    let period = match view.apps_period {
+        7 => 7,
+        30 => 30,
+        _ => 1,
+    };
+    let chart_days = day_list(&points);
+    let all_day_uses = day_list(&all_points);
+    let today_str = today();
+    let archive = read_archive();
+    let aggregate = aggregate_period(
+        &today_str,
+        period,
+        &archive,
+        &all_day_uses,
+        &list,
+        (attr_rx, attr_tx),
+        (other_rx, other_tx),
+        !totals.stale,
+    );
+    let per_attr = aggregate.attr;
+    let per_other_rx = aggregate.other_rx;
+    let per_other_tx = aggregate.other_tx;
+    let covered = aggregate.covered;
+    let mut apps_period: Vec<AppUse> = aggregate
+        .apps
         .into_iter()
         .map(|(name, (rx, tx))| AppUse { name, rx, tx, icon: None })
         .collect();
@@ -642,10 +769,8 @@ fn collect(view: &View) -> Snapshot {
         "Aujourd'hui".to_string()
     } else if covered >= period as usize {
         format!("{period} derniers jours")
-    } else if covered == 1 {
-        "1 jour mesuré".to_string()
     } else {
-        format!("{covered} jours mesurés")
+        format!("{covered} jours mesurés sur {period}")
     };
 
     list.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
@@ -661,7 +786,7 @@ fn collect(view: &View) -> Snapshot {
 
     Snapshot {
         alerts_list,
-        days: day_uses,
+        days: chart_days,
         links: links(),
         firewall: system_firewall(),
         other_rx,
@@ -727,4 +852,129 @@ pub fn spawn() -> Handle {
     });
 
     Handle { snap: state, view }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn hours_fixture() -> Value {
+        json!({"interfaces": [
+            {"name": "eth0", "traffic": {"hour": [
+                {"date": {"year": 2026, "month": 12, "day": 13},
+                 "time": {"hour": 10}, "timestamp": 1765620000, "rx": 1000, "tx": 100}
+            ]}},
+            {"name": "wlan0", "traffic": {"hour": [
+                {"date": {"year": 2026, "month": 12, "day": 12},
+                 "time": {"hour": 9}, "timestamp": 1765530000, "rx": 500, "tx": 50},
+                {"date": {"year": 2026, "month": 12, "day": 13},
+                 "time": {"hour": 10}, "timestamp": 1765620000, "rx": 300, "tx": 30}
+            ]}}
+        ]})
+    }
+
+    fn archive_with(day: &str, app: &str, rx: u64, tx: u64) -> Archive {
+        let mut archive = Archive::new();
+        let mut apps = HashMap::new();
+        apps.insert(app.to_string(), (rx, tx));
+        archive.insert(day.to_string(), apps);
+        archive
+    }
+
+    fn day_use(day: &str, rx: u64, tx: u64) -> DayUse {
+        DayUse { day: day.to_string(), label: label_from_date(day), rx, tx }
+    }
+
+    #[test]
+    fn calendar_window_keeps_missing_days_empty() {
+        let _ = hours_fixture();
+        let mut archive = archive_with("2026-12-12", "firefox", 100, 50);
+        archive.extend(archive_with("2026-12-06", "old-app", 900, 900));
+        let aggregate = aggregate_period(
+            "2026-12-13",
+            7,
+            &archive,
+            &[day_use("2026-12-12", 150, 50)],
+            &[],
+            (0, 0),
+            (0, 0),
+            false,
+        );
+        // Seuls le 12 et le 13 comptent : le 6 est hors fenêtre et n'est pas
+        // utilisé pour remplir le jour manquant du 11.
+        assert_eq!(aggregate.covered, 1);
+        assert_eq!(aggregate.apps.get("firefox"), Some(&(100, 50)));
+        assert_eq!(aggregate.apps.get("old-app"), None);
+    }
+
+    #[test]
+    fn thirty_day_window_is_calendar_based() {
+        let mut archive = archive_with("2026-11-14", "inside", 10, 10);
+        archive.extend(archive_with("2026-11-13", "outside", 10, 10));
+        let aggregate = aggregate_period(
+            "2026-12-13",
+            30,
+            &archive,
+            &[],
+            &[],
+            (0, 0),
+            (0, 0),
+            true,
+        );
+        assert_eq!(aggregate.covered, 2);
+        assert!(aggregate.apps.contains_key("inside"));
+        assert!(!aggregate.apps.contains_key("outside"));
+        assert_eq!(calendar_window("2026-12-13", 30).len(), 30);
+        assert_eq!(calendar_window("2026-12-13", 7).last().unwrap(), "2026-12-07");
+    }
+
+    #[test]
+    fn history_scope_is_global_despite_interface_filter() {
+        let data = hours_fixture();
+        let filtered = day_list(&hourly_points(&data, Some("eth0")));
+        let global = day_list(&hourly_points(&data, None));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(global.len(), 2);
+
+        let archive = archive_with("2026-12-12", "firefox", 100, 50);
+        let aggregate = aggregate_period(
+            "2026-12-13",
+            7,
+            &archive,
+            &[day_use("2026-12-12", 150, 50)],
+            &[],
+            (0, 0),
+            (0, 0),
+            true,
+        );
+        assert_eq!(aggregate.apps.get("firefox"), Some(&(100, 50)));
+        // « Autre » vient du total toutes interfaces (150/50) moins les apps.
+        assert_eq!((aggregate.other_rx, aggregate.other_tx), (50, 0));
+        assert_eq!(aggregate.covered, 2);
+    }
+
+    #[test]
+    fn monthly_detail_merges_interfaces_and_shares_sum() {
+        let data = json!({"interfaces": [
+            {"name": "eth0", "traffic": {"month": [
+                {"date": {"month": 11, "year": 2026},
+                 "timestamp": 1762000000, "rx": 100, "tx": 10}
+            ]}},
+            {"name": "wlan0", "traffic": {"month": [
+                {"date": {"month": 11, "year": 2026},
+                 "timestamp": 1762000000, "rx": 50, "tx": 5},
+                {"date": {"month": 12, "year": 2026},
+                 "timestamp": 1764600000, "rx": 200, "tx": 20}
+            ]}}
+        ]});
+        let months = monthly(&data, None);
+        assert_eq!(months.len(), 2);
+        assert_eq!((months[0].rx, months[0].tx), (150, 15));
+        assert_eq!(months[1].label, "déce");
+        let total = buckets_total(&months);
+        assert_eq!(total, 385);
+        let share = bucket_share(months[1].rx + months[1].tx, total);
+        assert!((share - 57.142).abs() < 0.01, "part = {share}");
+    }
 }

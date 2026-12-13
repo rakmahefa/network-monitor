@@ -7,7 +7,7 @@ use std::time::Duration;
 
 mod data;
 mod icons;
-use data::{fmt_bytes, Snapshot};
+use data::{bucket_share, buckets_total, fmt_bytes, Snapshot};
 
 const CHART_H: f64 = 168.0;
 const CYAN: &str = "#29b6f6";
@@ -266,11 +266,14 @@ fn App() -> Element {
         .max(snapshot.other_total())
         .max(1);
 
-    let buckets = if mode() == "Mois" {
+    let month_mode = mode() == "Mois";
+    let buckets = if month_mode {
         snapshot.months.clone()
     } else {
         snapshot.bins.clone()
     };
+    // Total de la série affichée : part cohérente en jour comme en mois.
+    let series_total = buckets_total(&buckets);
     // Une série masquée par la légende ne compte plus dans l'échelle.
     let rx_on = show_rx();
     let tx_on = show_tx();
@@ -426,14 +429,12 @@ fn App() -> Element {
                 bucket.label.clone()
             };
             let energy = bucket.rx + bucket.tx;
-            let share = if total > 0 {
-                energy as f64 / total as f64 * 100.0
-            } else {
-                0.0
-            };
-            (title, bucket.rx, bucket.tx, energy, format!("{share:.0} %"))
+            let share = bucket_share(energy, series_total);
+            let scope = if month_mode { "sur les mois affichés" } else { "du jour" };
+            (title, bucket.rx, bucket.tx, energy, format!("{share:.0} % {scope}"))
         })
-    });    let view_prev = view.clone();
+    });
+    let view_prev = view.clone();
     let view_next = view.clone();
     let view_all = view.clone();
     let can_go_back = snapshot.day_offset < snapshot.max_offset;
@@ -592,6 +593,8 @@ fn App() -> Element {
                 button { class: "select", "title": "Période du graphique : jour ou mois", onclick: move |_| {
                     let next = if mode() == "Jour" { "Mois" } else { "Jour" };
                     mode.set(next.to_string());
+                    // Une barre choisie dans l'autre mode n'a plus de sens.
+                    selected_bin.set(None);
                 },
                     "{mode()}"
                     svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
@@ -652,6 +655,7 @@ fn App() -> Element {
                         disabled: !can_go_back,
                         onclick: move |_| {
                             view_prev.lock().unwrap().day_offset += 1;
+                            selected_bin.set(None);
                         },
                         svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                             stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
@@ -664,6 +668,8 @@ fn App() -> Element {
                             onclick: move |_| {
                                 let mut guard = view_next.lock().unwrap();
                                 guard.day_offset = (guard.day_offset - 1).max(0);
+                                drop(guard);
+                                selected_bin.set(None);
                             },
                             svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                                 stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
@@ -761,7 +767,7 @@ fn App() -> Element {
                         span { class: "rx", "Reçu {fmt_bytes(bin_rx)}" }
                         span { class: "tx", "Envoyé {fmt_bytes(bin_tx)}" }
                         span { "Total {fmt_bytes(bin_total)}" }
-                        span { class: "share", "{bin_share} du jour" }
+                        span { class: "share", "{bin_share}" }
                     }
                 }
             }
@@ -915,6 +921,7 @@ fn App() -> Element {
                                     "title": "{tip}",
                                     onclick: move |_| {
                                         view_day.lock().unwrap().day_offset = index as i64;
+                                        selected_bin.set(None);
                                         tab.set("apercu".to_string());
                                     },
                                     span { class: "dayname", "{day.label}" }
