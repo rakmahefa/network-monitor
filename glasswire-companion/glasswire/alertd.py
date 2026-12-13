@@ -8,33 +8,12 @@ import time
 from pathlib import Path
 
 from . import config as cfg
+from . import sockets
 from .netstats import RateSampler
 from .util import fmt_bytes, fmt_rate, now_iso
 
-HELPER = "/usr/lib/ksysguard/ksgrd_network_helper"
 WINDOW_SECONDS = 2.0
 SEED_GRACE_SECONDS = 25.0
-
-_name_cache = {}
-
-
-def process_name(pid):
-    """Nom de l'exécutable d'un PID, ou None si on n'a pas le droit de le lire."""
-    if pid in _name_cache:
-        return _name_cache[pid]
-    name = None
-    try:
-        name = Path(os.readlink(f"/proc/{pid}/exe")).name
-    except OSError:
-        try:
-            name = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8").strip()
-        except OSError:
-            name = None
-    if name:
-        if len(_name_cache) > 2000:
-            _name_cache.clear()
-        _name_cache[pid] = name
-    return name
 
 
 def notification_env():
@@ -64,24 +43,18 @@ def notify(summary, body, icon="network-wired", urgency="normal", dry_run=False)
         pass
 
 
-def parse_helper_line(line):
-    """'05:43:43|PID|150942|IN|673|OUT|1275' -> (pid, octets_in, octets_out)."""
-    parts = line.strip().split("|")
-    if len(parts) < 7 or parts[1] != "PID":
-        return None
-    try:
-        return int(parts[2]), int(parts[4]), int(parts[6])
-    except ValueError:
-        return None
+class SocketTrafficReader(threading.Thread):
+    """Relève les octets par socket TCP et pousse un lot par fenêtre.
 
-
-class ProcessTrafficReader(threading.Thread):
-    """Lit la sortie du helper KDE (trafic par PID) et pousse des lots agrégés."""
+    Chaque socket donne des compteurs cumulés : seul l'écart depuis le relevé
+    précédent est ajouté. Un socket vu pour la première fois compte son
+    historique seulement si son processus est né après ce démon.
+    """
 
     daemon = True
 
     def __init__(self, on_window):
-        super().__init__(name="ksgrd-reader")
+        super().__init__(name="socket-reader")
         self.on_window = on_window
         self._stop = threading.Event()
 
@@ -89,42 +62,42 @@ class ProcessTrafficReader(threading.Thread):
         self._stop.set()
 
     def run(self):
+        own_start = sockets.start_ticks(os.getpid()) or 0
+        starts = {}
+        last = {}
         while not self._stop.is_set():
-            try:
-                proc = subprocess.Popen(
-                    [HELPER],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    bufsize=1,
-                )
-            except OSError:
-                self._stop.wait(30)
-                continue
-
+            started = time.monotonic()
+            totals = sockets.read()
+            owners = sockets.owners()
             window = {}
-            opened = time.monotonic()
-            try:
-                for line in proc.stdout:
-                    if self._stop.is_set():
-                        break
-                    parsed = parse_helper_line(line)
-                    if parsed:
-                        pid, inbound, outbound = parsed
-                        previous = window.get(pid, (0, 0))
-                        window[pid] = (previous[0] + inbound, previous[1] + outbound)
-                    if time.monotonic() - opened >= WINDOW_SECONDS:
-                        if window:
-                            self.on_window(window)
-                            window = {}
-                        opened = time.monotonic()
-            finally:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-            self._stop.wait(1)
+            for inode, inbound, outbound in totals:
+                owner = owners.get(inode)
+                if owner is None:
+                    continue
+                previous = last.get(inode)
+                if previous is None:
+                    pid = owner[0]
+                    if len(starts) > 2000:
+                        starts.clear()
+                    if pid not in starts:
+                        starts[pid] = sockets.start_ticks(pid) or 0
+                    fresh = starts[pid] > own_start
+                    delta = (inbound, outbound) if fresh else (0, 0)
+                else:
+                    delta = (
+                        max(inbound - previous[0], 0),
+                        max(outbound - previous[1], 0),
+                    )
+                if delta[0] + delta[1] == 0:
+                    continue
+                slot = window.setdefault(owner[1], [0, 0])
+                slot[0] += delta[0]
+                slot[1] += delta[1]
+            last = {inode: (rx, tx) for inode, rx, tx in totals}
+            if window:
+                self.on_window({name: (value[0], value[1]) for name, value in window.items()})
+            elapsed = time.monotonic() - started
+            self._stop.wait(max(WINDOW_SECONDS - elapsed, 0.2))
 
 
 class AlertDaemon:
@@ -149,15 +122,11 @@ class AlertDaemon:
     def on_window(self, window):
         if not self.alerts.get("notify_new_apps", True):
             return
-        aggregated = {}
-        for pid, (inbound, outbound) in window.items():
-            name = process_name(pid)
-            if not name:
-                continue
-            aggregated[name] = aggregated.get(name, 0) + inbound + outbound
         with self._lock:
-            for name, total in aggregated.items():
-                self._pending[name] = self._pending.get(name, 0) + total
+            for name, (inbound, outbound) in window.items():
+                total = inbound + outbound
+                if total:
+                    self._pending[name] = self._pending.get(name, 0) + total
 
     # --- boucle -------------------------------------------------------
     def tick(self, elapsed_active=None):
@@ -238,7 +207,7 @@ class AlertDaemon:
             print(f"{now_iso()}  {message}", flush=True)
 
     def run(self, duration=None):
-        reader = ProcessTrafficReader(self.on_window)
+        reader = SocketTrafficReader(self.on_window)
         reader.start()
         self._log("démon d'alertes démarré")
         started = time.monotonic()

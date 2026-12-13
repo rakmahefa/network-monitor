@@ -144,6 +144,9 @@ et redémarrer le service.
   `bytes_sent`), puis d'un parcours de `/proc/<pid>/fd` pour trouver le
   propriétaire du socket. Pas besoin de `nethogs`, de capture de paquets ni de
   root.
+- Le démon d'alertes lit les mêmes compteurs avec `ss` (paquet iproute2, déjà
+  nécessaire pour `ip`) : les alertes « nouvelle application » marchent donc
+  aussi sans composant KDE.
 - Le débit global est lu dans `/proc/net/dev`.
 - L'historique vient de `vnstat --json d|m`.
 - Les appareils viennent de la table de voisinage du noyau (`ip neigh`), plus un
