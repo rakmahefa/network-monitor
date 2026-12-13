@@ -41,6 +41,62 @@ jobs:
           path: network-monitor-ci-x86_64.tar.gz
           retention-days: 7
 
+  nightly:
+    name: Paquet pacman nightly
+    needs: rust
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Outils de compilation
+        run: pacman -Syu --noconfirm --needed base-devel git
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: network-monitor-ci
+          path: dl
+
+      - name: Archive du jour
+        run: |
+          set -euo pipefail
+          BASE=$(grep -m1 '^version' network-monitor-ui/Cargo.toml | cut -d'"' -f2)
+          VER="$BASE.nightly.$(date -u +%Y%m%d)"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "STAGE=network-monitor-nightly-$VER" >> "$GITHUB_ENV"
+          tar -xzf dl/network-monitor-ci-x86_64.tar.gz -C dl
+          mkdir -p "network-monitor-nightly-$VER"
+          install -m755 dl/network-monitor "network-monitor-nightly-$VER/network-monitor"
+          cp -r glasswire-companion packaging LICENSE README.md "network-monitor-nightly-$VER/"
+          find "network-monitor-nightly-$VER" -name '__pycache__' -type d \
+            -prune -exec rm -rf {} +
+          tar -czf "network-monitor-nightly-$VER-x86_64.tar.gz" "network-monitor-nightly-$VER"
+          ls -l "network-monitor-nightly-$VER-x86_64.tar.gz"
+
+      - name: Construction du paquet
+        run: |
+          set -euo pipefail
+          SUM=$(sha256sum "$STAGE-x86_64.tar.gz" | cut -d' ' -f1)
+          mkdir -p /tmp/pkg && cd /tmp/pkg
+          cp "$GITHUB_WORKSPACE/packaging/arch/PKGBUILD-nightly" PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=$VER/" PKGBUILD
+          sed -i "s/^sha256sums=.*/sha256sums=('$SUM')/" PKGBUILD
+          cp "$GITHUB_WORKSPACE/$STAGE-x86_64.tar.gz" .
+          useradd -m builder
+          chown -R builder:builder /tmp/pkg
+          su builder -c 'cd /tmp/pkg && makepkg -f --nodeps --noconfirm'
+          PKG=$(ls network-monitor-nightly-*.pkg.tar.zst | grep -v -- '-debug')
+          echo "paquet : $PKG"
+          bsdtar -xOf "$PKG" .PKGINFO | grep -E '^(pkgname|pkgver|depend|provides) '
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$PKG" "$GITHUB_WORKSPACE/dist/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: network-monitor-nightly-pkg
+          path: dist/*.pkg.tar.zst
+          retention-days: 7
+
   python:
     name: Vérification Python (compagnon)
     runs-on: ubuntu-24.04
