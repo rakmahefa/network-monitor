@@ -15,7 +15,7 @@ optdepends=('pyside6: fenêtre du compagnon'
             'libnotify: notifications de bureau')
 makedepends=('cargo' 'rust' 'pkg-config')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('b41332e844df77b47ea898fcc9bfec1c47410e086391f0b468e60394a9dfd543')
 
 build() {
     cd "$pkgname-$pkgver"
