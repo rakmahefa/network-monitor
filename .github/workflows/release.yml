@@ -43,7 +43,7 @@ jobs:
           cp LICENSE README.md "$STAGE/"
           find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} +
           tar -C dist -czf "dist/network-monitor-$VER-x86_64.tar.gz" "network-monitor-$VER"
-          tar tzf "dist/network-monitor-$VER-x86_64.tar.gz" | head -20
+          tar tzf "dist/network-monitor-$VER-x86_64.tar.gz"
 
       - uses: actions/upload-artifact@v4
         with:
