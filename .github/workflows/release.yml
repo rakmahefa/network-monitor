@@ -1,0 +1,143 @@
+name: Release
+
+# Un tag v0.1.0 déclenche tout : archive binaire, paquet pacman, Release.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  archive:
+    name: Archive x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dépendances système
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libxdo-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: network-monitor-ui
+
+      - name: Compilation
+        run: cargo build --release --locked --manifest-path network-monitor-ui/Cargo.toml
+
+      - name: Archive
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          STAGE="dist/network-monitor-$VER"
+          mkdir -p "$STAGE"
+          strip -s network-monitor-ui/target/release/network-monitor -o "$STAGE/network-monitor"
+          cp -r glasswire-companion "$STAGE/"
+          cp -r packaging "$STAGE/"
+          cp LICENSE README.md "$STAGE/"
+          find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} +
+          tar -C dist -czf "dist/network-monitor-$VER-x86_64.tar.gz" "network-monitor-$VER"
+          tar tzf "dist/network-monitor-$VER-x86_64.tar.gz" | head -20
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarball
+          path: dist/network-monitor-*-x86_64.tar.gz
+
+  package:
+    name: Paquet pacman
+    needs: archive
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Outils de compilation
+        run: pacman -Syu --noconfirm --needed base-devel git
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarball
+          path: dl
+
+      - name: Construction du paquet
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          TARBALL="network-monitor-$VER-x86_64.tar.gz"
+          SUM=$(sha256sum "dl/$TARBALL" | cut -d' ' -f1)
+          mkdir -p /tmp/pkg && cd /tmp/pkg
+          cp "$GITHUB_WORKSPACE/packaging/arch/PKGBUILD-bin" PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=$VER/" PKGBUILD
+          sed -i "s/^sha256sums=.*/sha256sums=('$SUM')/" PKGBUILD
+          cp "$GITHUB_WORKSPACE/dl/$TARBALL" .
+          chown -R builder:builder /tmp/pkg
+          su builder -c 'cd /tmp/pkg && makepkg -f --nodeps --noconfirm'
+          bsdtar -xOf ./*.pkg.tar.zst .PKGINFO | grep -E '^(pkgver|depend|provides) '
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp ./*.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg
+          path: dist/*.pkg.tar.zst
+
+  release:
+    name: Release GitHub
+    needs: [archive, package]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Sommes et sums des PKGBUILD
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          cd dist
+          sha256sum "network-monitor-$VER-x86_64.tar.gz" network-monitor-bin-*.pkg.tar.zst > SHA256SUMS
+          cat SHA256SUMS
+
+          BIN_SUM=$(awk '/\.tar\.gz$/ {print $1}' SHA256SUMS)
+          SRC_SUM=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/v$VER.tar.gz" | sha256sum | cut -d' ' -f1)
+
+          cd "$GITHUB_WORKSPACE"
+          sed -i "s/^pkgver=.*/pkgver=$VER/" packaging/arch/PKGBUILD packaging/arch/PKGBUILD-bin
+          sed -i "s/^sha256sums=.*/sha256sums=('$SRC_SUM')/" packaging/arch/PKGBUILD
+          sed -i "s/^sha256sums=.*/sha256sums=('$BIN_SUM')/" packaging/arch/PKGBUILD-bin
+          grep -H '^sha256sums=' packaging/arch/PKGBUILD packaging/arch/PKGBUILD-bin
+
+      - name: Publication de la Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/network-monitor-*-x86_64.tar.gz
+            dist/network-monitor-bin-*-x86_64.pkg.tar.zst
+            dist/SHA256SUMS
+            packaging/arch/PKGBUILD
+            packaging/arch/PKGBUILD-bin
+          generate_release_notes: true
+
+      - name: Report des sommes sur master
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add packaging/arch/PKGBUILD packaging/arch/PKGBUILD-bin
+          if git diff --cached --quiet; then
+            echo "Les sommes sont déjà à jour."
+          else
+            git commit -m "Met à jour les sommes sha256 de la version $VER [skip ci]"
+            git push origin HEAD:master
+          fi
