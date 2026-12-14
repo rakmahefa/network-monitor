@@ -22,6 +22,7 @@ from . import config as cfg
 from . import contract
 
 TOTALS_FILE = cfg.STATE_DIR / "app-totals.json"
+TOTALS_VERSION = 2
 DAYS_FILE = cfg.STATE_DIR / "app-days.json"
 HOURS_FILE = cfg.STATE_DIR / "app-hours.json"
 IP_HOURS_FILE = cfg.STATE_DIR / "ip-hours.json"
@@ -77,7 +78,9 @@ class Store:
     # --- chargement ---------------------------------------------------
     def _load(self):
         try:
-            data = contract.read_json(TOTALS_FILE)
+            # app-totals has its own schema version (and no `kind` field).
+            # Keep it separate from the shared version-1 exchange contracts.
+            data = contract.read_json(TOTALS_FILE, expected_version=TOTALS_VERSION)
         except contract.ContractError:
             return
         if data.get("day") != self.day:
@@ -180,7 +183,7 @@ class Store:
         contract.atomic_write(
             TOTALS_FILE,
             {
-                "version": 2,
+                "version": TOTALS_VERSION,
                 "day": self.day,
                 "since": self.since,
                 "start_rx": self.start[0],

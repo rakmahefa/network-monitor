@@ -1,10 +1,10 @@
 """Contrats JSON partagés entre le compagnon et Network Monitor.
 
-Tous les fichiers d'échange vivent sous `XDG_STATE_HOME/glasswire-companion/`.
-Chaque document porte un `version` (entier) et un `kind`. Le compagnon est le
-seul à écrire ces fichiers : il valide puis remplace le fichier d'un bloc
-(écriture dans un fichier temporaire du même répertoire, puis `os.replace`),
-donc un lecteur ne voit jamais un document à moitié écrit.
+Les contrats partagés vivent sous `XDG_STATE_HOME/glasswire-companion/` et
+portent un `version` (entier) et un `kind`. Le compagnon est le seul à écrire
+ces fichiers : il valide puis remplace le fichier d'un bloc (écriture dans un
+fichier temporaire du même répertoire, puis `os.replace`), donc un lecteur ne
+voit jamais un document à moitié écrit.
 
 Version 1 :
   - `devices.json`      : appareils du réseau local et SSID observé ;
@@ -12,6 +12,9 @@ Version 1 :
   - `app-hours.json`    : octets par application et par heure locale ;
   - `ip-hours.json`     : octets TCP observés par adresse distante et par heure ;
   - `ssid-samples.json` : débits observés avec l'interface et le SSID.
+
+Les fichiers internes au Store n'ont pas de `kind` : `app-days.json` est en
+version 1 et `app-totals.json` utilise `TOTALS_VERSION` (version 2).
 """
 
 import json
@@ -50,7 +53,7 @@ def atomic_write_text(path, text):
     os.replace(tmp, path)
 
 
-def read_json(path, kind=None):
+def read_json(path, kind=None, expected_version=VERSION):
     """Lit un document versionné ; lève `ContractError` si inutilisable."""
     path = Path(path)
     try:
@@ -61,9 +64,9 @@ def read_json(path, kind=None):
         raise ContractError(f"{path.name} illisible : {error}") from error
     if not isinstance(doc, dict):
         raise ContractError(f"{path.name} n'est pas un objet JSON")
-    if doc.get("version") != VERSION:
+    if doc.get("version") != expected_version:
         raise ContractError(
-            f"{path.name} : version {doc.get('version')!r}, attendu {VERSION}"
+            f"{path.name} : version {doc.get('version')!r}, attendu {expected_version}"
         )
     if kind is not None and doc.get("kind") != kind:
         raise ContractError(f"{path.name} : type {doc.get('kind')!r}, attendu {kind!r}")
