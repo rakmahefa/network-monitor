@@ -1,0 +1,17 @@
+# Script pacman du paquet.
+# Après une installation ou une mise à jour, le démon glasswire-alertd tourne
+# encore avec l'ancien code : il faut le redémarrer pour qu'il écrive de
+# nouveau les contrats (live-rate.json, ssid-samples.json).
+_restart_alertd() {
+    if [ -x /usr/lib/network-monitor/restart-user-service ]; then
+        /usr/lib/network-monitor/restart-user-service || true
+    fi
+}
+
+post_install() {
+    _restart_alertd
+}
+
+post_upgrade() {
+    _restart_alertd
+}

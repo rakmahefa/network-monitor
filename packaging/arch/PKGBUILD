@@ -16,6 +16,8 @@ optdepends=('nmap: balayage du réseau local'
 makedepends=('cargo' 'rust' 'pkg-config')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('b41332e844df77b47ea898fcc9bfec1c47410e086391f0b468e60394a9dfd543')
+# Redémarre le démon glasswire-alertd après installation ou mise à jour.
+install=network-monitor.install
 
 build() {
     cd "$pkgname-$pkgver"
@@ -35,6 +37,8 @@ package() {
     install -Dm755 glasswire-companion/run "$pkgdir/usr/lib/network-monitor/run"
     install -Dm755 glasswire-companion/install.sh \
         "$pkgdir/usr/lib/network-monitor/install-local.sh"
+    install -Dm755 packaging/arch/restart-user-service \
+        "$pkgdir/usr/lib/network-monitor/restart-user-service"
 
     printf '#!/bin/sh\nexec /usr/lib/network-monitor/run "$@"\n' \
         | install -Dm755 /dev/stdin "$pkgdir/usr/bin/glasswire-companion"

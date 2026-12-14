@@ -17,6 +17,8 @@ optdepends=('nmap: balayage du réseau local'
 source=("$pkgname-$pkgver-x86_64.tar.gz")
 sha256sums=('SKIP')
 options=('!debug')
+# Redémarre le démon glasswire-alertd après installation ou mise à jour.
+install=network-monitor.install
 
 package() {
     cd "$srcdir/$pkgname-$pkgver"
@@ -28,6 +30,8 @@ package() {
     find "$pkgdir/usr/lib/network-monitor" -name '__pycache__' -type d \
         -prune -exec rm -rf {} +
     install -Dm755 glasswire-companion/run "$pkgdir/usr/lib/network-monitor/run"
+    install -Dm755 packaging/arch/restart-user-service \
+        "$pkgdir/usr/lib/network-monitor/restart-user-service"
 
     printf '#!/bin/sh\nexec /usr/lib/network-monitor/run "$@"\n' \
         | install -Dm755 /dev/stdin "$pkgdir/usr/bin/glasswire-companion"

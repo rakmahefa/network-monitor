@@ -74,6 +74,7 @@ jobs:
           SUM=$(sha256sum "dl/$TARBALL" | cut -d' ' -f1)
           mkdir -p /tmp/pkg && cd /tmp/pkg
           cp "$GITHUB_WORKSPACE/packaging/arch/PKGBUILD-bin" PKGBUILD
+          cp "$GITHUB_WORKSPACE/packaging/arch/network-monitor.install" .
           sed -i "s/^pkgver=.*/pkgver=$VER/" PKGBUILD
           sed -i "s/^sha256sums=.*/sha256sums=('$SUM')/" PKGBUILD
           cp "$GITHUB_WORKSPACE/dl/$TARBALL" .
@@ -129,6 +130,8 @@ jobs:
             dist/SHA256SUMS
             packaging/arch/PKGBUILD
             packaging/arch/PKGBUILD-bin
+            packaging/arch/network-monitor.install
+            packaging/arch/restart-user-service
           generate_release_notes: true
 
       - name: Report des sommes sur master

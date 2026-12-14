@@ -1,0 +1,34 @@
+#!/bin/sh
+# Redémarre glasswire-alertd dans chaque session utilisateur ouverte.
+# Le script pacman du paquet tourne en root : systemctl --user doit donc être
+# lancé pour chaque utilisateur connecté, avec son bus de session.
+set -u
+
+UNIT=glasswire-alertd.service
+restarted=0
+
+for entry in $(loginctl list-users --no-legend 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1 ":" $2}'); do
+    uid=${entry%%:*}
+    user=${entry#*:}
+    [ "$uid" -ge 1000 ] || continue
+    runtime="/run/user/$uid"
+    [ -d "$runtime" ] || continue
+    as_user() {
+        runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" systemctl --user "$@"
+    }
+    as_user is-enabled --quiet "$UNIT" 2>/dev/null || continue
+    # Le fichier d'unité vient d'être remplacé : systemd doit le relire.
+    as_user daemon-reload
+    if as_user restart "$UNIT"; then
+        echo "glasswire-alertd redémarré pour $user"
+        restarted=1
+    else
+        echo "échec du redémarrage de glasswire-alertd pour $user" >&2
+    fi
+done
+
+if [ "$restarted" = 0 ]; then
+    echo "Aucune session utilisateur avec glasswire-alertd : rien à redémarrer."
+fi
+exit 0

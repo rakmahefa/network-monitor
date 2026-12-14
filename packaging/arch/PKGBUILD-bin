@@ -18,6 +18,8 @@ source=("$url/releases/download/v$pkgver/network-monitor-$pkgver-x86_64.tar.gz")
 sha256sums=('e330713a8a927b69b4ed37a4ad8d8298682a172a79ecb1780f21f6a3e3fb8a16')
 # Le binaire livré est déjà allégé : pas de paquet -debug séparé.
 options=('!debug')
+# Redémarre le démon glasswire-alertd après installation ou mise à jour.
+install=network-monitor.install
 
 package() {
     cd "$srcdir/network-monitor-$pkgver"
@@ -29,6 +31,8 @@ package() {
     find "$pkgdir/usr/lib/network-monitor" -name '__pycache__' -type d \
         -prune -exec rm -rf {} +
     install -Dm755 glasswire-companion/run "$pkgdir/usr/lib/network-monitor/run"
+    install -Dm755 packaging/arch/restart-user-service \
+        "$pkgdir/usr/lib/network-monitor/restart-user-service"
 
     printf '#!/bin/sh\nexec /usr/lib/network-monitor/run "$@"\n' \
         | install -Dm755 /dev/stdin "$pkgdir/usr/bin/glasswire-companion"

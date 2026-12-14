@@ -70,7 +70,9 @@ EOF
 
 if [[ "${SKIP_SERVICE:-0}" != "1" ]] && command -v systemctl >/dev/null; then
     systemctl --user daemon-reload
-    systemctl --user enable --now glasswire-alertd.service
+    systemctl --user enable glasswire-alertd.service
+    # restart : démarre le démon, ou remplace celui qui tourne avec l'ancien code.
+    systemctl --user restart glasswire-alertd.service
     say "Démon actif : systemctl --user status glasswire-alertd"
 else
     say "Service non activé (SKIP_SERVICE=1) : systemctl --user enable --now glasswire-alertd"
