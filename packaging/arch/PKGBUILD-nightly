@@ -10,9 +10,9 @@ license=('MIT')
 provides=('network-monitor')
 conflicts=('network-monitor' 'network-monitor-bin')
 depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'xdotool' 'vnstat' 'iproute2' 'python')
-optdepends=('pyside6: fenêtre du compagnon'
-            'nmap: balayage du réseau local'
-            'libnotify: notifications de bureau')
+optdepends=('nmap: balayage du réseau local'
+            'libnotify: notifications de bureau'
+            'networkmanager: nom du Wi-Fi (SSID)')
 # L'archive est produite par la CI ; la somme est remplacée à la construction.
 source=("$pkgname-$pkgver-x86_64.tar.gz")
 sha256sums=('SKIP')

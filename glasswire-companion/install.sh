@@ -30,21 +30,25 @@ exec "${LIB}/run" "\$@"
 EOF
 chmod +x "${BIN}/glasswire-companion"
 
-say "Entrée de menu GlassWire"
-cat > "${APPLICATIONS}/glasswire-companion.desktop" <<EOF
+say "Entrée de menu Network Monitor"
+rm -f "${APPLICATIONS}/glasswire-companion.desktop"
+cat > "${APPLICATIONS}/network-monitor.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=GlassWire
+Name=Network Monitor
 GenericName=Surveillance réseau
-Comment=Alertes de trafic, historique vnstat et appareils du réseau
-Exec="${LIB}/run" app
+Comment=Trafic par application, appareils, historique et alertes
+Exec=network-monitor
 Icon=network-wired
 Terminal=false
 Categories=System;Monitor;
 Keywords=network;trafic;glasswire;vnstat;alertes;
 StartupNotify=true
 EOF
-command -v desktop-file-validate >/dev/null && desktop-file-validate "${APPLICATIONS}/glasswire-companion.desktop"
+command -v desktop-file-validate >/dev/null && desktop-file-validate "${APPLICATIONS}/network-monitor.desktop"
+if ! command -v network-monitor >/dev/null; then
+    say "network-monitor introuvable : installez l'interface Rust avant d'utiliser le menu"
+fi
 
 say "Service utilisateur glasswire-alertd"
 cat > "${UNITS}/glasswire-alertd.service" <<EOF
@@ -72,4 +76,4 @@ else
     say "Service non activé (SKIP_SERVICE=1) : systemctl --user enable --now glasswire-alertd"
 fi
 
-say "Terminé. Lancement : glasswire-companion app"
+say "Terminé. Interface : network-monitor · démon : systemctl --user status glasswire-alertd"

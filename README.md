@@ -5,30 +5,57 @@ application, sans droits root.
 
 Il a deux parties :
 
-- **`network-monitor-ui/`** — la fenêtre, en Rust avec Dioxus.
-- **`glasswire-companion/`** — le collecteur, en Python avec PySide6.
+- **`network-monitor-ui/`** — l'interface principale, en Rust avec Dioxus.
+- **`glasswire-companion/`** — le collecteur Python : démon d'alertes et
+  commandes. Il n'a plus de fenêtre PySide.
 
 ## Ce que fait l'interface
 
-Un aperçu du jour affiché :
+Cinq destinations :
 
-- un graphique du trafic en huit tranches de 3 h ;
-- un anneau avec le volume total ;
-- les colonnes ↓ / ↑ et le volume du mois ;
-- la liste des applications, triée par trafic, avec leur icône.
+- **Aperçu** — graphique en huit tranches de 3 h, anneau du volume, colonnes
+  ↓ / ↑, liste des applications ;
+- **Applications** — liste sur 1, 7 ou 30 jours et détail par application ;
+- **Appareils** — nom, IP, MAC, interface, état, SSID observé et recherche ;
+  boutons Rafraîchir et Sonder le réseau, état de progression et erreurs ;
+- **Historique** — totaux du jour, d'hier, du mois et de 12 mois, jours et mois
+  vnstat ;
+- **Alertes** — événements, état du service, réglages, test de notification et
+  vidage du journal.
 
-Cinq onglets : **Aperçu**, **Pare-feu** (lecture seule), **Historique**,
-**Alertes**, **Applications**.
+Le pare-feu, les interfaces et les informations système sont dans
+**Diagnostics**, ouvert depuis **Réglages** (roue dentée en haut à droite).
+
+Le bouton **Activité** montre les débits reçus/envoyés réels, l'heure de la
+dernière mesure et un état périmé si le démon ne répond plus.
 
 ## Comment ça marche
 
-Le collecteur est le seul à lire les données. Il lit les octets de chaque
-connexion TCP avec `ss` et trouve le programme avec `/proc/<pid>/fd`. Il écrit
-le résultat dans `~/.local/state/glasswire-companion/app-totals.json`, environ
-une fois par seconde. L'interface lit ce fichier et ne fait rien d'autre.
+Le collecteur est le seul à lire et à écrire les données. Il lit les octets de
+chaque connexion TCP avec `ss`, le programme avec `/proc/<pid>/fd`, et les
+compteurs d'interface avec `/proc/net/dev`.
 
-L'historique vient de `vnstat`. Les appareils du réseau local viennent de
-`ip neigh`.
+Les fichiers d'échange sont dans
+`${XDG_STATE_HOME:-~/.local/state}/glasswire-companion/`. Chaque document porte
+`version: 1` et un `kind`. Le compagnon les valide et les remplace d'un bloc
+(fichier temporaire puis `os.replace`).
+
+| Fichier | Contenu |
+| --- | --- |
+| `app-totals.json` | octets par application depuis le début du jour |
+| `app-days.json` | archive par jour, 30 jours |
+| `app-hours.json` | octets par application et par heure locale, 30 jours |
+| `ip-hours.json` | octets TCP observés par adresse distante et par heure |
+| `live-rate.json` | débits par interface, horodatés |
+| `ssid-samples.json` | débits observés avec l'interface et le SSID |
+| `devices.json` | appareils du réseau local et SSID observé |
+
+L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
+configuration.
+
+L'historique global vient de `vnstat`. Les appareils viennent de `ip neigh`,
+complété par un balayage `nmap -sn` sans privilèges. Le SSID vient de `nmcli`,
+puis de `iw`.
 
 Aucun mot de passe n'est demandé. Aucun paquet système n'est installé par le
 programme. Le pare-feu n'est jamais modifié.
@@ -65,11 +92,13 @@ cd glasswire-companion
 ## Utilisation
 
 ```bash
-network-monitor                  # la fenêtre
-glasswire-companion app          # fenêtre du collecteur (alertes, historique, appareils)
-glasswire-companion alertd       # le démon d'alertes
+network-monitor                  # l'interface principale
+glasswire-companion alertd       # le démon d'alertes et de collecte
 glasswire-companion history      # historique vnstat dans le terminal
 glasswire-companion devices      # appareils du réseau local (--scan pour balayer)
+glasswire-companion devices --json --write   # met à jour devices.json
+glasswire-companion alerts --state           # réglages, service et événements
+glasswire-companion app          # alias : ouvre network-monitor, sinon message
 ```
 
 Le service :
@@ -82,13 +111,19 @@ journalctl --user -u glasswire-alertd -f
 Sous Wayland, si la fenêtre ne s'ouvre pas, lancez-la avec :
 `GDK_BACKEND=x11 network-monitor`.
 
+Pour ouvrir directement une page pendant un test :
+`NETWORK_MONITOR_TAB=appareils network-monitor`, et pour choisir une tranche de
+3 h : `NETWORK_MONITOR_TAB=apercu NETWORK_MONITOR_SLICE=2 network-monitor`.
+
 ## Réglages
 
 Le fichier `~/.config/glasswire-companion/config.json` est créé au premier
-lancement.
+lancement. L'onglet Alertes valide puis écrit ce fichier d'un bloc ; il redémarre
+ensuite le service avec `systemctl --user restart`.
 
 | Clé | Défaut | Rôle |
 | --- | --- | --- |
+| `alerts.enabled` | `true` | détection active |
 | `alerts.spike_mb_per_s` | `3.0` | seuil du pic de trafic (Mo/s) |
 | `alerts.spike_samples` | `2` | mesures de suite au-dessus du seuil |
 | `alerts.cooldown_s` | `300` | délai minimal entre deux alertes |
@@ -100,15 +135,36 @@ lancement.
 Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,
 `--no-notify`, `--debug` et `--duration`.
 
-## Limites
+## Mesure et limites
 
-- **TCP seulement.** L'UDP n'a pas de compteur par connexion, donc le QUIC va
-  dans la ligne « Autre ». Les connexions très courtes peuvent aussi échapper à
-  la mesure.
+- **TCP seulement.** L'UDP n'a pas de compteur par connexion : le QUIC va dans
+  « Autre ». Les connexions très courtes peuvent échapper à la mesure.
 - Les applications des autres utilisateurs et de root ne sont pas visibles.
+- **Octets par IP = TCP observé.** Ce n'est pas tout le trafic de l'appareil.
+  Les lignes « TCP observé » le disent explicitement.
 - La liste des appareils ne montre que les hôtes déjà vus par le noyau. Un
-  appareil silencieux apparaît après un balayage (`--scan`).
+  appareil silencieux apparaît après un balayage.
+- **Tranches de 3 h :** le donut et les totaux viennent de vnstat ; la liste
+  d'applications vient des heures réellement mesurées. La couverture affichée
+  (« X h mesurées sur 3 ») ne cache pas les heures manquantes.
+- **Mois :** les données d'applications par mois ne sont pas collectées. La
+  page le dit au lieu de répartir un total quotidien.
+- **SSID :** le SSID courant est observé, jamais réattribué à l'historique
+  vnstat. `ssid-samples.json` garde les variations avec l'interface et le SSID.
+- **Changement d'heure :** les heures sont locales. À l'automne, l'heure
+  répétée est fusionnée ; au printemps, l'heure sautée est absente.
 - Le pare-feu est en lecture seule.
+
+## Tests
+
+```bash
+cd glasswire-companion && python3 -m unittest discover -s tests
+cd network-monitor-ui && cargo test
+```
+
+Les tests Python couvrent la lecture de `devices.json`, les erreurs et les
+commandes, l'agrégation horaire par application, les bornes de journée et le
+changement d'heure, le suivi du SSID et l'analyse des adresses TCP.
 
 ## Licence
 

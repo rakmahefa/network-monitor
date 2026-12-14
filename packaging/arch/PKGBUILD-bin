@@ -11,9 +11,9 @@ license=('MIT')
 provides=('network-monitor')
 conflicts=('network-monitor')
 depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'xdotool' 'vnstat' 'iproute2' 'python')
-optdepends=('pyside6: fenêtre du compagnon'
-            'nmap: balayage du réseau local'
-            'libnotify: notifications de bureau')
+optdepends=('nmap: balayage du réseau local'
+            'libnotify: notifications de bureau'
+            'networkmanager: nom du Wi-Fi (SSID)')
 source=("$url/releases/download/v$pkgver/network-monitor-$pkgver-x86_64.tar.gz")
 sha256sums=('e330713a8a927b69b4ed37a4ad8d8298682a172a79ecb1780f21f6a3e3fb8a16')
 # Le binaire livré est déjà allégé : pas de paquet -debug séparé.

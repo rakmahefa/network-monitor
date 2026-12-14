@@ -1,6 +1,27 @@
-"""Point d'entrée : `python3 -m glasswire <commande>`."""
+"""Point d'entrée : `python3 -m glasswire <commande>`.
 
+La fenêtre PySide a été retirée : Network Monitor (Dioxus) est l'interface
+principale. Le compagnon garde la collecte, le démon d'alertes et les commandes
+utiles (`alertd`, `history`, `devices`, `alerts`).
+"""
+
+import os
+import shutil
 import sys
+
+
+def open_ui(rest=None):
+    """Ouvre Network Monitor si le binaire est installé, sinon explique."""
+    binary = shutil.which("network-monitor")
+    if binary:
+        os.execv(binary, [binary] + list(rest or []))
+    print(
+        "La fenêtre Graphique du compagnon (PySide) n'est plus fournie.\n"
+        "Lancez l'interface principale : network-monitor\n"
+        "Autres commandes : glasswire-companion alertd | history | devices | alerts",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def main(argv=None):
@@ -20,9 +41,11 @@ def main(argv=None):
         from .cli import devices_cmd
 
         return devices_cmd(rest)
-    from .app import main as run
+    if command == "alerts":
+        from .actions import main as run
 
-    return run([sys.argv[0]] + rest if argv is None else rest)
+        return run(rest)
+    return open_ui(rest)
 
 
 if __name__ == "__main__":

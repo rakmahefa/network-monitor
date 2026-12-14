@@ -10,9 +10,9 @@ arch=('x86_64')
 url="https://github.com/rakmahefa/network-monitor"
 license=('MIT')
 depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'xdotool' 'vnstat' 'iproute2' 'python')
-optdepends=('pyside6: fenêtre du compagnon'
-            'nmap: balayage du réseau local'
-            'libnotify: notifications de bureau')
+optdepends=('nmap: balayage du réseau local'
+            'libnotify: notifications de bureau'
+            'networkmanager: nom du Wi-Fi (SSID)')
 makedepends=('cargo' 'rust' 'pkg-config')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('b41332e844df77b47ea898fcc9bfec1c47410e086391f0b468e60394a9dfd543')
