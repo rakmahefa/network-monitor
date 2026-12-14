@@ -55,10 +55,10 @@ def load_config():
 
 
 def save_config(config):
+    from . import contract
+
     ensure_dirs()
-    tmp = CONFIG_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(CONFIG_FILE)
+    contract.atomic_write(CONFIG_FILE, config)
 
 
 def append_event(event):
@@ -99,7 +99,7 @@ def load_known_apps():
 
 
 def save_known_apps(apps):
+    from . import contract
+
     ensure_dirs()
-    tmp = KNOWN_APPS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(apps, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(KNOWN_APPS_FILE)
+    contract.atomic_write(KNOWN_APPS_FILE, apps)

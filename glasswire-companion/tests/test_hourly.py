@@ -1,0 +1,120 @@
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from glasswire import contract, store as store_mod
+
+
+class HourlyStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.hours_path = base / "app-hours.json"
+        self.ips_path = base / "ip-hours.json"
+        self.totals_path = base / "app-totals.json"
+        self.days_path = base / "app-days.json"
+        self.patches = [
+            mock.patch.object(store_mod, "TOTALS_FILE", self.totals_path),
+            mock.patch.object(store_mod, "DAYS_FILE", self.days_path),
+            mock.patch.object(store_mod, "vnstat_day", return_value=(1000, 500)),
+        ]
+        for patch in self.patches:
+            patch.start()
+        self.now = datetime(2026, 12, 14, 1, 30)
+        self.store = store_mod.Store(
+            clock=lambda: self.now,
+            hours_path=self.hours_path,
+            ips_path=self.ips_path,
+        )
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+        self.tmp.cleanup()
+
+    def test_app_bytes_are_aggregated_per_hour(self):
+        self.store.add("firefox", 100, 10)
+        self.now = datetime(2026, 12, 14, 1, 55)
+        self.store.add("firefox", 50, 5)
+        self.now = datetime(2026, 12, 14, 2, 5)
+        self.store.add("firefox", 30, 3)
+        self.store.add("code", 7, 1)
+        self.store.save(force_hours=True)
+
+        doc = json.loads(self.hours_path.read_text(encoding="utf-8"))
+        self.assertEqual(doc["version"], contract.VERSION)
+        self.assertEqual(doc["kind"], "app-hours")
+        hour1 = doc["days"]["2026-12-14"]["1"]
+        self.assertEqual(hour1["firefox"], {"rx": 150, "tx": 15})
+        hour2 = doc["days"]["2026-12-14"]["2"]
+        self.assertEqual(hour2["firefox"], {"rx": 30, "tx": 3})
+        self.assertEqual(hour2["code"], {"rx": 7, "tx": 1})
+
+        # Les trois heures sélectionnées dans l'interface sont bien la somme
+        # des seaux horaires, sans répartition d'un total quotidien.
+        total_rx = sum(
+            apps["firefox"]["rx"]
+            for hour, apps in doc["days"]["2026-12-14"].items()
+            if int(hour) in (1, 2, 3)
+        )
+        self.assertEqual(total_rx, 180)
+
+    def test_midnight_starts_a_new_day(self):
+        self.now = datetime(2026, 12, 14, 23, 59)
+        self.store.add("firefox", 100, 10)
+        self.now = datetime(2026, 12, 15, 0, 1)
+        self.store.add("firefox", 20, 2)
+        self.store.save(force_hours=True)
+
+        doc = json.loads(self.hours_path.read_text(encoding="utf-8"))
+        self.assertEqual(doc["days"]["2026-12-14"]["23"]["firefox"]["rx"], 100)
+        self.assertEqual(doc["days"]["2026-12-15"]["0"]["firefox"]["rx"], 20)
+        self.assertEqual(self.store.day, "2026-12-15")
+
+    def test_autumn_dst_repeated_hour_merges_into_one_bucket(self):
+        # 25 octobre 2026, fin de l'heure d'été : 02:30 existe deux fois.
+        first = datetime(2026, 10, 25, 2, 30, fold=0)
+        second = datetime(2026, 10, 25, 2, 30, fold=1)
+        self.now = first
+        self.store.add("firefox", 100, 0)
+        self.now = second
+        self.store.add("firefox", 40, 0)
+        self.store.save(force_hours=True)
+
+        doc = json.loads(self.hours_path.read_text(encoding="utf-8"))
+        buckets = doc["days"]["2026-10-25"]
+        self.assertEqual(list(buckets), ["2"])
+        # Fusion assumée : une seule heure locale, 140 octets mesurés.
+        self.assertEqual(buckets["2"]["firefox"]["rx"], 140)
+
+    def test_retention_keeps_thirty_days(self):
+        start = datetime(2026, 1, 1)
+        for offset in range(32):
+            day = start + timedelta(days=offset)
+            self.store.hours[day.date().isoformat()] = {
+                12: {"firefox": [1, 0]}
+            }
+        self.store.save(force_hours=True)
+        doc = json.loads(self.hours_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(doc["days"]), store_mod.KEEP_DAYS)
+        self.assertNotIn("2026-01-01", doc["days"])
+        self.assertIn("2026-02-01", doc["days"])
+
+    def test_ip_bytes_are_kept_per_remote_address(self):
+        self.store.add_ip("192.168.88.23", 400, 20)
+        self.store.add_ip("192.168.88.23", 100, 5)
+        self.store.add_ip("", 50, 5)
+        self.store.save(force_hours=True)
+
+        doc = json.loads(self.ips_path.read_text(encoding="utf-8"))
+        self.assertEqual(doc["kind"], "ip-hours")
+        entry = doc["days"]["2026-12-14"]["1"]["192.168.88.23"]
+        self.assertEqual(entry, {"rx": 500, "tx": 25})
+        self.assertEqual(len(doc["days"]["2026-12-14"]["1"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

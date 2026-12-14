@@ -1,8 +1,10 @@
-"""Version en terminal des mêmes données (utile pour tester sans GUI)."""
+"""Version en terminal des mêmes données (utile pour tester sans interface)."""
 
 import argparse
+import json
+import sys
 
-from . import lan, vnstat_history
+from . import contract, devices as devices_doc, lan, vnstat_history
 from .util import fmt_bytes
 
 
@@ -37,8 +39,24 @@ def history_cmd(argv=None):
 def devices_cmd(argv=None):
     parser = argparse.ArgumentParser(prog="glasswire-companion devices")
     parser.add_argument("--scan", action="store_true", help="lance un balayage nmap du réseau local")
+    parser.add_argument("--json", action="store_true", help="écrit le document JSON sur la sortie")
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help="écrit aussi devices.json dans le répertoire d'état",
+    )
     args = parser.parse_args(argv)
-    devices = lan.discover() if args.scan else lan.neighbors()
+
+    devices = lan.discover_merged() if args.scan else lan.neighbors()
+    ssid, ssid_interface = lan.current_ssid()
+    doc = devices_doc.build(devices, ssid, ssid_interface)
+    if args.write:
+        contract.atomic_write(devices_doc.DEVICES_FILE, doc)
+    if args.json:
+        json.dump(doc, sys.stdout, ensure_ascii=False)
+        sys.stdout.write("\n")
+        return 0
+
     if not devices:
         print("Aucun voisin dans la table ARP.")
         return 0

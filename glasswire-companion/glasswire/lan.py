@@ -6,6 +6,7 @@ import socket
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 IP_NEIGH = "ip"
 
@@ -27,6 +28,62 @@ def local_addresses():
         if match:
             addresses.add(match.group(1).split("%")[0])
     return addresses
+
+
+def wireless_interfaces():
+    """Interfaces Wi-Fi de la machine, lues dans /sys (aucun privilège)."""
+    base = Path("/sys/class/net")
+    try:
+        names = [entry.name for entry in base.iterdir() if (entry / "wireless").exists()]
+    except OSError:
+        return []
+    return sorted(names)
+
+
+def _nmcli_connected_wifi():
+    """(ssid, interface) d'après NetworkManager, ou ("", "")."""
+    iface = ""
+    for line in _run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status"]).splitlines():
+        fields = line.split(":")
+        if len(fields) >= 3 and fields[1] == "wifi" and fields[2] == "connected":
+            iface = fields[0]
+            break
+    for line in _run(["nmcli", "-t", "-f", "active,ssid", "dev", "wifi"]).splitlines():
+        if line.startswith("oui:"):
+            ssid = line.split(":", 1)[1].strip()
+            return ssid, iface or (wireless_interfaces() or [""])[0]
+    return "", ""
+
+
+def _iw_connected_wifi(interfaces):
+    """(ssid, interface) d'après `iw`, quand nmcli n'est pas disponible."""
+    for name in interfaces:
+        for line in _run(["iw", "dev", name, "link"]).splitlines():
+            text = line.strip()
+            if text.startswith("SSID:"):
+                ssid = text.split(":", 1)[1].strip()
+                if ssid:
+                    return ssid, name
+    return "", ""
+
+
+def current_ssid(interface=None):
+    """SSID connecté et interface Wi-Fi, sans privilèges.
+
+    NetworkManager (`nmcli`) est essayé d'abord, puis `iw`. Aucun outil
+    disponible ou aucun Wi-Fi connecté renvoie ("", "").
+    """
+    interfaces = [interface] if interface else wireless_interfaces()
+    try:
+        ssid, iface = _nmcli_connected_wifi()
+    except (OSError, subprocess.SubprocessError):
+        ssid, iface = "", ""
+    if ssid and (not interface or iface == interface):
+        return ssid, iface
+    try:
+        return _iw_connected_wifi(interfaces)
+    except (OSError, subprocess.SubprocessError):
+        return "", ""
 
 
 def gateway():
@@ -159,6 +216,11 @@ def neighbors(extra_ips=None):
                 "role": "Passerelle" if ip == gw else "",
             }
         )
+
+    # SSID observé maintenant : il n'est jamais réattribué à l'historique.
+    ssid, ssid_interface = current_ssid()
+    for device in devices:
+        device["ssid"] = ssid if ssid and device["interface"] == ssid_interface else ""
 
     # Résolution des noms en parallèle, avec délai global court.
     names = _hostnames([device["ip"] for device in devices])

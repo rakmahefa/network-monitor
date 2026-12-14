@@ -28,12 +28,20 @@ def totals(counters, ignore=("lo",)):
 
 
 class RateSampler:
-    """Échantillonne les compteurs et renvoie un débit en octets/seconde."""
+    """Échantillonne les compteurs et renvoie un débit en octets/seconde.
+
+    `rates` garde le débit de chaque interface depuis le dernier relevé : le
+    démon s'en sert pour le fichier de débits en direct et les échantillons
+    Wi-Fi, sans relire `/proc/net/dev` une seconde fois.
+    """
 
     def __init__(self, ignore=("lo",)):
         self.ignore = tuple(ignore)
         self._last = None
         self._last_time = None
+        self._previous_counters = None
+        self.rates = {}
+        self.elapsed = 0.0
 
     def sample(self):
         now = time.monotonic()
@@ -42,11 +50,19 @@ class RateSampler:
         if self._last is None:
             self._last = (rx, tx)
             self._last_time = now
+            self._previous_counters = counters
+            self.rates = {}
+            self.elapsed = 0.0
             return 0.0, 0.0, 0.0
         elapsed = max(now - self._last_time, 1e-6)
         drx = max(rx - self._last[0], 0)
         dtx = max(tx - self._last[1], 0)
+        self.rates = per_interface_rates(
+            counters, self._previous_counters, elapsed, self.ignore
+        )
+        self.elapsed = elapsed
         self._last = (rx, tx)
+        self._previous_counters = counters
         self._last_time = now
         return drx / elapsed, dtx / elapsed, elapsed
 

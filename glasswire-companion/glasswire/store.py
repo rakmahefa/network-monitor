@@ -1,43 +1,269 @@
-"""Totaux par application : le démon d'alertes est le seul collecteur.
+"""Mesures locales : totaux du jour, heures par application et par IP.
 
-Ce module tient le compte du jour, l'écrit dans `app-totals.json` et archive
-le jour écoulé dans `app-days.json` (30 jours). L'interface Rust ne fait que
-lire ces deux fichiers.
+Le démon d'alertes est le seul collecteur. Il tient :
+
+- `app-totals.json` : le compte du jour par application ;
+- `app-days.json`   : l'archive des jours passés (30 jours) ;
+- `app-hours.json`  : les octets par application et par heure locale ;
+- `ip-hours.json`   : les octets TCP observés par adresse distante et par heure.
+
+Les écritures sont atomiques et versionnées (voir `contract.py`).
+
+Les heures sont des heures locales. Au changement d'heure d'automne, l'heure
+répétée est fusionnée dans le même seau : la couverture affichée reste honnête
+(elle compte les seaux réellement mesurés), mais deux heures réelles peuvent
+être réunies. Au printemps, l'heure sautée est simplement absente.
 """
 
-import json
-import subprocess
 import time
-from datetime import date
-from pathlib import Path
+from datetime import datetime
 
 from . import config as cfg
+from . import contract
 
 TOTALS_FILE = cfg.STATE_DIR / "app-totals.json"
 DAYS_FILE = cfg.STATE_DIR / "app-days.json"
+HOURS_FILE = cfg.STATE_DIR / "app-hours.json"
+IP_HOURS_FILE = cfg.STATE_DIR / "ip-hours.json"
 KEEP_DAYS = 30
+MAX_IPS_PER_HOUR = 512
+HOURS_SAVE_SECONDS = 15.0
 
 
 def _today():
-    return date.today().isoformat()
+    return datetime.now().date().isoformat()
 
 
 def _clock():
-    return time.strftime("%H:%M")
+    return datetime.now().strftime("%H:%M")
 
 
-def _write(path, doc):
+def local_parts(moment=None):
+    """(jour local AAAA-MM-JJ, heure locale 0-23) d'un instant."""
+    moment = moment or datetime.now()
+    return moment.strftime("%Y-%m-%d"), moment.hour
+
+
+def _prune(days):
+    """Garde les `KEEP_DAYS` derniers jours, triés comme des dates ISO."""
+    for old in sorted(days)[:-KEEP_DAYS]:
+        days.pop(old, None)
+    return days
+
+
+def _int_pair(value):
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
-    except OSError:
-        pass
+        return int(value.get("rx", 0)), int(value.get("tx", 0))
+    except (AttributeError, TypeError, ValueError):
+        return 0, 0
+
+
+class Store:
+    """Totaux par application du jour, avec la base vnstat du premier relevé."""
+
+    def __init__(self, clock=None, hours_path=None, ips_path=None):
+        self._clock = clock or datetime.now
+        self.hours_path = hours_path or HOURS_FILE
+        self.ips_path = ips_path or IP_HOURS_FILE
+        self.day = local_parts(self._clock())[0]
+        self.totals = {}
+        self.since = ""
+        self.start = None
+        self.hours = self._load_hours()
+        self.ip_hours = self._load_ip_hours()
+        self._hours_saved = 0.0
+        self._load()
+
+    # --- chargement ---------------------------------------------------
+    def _load(self):
+        try:
+            data = contract.read_json(TOTALS_FILE)
+        except contract.ContractError:
+            return
+        if data.get("day") != self.day:
+            self._archive(data.get("day"), data.get("apps") or {})
+            return
+        for name, value in (data.get("apps") or {}).items():
+            rx, tx = _int_pair(value)
+            if rx + tx:
+                self.totals[name] = [rx, tx]
+        if "start_rx" in data and "start_tx" in data:
+            self.start = (int(data["start_rx"]), int(data["start_tx"]))
+            self.since = data.get("since", "")
+
+    def _load_hours(self):
+        try:
+            doc = contract.read_json(self.hours_path, "app-hours")
+        except contract.ContractError:
+            return {}
+        out = {}
+        for day, hours in (doc.get("days") or {}).items():
+            if not isinstance(hours, dict):
+                continue
+            slots = {}
+            for hour, apps in hours.items():
+                try:
+                    number = int(hour)
+                except (TypeError, ValueError):
+                    continue
+                if not 0 <= number <= 23 or not isinstance(apps, dict):
+                    continue
+                bucket = {}
+                for name, value in apps.items():
+                    rx, tx = _int_pair(value)
+                    if rx + tx:
+                        bucket[name] = [rx, tx]
+                if bucket:
+                    slots[number] = bucket
+            if slots:
+                out[day] = slots
+        return out
+
+    def _load_ip_hours(self):
+        try:
+            doc = contract.read_json(self.ips_path, "ip-hours")
+        except contract.ContractError:
+            return {}
+        out = {}
+        for day, hours in (doc.get("days") or {}).items():
+            if not isinstance(hours, dict):
+                continue
+            slots = {}
+            for hour, ips in hours.items():
+                try:
+                    number = int(hour)
+                except (TypeError, ValueError):
+                    continue
+                if not 0 <= number <= 23 or not isinstance(ips, dict):
+                    continue
+                bucket = {}
+                for address, value in ips.items():
+                    rx, tx = _int_pair(value)
+                    if rx + tx:
+                        bucket[address] = [rx, tx]
+                if bucket:
+                    slots[number] = bucket
+            if slots:
+                out[day] = slots
+        return out
+
+    # --- ajout --------------------------------------------------------
+    def add(self, name, rx, tx):
+        self._roll()
+        slot = self.totals.setdefault(name, [0, 0])
+        slot[0] += rx
+        slot[1] += tx
+        day, hour = local_parts(self._clock())
+        bucket = self.hours.setdefault(day, {}).setdefault(hour, {}).setdefault(name, [0, 0])
+        bucket[0] += rx
+        bucket[1] += tx
+
+    def add_ip(self, address, rx, tx):
+        if not address or address in ("*", "0.0.0.0", "::"):
+            return
+        self._roll()
+        day, hour = local_parts(self._clock())
+        slots = self.ip_hours.setdefault(day, {}).setdefault(hour, {})
+        if address not in slots and len(slots) >= MAX_IPS_PER_HOUR:
+            return
+        slot = slots.setdefault(address, [0, 0])
+        slot[0] += rx
+        slot[1] += tx
+
+    # --- écriture -----------------------------------------------------
+    def save(self, force_hours=False):
+        self._roll()
+        if self.start is None:
+            self.start = vnstat_day() or (0, 0)
+            self.since = _clock()
+        apps = {name: {"rx": value[0], "tx": value[1]} for name, value in self.totals.items()}
+        contract.atomic_write(
+            TOTALS_FILE,
+            {
+                "version": 2,
+                "day": self.day,
+                "since": self.since,
+                "start_rx": self.start[0],
+                "start_tx": self.start[1],
+                "apps": apps,
+            },
+        )
+        now = time.monotonic()
+        if force_hours or now - self._hours_saved >= HOURS_SAVE_SECONDS:
+            self._save_hours()
+            self._hours_saved = now
+
+    def _save_hours(self):
+        _prune(self.hours)
+        _prune(self.ip_hours)
+        contract.atomic_write(
+            self.hours_path,
+            {
+                "version": contract.VERSION,
+                "kind": "app-hours",
+                "days": {
+                    day: {
+                        str(hour): {
+                            name: {"rx": value[0], "tx": value[1]}
+                            for name, value in apps.items()
+                        }
+                        for hour, apps in sorted(hours.items())
+                    }
+                    for day, hours in sorted(self.hours.items())
+                },
+            },
+        )
+        contract.atomic_write(
+            self.ips_path,
+            {
+                "version": contract.VERSION,
+                "kind": "ip-hours",
+                "days": {
+                    day: {
+                        str(hour): {
+                            address: {"rx": value[0], "tx": value[1]}
+                            for address, value in ips.items()
+                        }
+                        for hour, ips in sorted(hours.items())
+                    }
+                    for day, hours in sorted(self.ip_hours.items())
+                },
+            },
+        )
+
+    def _roll(self):
+        today = local_parts(self._clock())[0]
+        if today == self.day:
+            return
+        apps = {name: {"rx": value[0], "tx": value[1]} for name, value in self.totals.items()}
+        self._archive(self.day, apps)
+        self.day = today
+        self.totals = {}
+        self.start = None
+        self.since = ""
+
+    def _archive(self, day, apps):
+        if not day or not apps:
+            return
+        try:
+            doc = contract.read_json(DAYS_FILE)
+        except contract.ContractError:
+            doc = {"version": 1, "days": {}}
+        days = doc.setdefault("days", {})
+        target = days.setdefault(day, {})
+        for name, value in apps.items():
+            slot = target.setdefault(name, {"rx": 0, "tx": 0})
+            slot["rx"] += int(value.get("rx", 0))
+            slot["tx"] += int(value.get("tx", 0))
+        _prune(days)
+        contract.atomic_write(DAYS_FILE, doc)
 
 
 def vnstat_day():
     """Octets du jour, toutes interfaces, selon vnstat. None si indisponible."""
+    import json
+    import subprocess
+
     try:
         result = subprocess.run(
             ["vnstat", "--json", "d"],
@@ -59,84 +285,12 @@ def vnstat_day():
     return rx, tx
 
 
-class Store:
-    """Totaux par application du jour, avec la base vnstat du premier relevé."""
-
-    def __init__(self):
-        self.day = _today()
-        self.totals = {}
-        self.since = ""
-        self.start = None
-        self._load()
-
-    def _load(self):
-        try:
-            data = json.loads(TOTALS_FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        if data.get("day") != self.day:
-            self._archive(data.get("day"), data.get("apps") or {})
-            return
-        for name, value in (data.get("apps") or {}).items():
-            rx = int(value.get("rx", 0))
-            tx = int(value.get("tx", 0))
-            if rx + tx:
-                self.totals[name] = [rx, tx]
-        if "start_rx" in data and "start_tx" in data:
-            self.start = (int(data["start_rx"]), int(data["start_tx"]))
-            self.since = data.get("since", "")
-
-    def add(self, name, rx, tx):
-        self._roll()
-        slot = self.totals.setdefault(name, [0, 0])
-        slot[0] += rx
-        slot[1] += tx
-
-    def save(self):
-        self._roll()
-        if self.start is None:
-            self.start = vnstat_day() or (0, 0)
-            self.since = _clock()
-        apps = {name: {"rx": value[0], "tx": value[1]} for name, value in self.totals.items()}
-        _write(
-            TOTALS_FILE,
-            {
-                "version": 2,
-                "day": self.day,
-                "since": self.since,
-                "start_rx": self.start[0],
-                "start_tx": self.start[1],
-                "apps": apps,
-            },
-        )
-
-    def _roll(self):
-        today = _today()
-        if today == self.day:
-            return
-        apps = {name: {"rx": value[0], "tx": value[1]} for name, value in self.totals.items()}
-        self._archive(self.day, apps)
-        self.day = today
-        self.totals = {}
-        self.start = None
-        self.since = ""
-
-    def _archive(self, day, apps):
-        if not day or not apps:
-            return
-        try:
-            doc = json.loads(DAYS_FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            doc = {"version": 1, "days": {}}
-        days = doc.setdefault("days", {})
-        target = days.setdefault(day, {})
-        for name, value in apps.items():
-            slot = target.setdefault(name, {"rx": 0, "tx": 0})
-            slot["rx"] += int(value.get("rx", 0))
-            slot["tx"] += int(value.get("tx", 0))
-        for old in sorted(days)[:-KEEP_DAYS]:
-            days.pop(old, None)
-        _write(DAYS_FILE, doc)
-
-
-__all__ = ["Store", "vnstat_day", "TOTALS_FILE", "DAYS_FILE"]
+__all__ = [
+    "Store",
+    "vnstat_day",
+    "TOTALS_FILE",
+    "DAYS_FILE",
+    "HOURS_FILE",
+    "IP_HOURS_FILE",
+    "local_parts",
+]

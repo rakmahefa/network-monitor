@@ -5,6 +5,11 @@ Même mesure que l'interface Rust : les compteurs cumulés du noyau
 processus propriétaire par `/proc/<pid>/fd`. Ici la lecture passe par `ss`
 (paquet iproute2, déjà présent pour `ip`), toujours sans privilèges.
 
+L'adresse distante de chaque socket est conservée : elle permet d'agréger les
+octets par IP dans `ip-hours.json`. Ce sont des octets TCP observés, pas tout le
+trafic : l'UDP/QUIC, les connexions plus courtes qu'un relevé et les processus
+invisibles manquent.
+
 Limites : TCP seulement — l'UDP n'a pas de compteur par socket, donc le QUIC
 n'est pas attribué — et une connexion plus courte qu'un relevé disparaît.
 """
@@ -17,14 +22,32 @@ INFO = re.compile(r"bytes_sent:(\d+).*bytes_received:(\d+)")
 INODE = re.compile(r"ino:(\d+)")
 
 
+def peer_address(text):
+    """Adresse seule d'un champ `ss` (« 1.2.3.4:443 », « [::1]:80 », « *:* »)."""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    if text.startswith("["):
+        host = text[1:].split("]", 1)[0]
+    elif text.count(":") > 1:
+        # IPv6 sans crochets, avec ou sans port : on garde l'adresse entière.
+        host = text.rsplit(":", 1)[0]
+    else:
+        host = text.rsplit(":", 1)[0]
+    host = host.split("%", 1)[0]
+    if host in ("", "*", "0.0.0.0", "::", "[::]"):
+        return ""
+    return host
+
+
 def _loopback(address):
     """Vrai pour 127.0.0.0/8 et ::1 (adresse seule, sans le port)."""
-    host = address.rsplit(":", 1)[0]
-    return host == "[::1]" or host == "::1" or host.startswith("127.")
+    host = peer_address(address)
+    return host.startswith("127.") or host == "::1"
 
 
 def read():
-    """[(inode, octets_reçus, octets_envoyés)] des sockets TCP, hors boucle locale."""
+    """[(inode, octets_reçus, octets_envoyés, adresse_distante)] des sockets TCP."""
     try:
         result = subprocess.run(
             ["ss", "-tinpH", "-e"],
@@ -46,7 +69,8 @@ def read():
                 continue
             match = INFO.search(line)
             if match:
-                found.append((current[0], int(match.group(2)), int(match.group(1))))
+                inode, peer = current
+                found.append((inode, int(match.group(2)), int(match.group(1)), peer))
                 current = None
             continue
         current = None
@@ -56,10 +80,38 @@ def read():
         inode = INODE.search(line)
         if not inode:
             continue
-        if _loopback(fields[3]) and _loopback(fields[4]):
+        peer = peer_address(fields[4])
+        if not peer or _loopback(fields[3]) or _loopback(fields[4]):
             continue
-        current = (int(inode.group(1)), fields[3], fields[4])
+        current = (int(inode.group(1)), peer)
     return found
+
+
+def by_ip(rows, previous=None):
+    """Agrège des relevés par adresse distante.
+
+    `rows` : [(inode, rx, tx, ip)]. Si `previous` est donné (même forme), seuls
+    les écarts positifs sont comptés ; sinon les valeurs sont prises telles
+    quelles. Une socket sans adresse distante est ignorée.
+    """
+    before = {}
+    if previous:
+        for inode, rx, tx, _ip in previous:
+            before[inode] = (rx, tx)
+    totals = {}
+    for inode, rx, tx, ip in rows:
+        if not ip:
+            continue
+        if previous:
+            old_rx, old_tx = before.get(inode, (rx, tx))
+            rx = max(rx - old_rx, 0)
+            tx = max(tx - old_tx, 0)
+        if rx + tx == 0:
+            continue
+        slot = totals.setdefault(ip, [0, 0])
+        slot[0] += rx
+        slot[1] += tx
+    return {ip: (value[0], value[1]) for ip, value in totals.items()}
 
 
 def process_name(pid):

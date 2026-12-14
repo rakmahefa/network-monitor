@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import sockets
+from . import lan, live, sockets
 from .netstats import RateSampler
 from .store import Store
 from .util import fmt_bytes, fmt_rate, now_iso
@@ -72,7 +72,8 @@ class SocketTrafficReader(threading.Thread):
             totals = sockets.read()
             owners = sockets.owners()
             window = {}
-            for inode, inbound, outbound in totals:
+            by_address = {}
+            for inode, inbound, outbound, address in totals:
                 owner = owners.get(inode)
                 if owner is None:
                     continue
@@ -95,9 +96,16 @@ class SocketTrafficReader(threading.Thread):
                 slot = window.setdefault(owner[1], [0, 0])
                 slot[0] += delta[0]
                 slot[1] += delta[1]
-            last = {inode: (rx, tx) for inode, rx, tx in totals}
+                if address:
+                    peer = by_address.setdefault(address, [0, 0])
+                    peer[0] += delta[0]
+                    peer[1] += delta[1]
+            last = {inode: (rx, tx) for inode, rx, tx, _ip in totals}
             if window:
-                self.on_window({name: (value[0], value[1]) for name, value in window.items()})
+                self.on_window(
+                    {name: (value[0], value[1]) for name, value in window.items()},
+                    {address: (value[0], value[1]) for address, value in by_address.items()},
+                )
             elapsed = time.monotonic() - started
             self._stop.wait(max(SAMPLE_SECONDS - elapsed, 0.2))
 
@@ -120,12 +128,16 @@ class AlertDaemon:
         self._started = time.monotonic()
         self._last_spike = 0.0
         self._above_samples = 0
+        self._ssid = ("", "")
+        self._ssid_at = 0.0
 
     # --- collecte -----------------------------------------------------
-    def on_window(self, window):
+    def on_window(self, window, by_address=None):
         """Enregistre le trafic de la fenêtre, puis cherche les nouvelles apps."""
         for name, (inbound, outbound) in window.items():
             self._store.add(name, inbound, outbound)
+        for address, (inbound, outbound) in (by_address or {}).items():
+            self._store.add_ip(address, inbound, outbound)
         self._store.save()
         if not self.alerts.get("notify_new_apps", True):
             return
@@ -135,11 +147,29 @@ class AlertDaemon:
                 if total:
                     self._pending[name] = self._pending.get(name, 0) + total
 
+    def _current_ssid(self):
+        """SSID observé, relu au plus une fois par minute."""
+        now = time.monotonic()
+        if now - self._ssid_at >= 60.0:
+            self._ssid = lan.current_ssid()
+            self._ssid_at = now
+        return self._ssid
+
     # --- boucle -------------------------------------------------------
     def tick(self, elapsed_active=None):
+        # Les débits en direct sont publiés même si les alertes sont coupées.
+        rx, tx, dt = self.sampler.sample()
+        ssid, ssid_interface = self._current_ssid()
+        if dt:
+            live.publish_rates(
+                self.sampler.rates, dt, ssid=ssid, ssid_interface=ssid_interface
+            )
+            live.record_ssid_samples(
+                self.sampler.rates, ssid=ssid, ssid_interface=ssid_interface
+            )
+
         if not self.alerts.get("enabled", True):
             return
-        rx, tx, _dt = self.sampler.sample()
         threshold = float(self.alerts.get("spike_mb_per_s", 3.0)) * 1024 * 1024
         if threshold > 0 and (rx + tx) >= threshold:
             self._above_samples += 1
