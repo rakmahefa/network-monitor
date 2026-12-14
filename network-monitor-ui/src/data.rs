@@ -4,7 +4,7 @@
 //! seul collecteur et écrit les totaux par application dans
 //! `$XDG_STATE_HOME/glasswire-companion/app-totals.json`. Ici on lit ce fichier
 //! et l'archive des jours passés `app-days.json`, et on ajoute vnstat.
-use crate::icons;
+use crate::{alerts, devices, icons};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -163,8 +163,40 @@ pub struct Firewall {
 }
 
 #[derive(Clone, Default, PartialEq)]
+pub struct LiveIface {
+    pub name: String,
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+    pub ssid: String,
+}
+
+/// Débits reçus/envoyés lus dans `live-rate.json`.
+#[derive(Clone, Default, PartialEq)]
+pub struct LiveRate {
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+    /// Heure locale de la dernière mesure (HH:MM:SS).
+    pub measured: String,
+    /// Âge de la mesure en secondes, `None` si absente.
+    pub age_s: Option<u64>,
+    pub interfaces: Vec<LiveIface>,
+    pub ssid: String,
+    /// Message explicite quand le démon n'a rien écrit.
+    pub error: String,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct ServiceState {
+    pub active: String,
+    pub enabled: String,
+    pub error: String,
+}
+
+#[derive(Clone, Default, PartialEq)]
 pub struct Snapshot {
     pub iface: String,
+    /// Vrai quand l'utilisateur a choisi une interface précise.
+    pub iface_selected: bool,
     /// Interfaces connues de vnstat.
     pub ifaces: Vec<String>,
     /// Décalage en jours de la vue affichée (0 = aujourd'hui).
@@ -217,6 +249,28 @@ pub struct Snapshot {
     pub apps_period_other_tx: u64,
     /// Trafic attribué aux applications sur la période.
     pub apps_period_attr: u64,
+    /// Appareils du réseau local (contrat `devices.json`).
+    pub devices: devices::DevicesView,
+    /// Réglages d'alertes lus dans `config.json`.
+    pub alert_settings: alerts::Settings,
+    /// État du service d'alertes, lu hors du fil UI.
+    pub service: ServiceState,
+    /// Journaux d'alertes récents, toutes dates confondues.
+    pub recent_alerts: Vec<Alert>,
+    /// Débits en direct du démon.
+    pub live: LiveRate,
+    /// Applications de la tranche de 3 h sélectionnée (heures réellement mesurées).
+    pub slice_apps: Vec<AppUse>,
+    pub slice_cover_hours: usize,
+    pub slice_rx: u64,
+    pub slice_tx: u64,
+    /// Octets TCP observés par IP pour le jour affiché : (ip, reçu, envoyé).
+    pub ip_day: Vec<(String, u64, u64)>,
+    pub today_total: u64,
+    pub yesterday_total: u64,
+    pub total_12m: u64,
+    pub hostname: String,
+    pub kernel: String,
 }
 
 impl Snapshot {
@@ -232,6 +286,20 @@ impl Snapshot {
     /// Trafic attribué aux applications depuis le premier relevé.
     pub fn attributed(&self) -> u64 {
         self.attr_rx + self.attr_tx
+    }
+}
+
+/// Débit lisible, en octets par seconde.
+pub fn fmt_rate(bytes_per_s: f64) -> String {
+    let value = bytes_per_s.max(0.0);
+    if value >= 1e9 {
+        format!("{:.2} GB/s", value / 1e9)
+    } else if value >= 1e6 {
+        format!("{:.1} MB/s", value / 1e6)
+    } else if value >= 1e3 {
+        format!("{:.1} kB/s", value / 1e3)
+    } else {
+        format!("{:.0} B/s", value)
     }
 }
 
@@ -784,6 +852,210 @@ fn primary_interface(day: Option<&Value>) -> String {
     "réseau".to_string()
 }
 
+/// Débits en direct écrits par le démon ; l'âge est calculé ici, pas par le démon.
+fn read_live() -> LiveRate {
+    let path = crate::companion::state_dir().join("live-rate.json");
+    let value = match crate::companion::read_contract(&path, "live-rate") {
+        Ok(value) => value,
+        Err(error) => return LiveRate { error, ..Default::default() },
+    };
+    let mut view = LiveRate {
+        rx_bps: value["rx_bps"].as_f64().unwrap_or(0.0),
+        tx_bps: value["tx_bps"].as_f64().unwrap_or(0.0),
+        ..Default::default()
+    };
+    if let Some(ts) = value["ts"].as_str() {
+        view.measured = ts.get(11..19).unwrap_or("").to_string();
+    }
+    if let Some(epoch) = value["epoch"].as_f64() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|age| age.as_secs_f64())
+            .unwrap_or(0.0);
+        view.age_s = Some((now - epoch).max(0.0) as u64);
+    }
+    if let Some(map) = value["interfaces"].as_object() {
+        for (name, entry) in map {
+            let ssid = entry["ssid"].as_str().unwrap_or("").to_string();
+            if view.ssid.is_empty() && !ssid.is_empty() {
+                view.ssid = ssid.clone();
+            }
+            view.interfaces.push(LiveIface {
+                name: name.clone(),
+                rx_bps: entry["rx_bps"].as_f64().unwrap_or(0.0),
+                tx_bps: entry["tx_bps"].as_f64().unwrap_or(0.0),
+                ssid,
+            });
+        }
+        view.interfaces.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    view
+}
+
+/// État du service, lu par le fil de collecte (jamais par le fil UI).
+fn read_service() -> ServiceState {
+    let active = run("systemctl", &["--user", "is-active", "glasswire-alertd.service"], COMMAND_TIMEOUT);
+    let enabled = run("systemctl", &["--user", "is-enabled", "glasswire-alertd.service"], COMMAND_TIMEOUT);
+    match (active, enabled) {
+        (Some(active), Some(enabled)) => ServiceState {
+            active: String::from_utf8_lossy(&active.stdout).trim().to_string(),
+            enabled: String::from_utf8_lossy(&enabled.stdout).trim().to_string(),
+            error: String::new(),
+        },
+        _ => ServiceState {
+            active: "inconnu".to_string(),
+            enabled: "inconnu".to_string(),
+            error: "systemctl --user indisponible".to_string(),
+        },
+    }
+}
+
+/// Événements récents du journal, toutes dates confondues.
+fn recent_alerts(limit: usize) -> Vec<Alert> {
+    let Ok(text) = std::fs::read_to_string(events_path()) else {
+        return Vec::new();
+    };
+    let mut list: Vec<Alert> = text
+        .lines()
+        .filter_map(|line| {
+            let value: Value = serde_json::from_str(line).ok()?;
+            let ts = value["ts"].as_str()?;
+            let time = if ts.len() >= 16 {
+                format!("{}/{}", &ts[8..10], &ts[11..16])
+            } else {
+                ts.to_string()
+            };
+            let (kind, detail) = match value["type"].as_str()? {
+                "spike" => (
+                    "Pic de trafic",
+                    format!(
+                        "↓ {}/s · ↑ {}/s (seuil {} Mo/s)",
+                        fmt_bytes(value["down_bps"].as_u64().unwrap_or(0)),
+                        fmt_bytes(value["up_bps"].as_u64().unwrap_or(0)),
+                        value["threshold_mb_s"].as_f64().unwrap_or(0.0)
+                    ),
+                ),
+                "new_app" => (
+                    "Nouvelle application",
+                    format!(
+                        "{} · {}",
+                        value["app"].as_str().unwrap_or("?"),
+                        fmt_bytes(value["bytes"].as_u64().unwrap_or(0))
+                    ),
+                ),
+                _ => return None,
+            };
+            Some(Alert { time, kind: kind.to_string(), detail })
+        })
+        .collect();
+    list.reverse();
+    list.truncate(limit);
+    list
+}
+
+/// Octets par application et par heure locale : {jour: {heure: {app: (rx, tx)}}}.
+type AppHours = HashMap<String, HashMap<u32, HashMap<String, (u64, u64)>>>;
+
+fn read_app_hours() -> AppHours {
+    let path = crate::companion::state_dir().join("app-hours.json");
+    let Ok(value) = crate::companion::read_contract(&path, "app-hours") else {
+        return HashMap::new();
+    };
+    app_hours_from_json(&value)
+}
+
+/// Analyse `app-hours.json`. Séparé pour les tests.
+fn app_hours_from_json(value: &Value) -> AppHours {
+    let mut out = AppHours::new();
+    if let Some(days) = value["days"].as_object() {
+        for (day, hours) in days {
+            let Some(hours) = hours.as_object() else { continue };
+            for (hour, apps) in hours {
+                let Ok(hour) = hour.parse::<u32>() else { continue };
+                let Some(apps) = apps.as_object() else { continue };
+                let slot = out.entry(day.clone()).or_default().entry(hour).or_default();
+                for (name, entry) in apps {
+                    let rx = entry["rx"].as_u64().unwrap_or(0);
+                    let tx = entry["tx"].as_u64().unwrap_or(0);
+                    if rx + tx > 0 {
+                        let value = slot.entry(name.clone()).or_insert((0, 0));
+                        value.0 += rx;
+                        value.1 += tx;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Somme des trois heures d'une tranche, avec le nombre d'heures mesurées.
+fn slice_for(hours: &AppHours, day: &str, start: usize) -> (Vec<AppUse>, usize, u64, u64) {
+    let mut map: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut covered = 0usize;
+    if let Some(day_hours) = hours.get(day) {
+        for hour in start..(start + 3).min(24) {
+            let Some(apps) = day_hours.get(&(hour as u32)) else { continue };
+            if apps.is_empty() {
+                continue;
+            }
+            covered += 1;
+            for (name, (rx, tx)) in apps {
+                let slot = map.entry(name.clone()).or_insert((0, 0));
+                slot.0 += rx;
+                slot.1 += tx;
+            }
+        }
+    }
+    let rx_total = map.values().map(|value| value.0).sum();
+    let tx_total = map.values().map(|value| value.1).sum();
+    let mut apps: Vec<AppUse> = map
+        .into_iter()
+        .map(|(name, (rx, tx))| AppUse { name, rx, tx, icon: None })
+        .collect();
+    apps.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
+    apps.truncate(24);
+    for app in &mut apps {
+        app.icon = icons::data_uri(&app.name);
+    }
+    (apps, covered, rx_total, tx_total)
+}
+
+/// Octets TCP observés par adresse distante pour un jour.
+fn read_ip_day(day: &str) -> Vec<(String, u64, u64)> {
+    let path = crate::companion::state_dir().join("ip-hours.json");
+    let Ok(value) = crate::companion::read_contract(&path, "ip-hours") else {
+        return Vec::new();
+    };
+    let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
+    if let Some(hours) = value["days"].get(day).and_then(Value::as_object) {
+        for ips in hours.values().filter_map(Value::as_object) {
+            for (address, entry) in ips {
+                let slot = totals.entry(address.clone()).or_insert((0, 0));
+                slot.0 += entry["rx"].as_u64().unwrap_or(0);
+                slot.1 += entry["tx"].as_u64().unwrap_or(0);
+            }
+        }
+    }
+    let mut list: Vec<(String, u64, u64)> = totals
+        .into_iter()
+        .map(|(ip, (rx, tx))| (ip, rx, tx))
+        .filter(|(_, rx, tx)| rx + tx > 0)
+        .collect();
+    list.sort_by_key(|(_, rx, tx)| std::cmp::Reverse(rx + tx));
+    list
+}
+
+fn read_system() -> (String, String) {
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|text| text.trim().to_string())
+        .unwrap_or_default();
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|text| text.trim().to_string())
+        .unwrap_or_default();
+    (hostname, kernel)
+}
+
 fn collect(view: &View) -> Snapshot {
     // Une seule lecture par période et par cycle, puis cache court.
     let hours_fetch = vnstat("h");
@@ -932,6 +1204,37 @@ fn collect(view: &View) -> Snapshot {
     let alerts = alert_count(&shown_day);
     let alerts_list = alerts_for(&shown_day);
 
+    // Débits en direct, service, journaux et contrats locaux.
+    let live = read_live();
+    let service = read_service();
+    let alert_settings = alerts::read_settings().unwrap_or_default();
+    let devices_view = devices::read();
+    let recent = recent_alerts(80);
+    let app_hours = read_app_hours();
+    let (slice_apps, slice_cover_hours, _apps_rx, _apps_tx) = match view.selected_bin {
+        Some(bin) if bin < 8 => slice_for(&app_hours, &shown_day, bin * 3),
+        _ => (Vec::new(), 0, 0, 0),
+    };
+    // Le donut et les totaux de la tranche restent les octets vnstat : la liste
+    // d'applications, elle, vient des mesures horaires par application.
+    let (slice_rx, slice_tx) = view
+        .selected_bin
+        .and_then(|bin| bins.get(bin))
+        .map(|bucket| (bucket.rx, bucket.tx))
+        .unwrap_or((0, 0));
+    let ip_day = read_ip_day(&shown_day);
+    let global_months = month_data
+        .as_ref()
+        .map(|data| monthly(data, None))
+        .unwrap_or_default();
+    let total_12m = global_months.iter().map(|month| month.rx + month.tx).sum();
+    let yesterday = calendar_window(&today_str, 2)
+        .get(1)
+        .and_then(|day| all_day_uses.iter().find(|item| &item.day == day))
+        .map(|item| item.rx + item.tx)
+        .unwrap_or(0);
+    let (hostname, kernel) = read_system();
+
     let links_fetch = links();
     let firewall_fetch = system_firewall();
     if links_fetch.failed {
@@ -949,8 +1252,11 @@ fn collect(view: &View) -> Snapshot {
         data_age_s = data_age_s.max(firewall_fetch.age_s);
     }
 
+    let iface_selected = only.is_some();
+
     Snapshot {
         data_problem: problems.join(" · "),
+        iface_selected,
         data_stale,
         data_age_s,
         alerts_list,
@@ -986,6 +1292,21 @@ fn collect(view: &View) -> Snapshot {
         apps: list,
         apps_total,
         alerts,
+        devices: devices_view,
+        alert_settings,
+        service,
+        recent_alerts: recent,
+        live,
+        slice_apps,
+        slice_cover_hours,
+        slice_rx,
+        slice_tx,
+        ip_day,
+        today_total: day_all.0 + day_all.1,
+        yesterday_total: yesterday,
+        total_12m,
+        hostname,
+        kernel,
     }
 }
 
@@ -996,6 +1317,8 @@ pub struct View {
     pub iface: Option<String>,
     /// Période de l'onglet Applications, en jours : 1, 7 ou 30.
     pub apps_period: i64,
+    /// Tranche de 3 h sélectionnée dans le graphique (0 à 7).
+    pub selected_bin: Option<usize>,
 }
 
 /// État partagé entre l'interface et les fils de collecte.
@@ -1125,7 +1448,7 @@ mod tests {
     #[test]
     #[ignore = "mesure locale : lance de vrais sous-processus"]
     fn measure_collection_cycles() {
-        let view = View { day_offset: 0, iface: None, apps_period: 1 };
+        let view = View { day_offset: 0, iface: None, apps_period: 1, selected_bin: None };
         let cycles = 5;
         let mut spawns = Vec::new();
         let mut durations = Vec::new();
@@ -1168,6 +1491,33 @@ mod tests {
         assert_eq!(total, 385);
         let share = bucket_share(months[1].rx + months[1].tx, total);
         assert!((share - 57.142).abs() < 0.01, "part = {share}");
+    }
+
+    #[test]
+    fn hourly_slice_sums_only_the_selected_hours() {
+        let value = json!({
+            "version": 1,
+            "kind": "app-hours",
+            "days": {
+                "2026-12-14": {
+                    "0": {"firefox": {"rx": 100, "tx": 10}},
+                    "1": {"firefox": {"rx": 200, "tx": 20}, "code": {"rx": 5, "tx": 1}},
+                    "2": {"firefox": {"rx": 300, "tx": 30}},
+                    "3": {"firefox": {"rx": 900, "tx": 90}}
+                }
+            }
+        });
+        let hours = app_hours_from_json(&value);
+        let (apps, covered, rx, tx) = slice_for(&hours, "2026-12-14", 0);
+        assert_eq!(covered, 3);
+        assert_eq!((rx, tx), (605, 61));
+        let firefox = apps.iter().find(|app| app.name == "firefox").unwrap();
+        assert_eq!((firefox.rx, firefox.tx), (600, 60));
+        assert_eq!(apps.iter().find(|app| app.name == "code").unwrap().rx, 5);
+
+        // Une tranche sans mesure ne prétend rien couvrir.
+        let (_, covered, rx, _) = slice_for(&hours, "2026-12-15", 0);
+        assert_eq!((covered, rx), (0, 0));
     }
 
     #[test]

@@ -1,0 +1,230 @@
+//! Contrats d'état et actions du compagnon Python.
+//!
+//! Le compagnon écrit les documents versionnés sous `XDG_STATE_HOME`. Ici on
+//! les relit, et on lance ses commandes dans un fil séparé : l'interface ne
+//! bloque jamais sur `systemctl`, `notify-send`, `nmap` ou la découverte LAN.
+
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Version des documents partagés (`contract.py`).
+pub const CONTRACT_VERSION: u64 = 1;
+
+pub fn state_dir() -> PathBuf {
+    if let Ok(value) = std::env::var("XDG_STATE_HOME") {
+        if !value.is_empty() {
+            return PathBuf::from(value).join("glasswire-companion");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".local/state/glasswire-companion")
+}
+
+/// Lit un document versionné et vérifie sa version et son type.
+pub fn read_contract(path: &std::path::Path, kind: &str) -> Result<Value, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("{} illisible : {error}", path.display()))?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|error| format!("{} invalide : {error}", path.display()))?;
+    if value["version"].as_u64() != Some(CONTRACT_VERSION) {
+        return Err(format!(
+            "{} : version {:?}, attendu {CONTRACT_VERSION}",
+            path.display(),
+            value["version"]
+        ));
+    }
+    if value["kind"].as_str() != Some(kind) {
+        return Err(format!(
+            "{} : type {:?}, attendu {kind}",
+            path.display(),
+            value["kind"]
+        ));
+    }
+    Ok(value)
+}
+
+/// Résultat lisible d'une action.
+#[derive(Clone, Default)]
+pub struct ActionReport {
+    pub tag: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+/// Action en cours, avec l'onglet qui l'a demandée.
+#[derive(Clone)]
+pub struct Running {
+    pub tag: String,
+    pub label: String,
+}
+
+struct ActionState {
+    running: Option<Running>,
+    report: Option<ActionReport>,
+}
+
+static ACTION: Mutex<ActionState> = Mutex::new(ActionState {
+    running: None,
+    report: None,
+});
+
+/// Programme du compagnon : variable d'environnement, installation, puis dépôt.
+pub fn companion_program() -> String {
+    if let Ok(value) = std::env::var("GLASSWIRE_COMPANION") {
+        if !value.is_empty() {
+            return value;
+        }
+    }
+    // Le dépôt d'abord : un binaire de développement doit utiliser le code
+    // courant, même si une ancienne version est installée sous /usr/lib.
+    let candidates = [
+        "glasswire-companion/run",
+        "../glasswire-companion/run",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../glasswire-companion/run"),
+        "/usr/lib/network-monitor/run",
+    ];
+    for candidate in candidates {
+        if std::path::Path::new(candidate).exists() {
+            return candidate.to_string();
+        }
+    }
+    "glasswire-companion".to_string()
+}
+
+/// Commande bornée, sortie capturée. Ne panique pas.
+pub fn run_blocking(args: &[String], timeout: Duration) -> ActionReport {
+    let program = companion_program();
+    let mut child = match Command::new(&program)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            return ActionReport {
+                tag: String::new(),
+                ok: false,
+                message: format!("compagnon introuvable ({program}) : {error}"),
+            }
+        }
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return ActionReport {
+                        tag: String::new(),
+                        ok: false,
+                        message: format!("commande interrompue après {} s", timeout.as_secs()),
+                    };
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            Err(error) => {
+                return ActionReport {
+                    tag: String::new(),
+                    ok: false,
+                    message: format!("commande perdue : {error}"),
+                }
+            }
+        }
+    }
+    let output = match child.wait_with_output() {
+        Ok(output) => output,
+        Err(error) => {
+            return ActionReport {
+                tag: String::new(),
+                ok: false,
+                message: format!("sortie illisible : {error}"),
+            }
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if output.status.success() {
+        ActionReport {
+            tag: String::new(),
+            ok: true,
+            message: if stderr.is_empty() {
+                "Terminé.".to_string()
+            } else {
+                stderr
+            },
+        }
+    } else {
+        // Les commandes `alerts` rendent un JSON avec une liste `errors`.
+        let detail = serde_json::from_str::<Value>(&stdout)
+            .ok()
+            .and_then(|value| {
+                value["errors"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| item.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    })
+                    .filter(|text| !text.is_empty())
+            })
+            .or_else(|| (!stderr.is_empty()).then(|| stderr.clone()))
+            .or_else(|| (!stdout.is_empty()).then(|| stdout.clone()))
+            .unwrap_or_else(|| format!("échec (code {:?})", output.status.code()));
+        ActionReport { tag: String::new(), ok: false, message: detail }
+    }
+}
+
+/// Démarre une action si aucune autre n'est en cours.
+pub fn start_action(tag: &str, label: &str, args: Vec<String>, timeout: Duration) -> bool {
+    let mut state = ACTION.lock().unwrap();
+    if state.running.is_some() {
+        return false;
+    }
+    state.running = Some(Running { tag: tag.to_string(), label: label.to_string() });
+    drop(state);
+    let tag = tag.to_string();
+    std::thread::spawn(move || {
+        let mut report = run_blocking(&args, timeout);
+        report.tag = tag;
+        let mut state = ACTION.lock().unwrap();
+        state.running = None;
+        state.report = Some(report);
+    });
+    true
+}
+
+/// Action en cours, ou `None`.
+pub fn running_label() -> Option<Running> {
+    ACTION.lock().unwrap().running.clone()
+}
+
+/// Prend le dernier compte rendu, une seule fois.
+pub fn take_report() -> Option<ActionReport> {
+    ACTION.lock().unwrap().report.take()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_is_checked() {
+        let dir = std::env::temp_dir().join(format!("nm-contract-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("devices.json");
+        std::fs::write(&path, r#"{"version":1,"kind":"devices","devices":[]}"#).unwrap();
+        assert!(read_contract(&path, "devices").is_ok());
+        assert!(read_contract(&path, "live-rate").is_err());
+
+        std::fs::write(&path, r#"{"version":9,"kind":"devices"}"#).unwrap();
+        assert!(read_contract(&path, "devices").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

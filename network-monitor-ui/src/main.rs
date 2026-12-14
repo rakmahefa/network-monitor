@@ -5,9 +5,12 @@ use dioxus::desktop::{Config, WindowBuilder};
 use dioxus::prelude::*;
 use std::time::Duration;
 
+mod alerts;
+mod companion;
 mod data;
+mod devices;
 mod icons;
-use data::{bucket_share, buckets_total, fmt_bytes, Snapshot};
+use data::{bucket_share, buckets_total, fmt_bytes, fmt_rate, Snapshot};
 
 const CHART_H: f64 = 168.0;
 const CYAN: &str = "#29b6f6";
@@ -164,7 +167,7 @@ fn OtherRow(other_rx: u64, other_tx: u64, top: u64, since: String) -> Element {
     }
 }
 
-/// Barre du bas : cinq onglets, un seul actif.
+/// Barre du bas : cinq destinations, un seul onglet actif.
 #[component]
 fn Nav(tab: String, alerts: usize, alert_tip: String, onpick: EventHandler<String>) -> Element {
     let cls = |key: &str| if tab == key { "nav on" } else { "nav" };
@@ -180,14 +183,27 @@ fn Nav(tab: String, alerts: usize, alert_tip: String, onpick: EventHandler<Strin
                 }
                 span { class: "navlabel", "Aperçu" }
             }
-            button { class: cls("pare-feu"),
-                "title": "Pare-feu et interfaces, en lecture seule",
-                onclick: move |_| onpick.call("pare-feu".to_string()),
+            button { class: cls("applications"),
+                "title": "Applications : liste complète et détail",
+                onclick: move |_| onpick.call("applications".to_string()),
+                svg { view_box: "0 0 24 24", width: "24", height: "24", fill: "none",
+                    stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round",
+                    line { x1: "4", y1: "7", x2: "20", y2: "7" }
+                    line { x1: "4", y1: "12", x2: "20", y2: "12" }
+                    line { x1: "4", y1: "17", x2: "20", y2: "17" }
+                }
+                span { class: "navlabel", "Applications" }
+            }
+            button { class: cls("appareils"),
+                "title": "Appareils du réseau local",
+                onclick: move |_| onpick.call("appareils".to_string()),
                 svg { view_box: "0 0 24 24", width: "24", height: "24", fill: "none",
                     stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
-                    path { d: "M12 3l8 3v6c0 5-3.4 8.4-8 9.7C7.4 20.4 4 17 4 12V6z" }
+                    rect { x: "3", y: "5", width: "18", height: "12", rx: "2" }
+                    line { x1: "8", y1: "21", x2: "16", y2: "21" }
+                    line { x1: "12", y1: "17", x2: "12", y2: "21" }
                 }
-                span { class: "navlabel", "Pare-feu" }
+                span { class: "navlabel", "Appareils" }
             }
             button { class: cls("historique"),
                 "title": "Historique par jour et par mois",
@@ -213,17 +229,6 @@ fn Nav(tab: String, alerts: usize, alert_tip: String, onpick: EventHandler<Strin
                 }
                 span { class: "navlabel", "Alertes" }
             }
-            button { class: cls("applications"),
-                "title": "Applications : liste complète et détail",
-                onclick: move |_| onpick.call("applications".to_string()),
-                svg { view_box: "0 0 24 24", width: "24", height: "24", fill: "none",
-                    stroke: "currentColor", stroke_width: "1.9", stroke_linecap: "round",
-                    line { x1: "4", y1: "7", x2: "20", y2: "7" }
-                    line { x1: "4", y1: "12", x2: "20", y2: "12" }
-                    line { x1: "4", y1: "17", x2: "20", y2: "17" }
-                }
-                span { class: "navlabel", "Applications" }
-            }
         }
     }
 }
@@ -239,9 +244,30 @@ fn App() -> Element {
     let mut query = use_signal(String::new);
     let mut show_rx = use_signal(|| true);
     let mut show_tx = use_signal(|| true);
-    let mut selected_bin = use_signal(|| None::<usize>);
+    // Onglet et tranche de départ, pour ouvrir directement une page précise
+    // (captures de vérification) : NETWORK_MONITOR_TAB / NETWORK_MONITOR_SLICE.
+    let initial_bin = std::env::var("NETWORK_MONITOR_SLICE")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value < 8);
+    if let Some(bin) = initial_bin {
+        view.lock().unwrap().selected_bin = Some(bin);
+    }
+    let mut selected_bin = use_signal(|| initial_bin);
     let mut open_app = use_signal(|| None::<String>);
-    let mut tab = use_signal(|| "apercu".to_string());
+    let mut tab = use_signal(|| {
+        std::env::var("NETWORK_MONITOR_TAB").unwrap_or_else(|_| "apercu".to_string())
+    });
+    let mut live_open = use_signal(|| false);
+    let mut devices_query = use_signal(String::new);
+    let mut devices_msg = use_signal(String::new);
+    let mut devices_busy = use_signal(|| false);
+    let mut devices_ok = use_signal(|| true);
+    let mut alert_form = use_signal(|| alerts::read_settings().unwrap_or_default());
+    let mut alert_msg = use_signal(String::new);
+    let mut alert_busy = use_signal(|| false);
+    let mut alert_ok = use_signal(|| true);
+    let view_bin = view.clone();
 
     use_future(move || {
         let shared = handle.snap.clone();
@@ -254,8 +280,42 @@ fn App() -> Element {
         }
     });
 
+    // Suit l'action du compagnon en cours et range son compte rendu.
+    use_future(move || async move {
+        loop {
+            match companion::running_label() {
+                Some(running) => {
+                    devices_busy.set(running.tag == "devices");
+                    alert_busy.set(running.tag == "alerts");
+                    if running.tag == "devices" {
+                        devices_msg.set(running.label);
+                    } else if running.tag == "alerts" {
+                        alert_msg.set(running.label);
+                    }
+                }
+                None => {
+                    devices_busy.set(false);
+                    alert_busy.set(false);
+                }
+            }
+            if let Some(report) = companion::take_report() {
+                if report.tag == "devices" {
+                    devices_ok.set(report.ok);
+                    devices_msg.set(report.message);
+                } else if report.tag == "alerts" {
+                    alert_ok.set(report.ok);
+                    alert_msg.set(report.message);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+    });
+
     let snapshot = snap();
-    let total = snapshot.period_total();
+    let month_mode = mode() == "Mois";
+    // Tranche de 3 h choisie : les chiffres affichés suivent cette tranche.
+    let slice_on = !month_mode && selected_bin().is_some();
+    let total = if slice_on { snapshot.slice_rx + snapshot.slice_tx } else { snapshot.period_total() };
     // Échelle des barres : la plus grosse application ou « Autre ».
     let top_app = snapshot
         .apps
@@ -266,7 +326,6 @@ fn App() -> Element {
         .max(snapshot.other_total())
         .max(1);
 
-    let month_mode = mode() == "Mois";
     let buckets = if month_mode {
         snapshot.months.clone()
     } else {
@@ -289,13 +348,18 @@ fn App() -> Element {
 
     // vnstat indisponible : afficher « — » plutôt qu'un zéro trompeur.
     let vnstat_missing = snapshot.data_problem.contains("vnstat");
+    let (shown_rx, shown_tx) = if slice_on {
+        (snapshot.slice_rx, snapshot.slice_tx)
+    } else {
+        (snapshot.period_rx, snapshot.period_tx)
+    };
     let (ring_value, ring_unit) = if vnstat_missing {
         ("—".to_string(), String::new())
     } else {
         split_amount(&fmt_bytes(total))
     };
     let circumference = 2.0 * std::f64::consts::PI * 52.0;
-    let rx_share = if total > 0 { snapshot.period_rx as f64 / total as f64 } else { 0.0 };
+    let rx_share = if total > 0 { shown_rx as f64 / total as f64 } else { 0.0 };
     let cyan_len = circumference * rx_share;
     let green_len = circumference * (1.0 - rx_share);
 
@@ -342,16 +406,51 @@ fn App() -> Element {
         .cloned()
         .collect();
 
+    let scope_label = if month_mode {
+        "mois affichés".to_string()
+    } else if slice_on {
+        format!(
+            "tranche {} · {} h mesurées sur 3",
+            selected_bin().map(|bin| format!("{:02}:00 → {:02}:00", bin * 3, (bin * 3 + 3) % 24)).unwrap_or_default(),
+            snapshot.slice_cover_hours
+        )
+    } else {
+        "jour affiché".to_string()
+    };
     let ring_title = format!(
-        "{} sur le jour affiché — reçu {} ({:.0} %), envoyé {} ({:.0} %)",
+        "{} sur {scope_label} — reçu {} ({:.0} %), envoyé {} ({:.0} %)",
         fmt_bytes(total),
-        fmt_bytes(snapshot.period_rx),
+        fmt_bytes(shown_rx),
         rx_share * 100.0,
-        fmt_bytes(snapshot.period_tx),
+        fmt_bytes(shown_tx),
         (1.0 - rx_share) * 100.0
     );
 
     let search_class = if search_open() { "iconbtn on" } else { "iconbtn" };
+    let live_stale = snapshot.live.age_s.map(|age| age > 8).unwrap_or(true);
+    let live_ok = snapshot.live.error.is_empty() && !live_stale;
+    let live_now = fmt_rate(snapshot.live.rx_bps + snapshot.live.tx_bps);
+    let live_text = if !snapshot.live.error.is_empty() {
+        "Direct indisponible".to_string()
+    } else if live_stale {
+        "Débit périmé".to_string()
+    } else {
+        live_now.clone()
+    };
+    let live_tip = if snapshot.live.error.is_empty() {
+        match snapshot.live.age_s {
+            Some(age) if age <= 8 => format!(
+                "Débit mesuré à {} · il y a {age} s",
+                snapshot.live.measured
+            ),
+            Some(age) => format!(
+                "Débit périmé : dernière mesure il y a {age} s (démon glasswire-alertd muet)"
+            ),
+            None => "Aucune heure de mesure dans live-rate.json".to_string(),
+        }
+    } else {
+        snapshot.live.error.clone()
+    };
 
     // Onglet affiché dans la barre du bas.
     let current_tab = tab();
@@ -443,6 +542,9 @@ fn App() -> Element {
     let view_prev = view.clone();
     let view_next = view.clone();
     let view_all = view.clone();
+    let view_mode = view.clone();
+    let view_bin_back = view.clone();
+    let view_bin_next = view.clone();
     let can_go_back = snapshot.day_offset < snapshot.max_offset;
     let can_go_next = snapshot.day_offset > 0;
 
@@ -479,6 +581,48 @@ fn App() -> Element {
         snapshot.apps_period_total,
         if snapshot.apps_period_total > 1 { "s" } else { "" }
     );
+
+    // Appareils filtrés par la recherche, avec les octets TCP observés du jour.
+    let device_needle = devices_query().trim().to_lowercase();
+    let device_rows: Vec<(devices::Device, String)> = snapshot
+        .devices
+        .devices
+        .iter()
+        .filter(|device| {
+            device_needle.is_empty()
+                || device.name.to_lowercase().contains(&device_needle)
+                || device.ip.contains(&device_needle)
+                || device.mac.to_lowercase().contains(&device_needle)
+                || device.interface.to_lowercase().contains(&device_needle)
+        })
+        .map(|device| {
+            let observed = snapshot
+                .ip_day
+                .iter()
+                .find(|(ip, _, _)| ip == &device.ip)
+                .map(|(_, rx, tx)| {
+                    format!("TCP observé aujourd'hui : ↓ {} · ↑ {}", fmt_bytes(*rx), fmt_bytes(*tx))
+                })
+                .unwrap_or_else(|| "Aucun octet TCP observé aujourd'hui".to_string());
+            (device.clone(), observed)
+        })
+        .collect();
+    let devices_updated = snapshot
+        .devices
+        .updated_at
+        .get(11..16)
+        .unwrap_or("")
+        .to_string();
+    let slice_app_bytes: u64 = snapshot
+        .slice_apps
+        .iter()
+        .map(|app| app.rx + app.tx)
+        .sum();
+    let ifaces_text = if snapshot.ifaces.is_empty() {
+        "—".to_string()
+    } else {
+        snapshot.ifaces.join(", ")
+    };
 
     rsx! {
         style { dangerous_inner_html: CSS }
@@ -562,11 +706,57 @@ fn App() -> Element {
                     span { class: "iconbtn", "title": "La recherche filtre les applications : ouvrez l'onglet Applications" }
                 }
                 div { class: "title", "title": "Network Monitor — trafic réseau", "Network Monitor" }
-                button { class: "pill", aria_label: "Activité", "title": "Activité réseau en direct",
-                    svg { view_box: "0 0 48 24", width: "42", height: "22", fill: "none",
-                        stroke: CYAN, stroke_width: "2", stroke_linecap: "round",
-                        path { d: "M2 20 L10 20 L14 8 L18 20 L22 20" }
-                        path { d: "M22 20 L28 20 L32 4 L36 20 L46 20", stroke: GREEN }
+                div { class: "topactions",
+                    button { class: if live_ok { "pill live" } else { "pill live stale" },
+                        aria_label: "Activité", "title": "{live_tip}",
+                        onclick: move |_| { let open = live_open(); live_open.set(!open); },
+                        span { class: if live_ok { "livedot" } else { "livedot off" } }
+                        span { class: "livelabel", "{live_text}" }
+                    }
+                    button { class: if current_tab == "reglages" || current_tab == "diagnostics" { "iconbtn on" } else { "iconbtn" },
+                        aria_label: "Réglages", "title": "Réglages et diagnostics",
+                        onclick: move |_| tab.set("reglages".to_string()),
+                        svg { view_box: "0 0 24 24", width: "22", height: "22", fill: "none",
+                            stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
+                            circle { cx: "12", cy: "12", r: "3.2" }
+                            path { d: "M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" }
+                        }
+                    }
+                }
+            }
+
+            if live_open() {
+                div { class: "livepanel",
+                    if !snapshot.live.error.is_empty() {
+                        div { class: "liveline error", "Débits indisponibles : {snapshot.live.error}" }
+                        div { class: "livehint",
+                            "Lancez le démon : systemctl --user status glasswire-alertd"
+                        }
+                    } else {
+                        div { class: "liveline",
+                            span { class: "rx", "↓ {fmt_rate(snapshot.live.rx_bps)} reçus" }
+                            span { class: "tx", "↑ {fmt_rate(snapshot.live.tx_bps)} envoyés" }
+                        }
+                        div { class: "livehint",
+                            if live_stale {
+                                "Mesure périmée : dernière valeur à {snapshot.live.measured}, il y a {snapshot.live.age_s.unwrap_or(0)} s. Le démon ne répond plus."
+                            } else {
+                                "Mesuré à {snapshot.live.measured} · il y a {snapshot.live.age_s.unwrap_or(0)} s · compteurs /proc/net/dev, boucle locale exclue"
+                            }
+                        }
+                        for iface in snapshot.live.interfaces.iter() {
+                            div { class: "liveiface",
+                                span { class: "nm", "{iface.name}" }
+                                span { class: "rx", "↓ {fmt_rate(iface.rx_bps)}" }
+                                span { class: "tx", "↑ {fmt_rate(iface.tx_bps)}" }
+                                if !iface.ssid.is_empty() {
+                                    span { class: "ssid", "{iface.ssid}" }
+                                }
+                            }
+                        }
+                        if !snapshot.live.ssid.is_empty() {
+                            div { class: "livehint", "Wi-Fi observé : SSID « {snapshot.live.ssid} ». L'historique vnstat n'est pas réattribué à ce SSID." }
+                        }
                     }
                 }
             }
@@ -611,6 +801,7 @@ fn App() -> Element {
                     mode.set(next.to_string());
                     // Une barre choisie dans l'autre mode n'a plus de sens.
                     selected_bin.set(None);
+                    view_mode.lock().unwrap().selected_bin = None;
                 },
                     "{mode()}"
                     svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
@@ -672,6 +863,7 @@ fn App() -> Element {
                         onclick: move |_| {
                             view_prev.lock().unwrap().day_offset += 1;
                             selected_bin.set(None);
+                            view_bin_back.lock().unwrap().selected_bin = None;
                         },
                         svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                             stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
@@ -684,14 +876,26 @@ fn App() -> Element {
                             onclick: move |_| {
                                 let mut guard = view_next.lock().unwrap();
                                 guard.day_offset = (guard.day_offset - 1).max(0);
+                                guard.selected_bin = None;
                                 drop(guard);
                                 selected_bin.set(None);
+                                view_bin_next.lock().unwrap().selected_bin = None;
                             },
                             svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                                 stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
                                 polyline { points: "9,5 16,12 9,19" }
                             }
                         }
+                    }
+                }
+                div { class: "scope",
+                    span { class: "scopepart",
+                        "Graphique vnstat · "
+                        if snapshot.iface_selected { "interface {snapshot.iface}" } else { "toutes interfaces" }
+                        " · tranches de 3 h"
+                    }
+                    span { class: "scopepart apps",
+                        if slice_on { "Applications · tranche choisie, TCP observé" } else { "Applications · toutes interfaces, TCP observé" }
                     }
                 }
                 div { class: "chart",
@@ -719,12 +923,15 @@ fn App() -> Element {
                                     fmt_bytes(bucket.rx),
                                     fmt_bytes(bucket.tx)
                                 );
-                                                                rsx! {
+                                let view_bar = view_bin.clone();
+                                rsx! {
                                     button { class: if Some(index) == selected_bin() { "bar on" } else { "bar" },
                                         "title": "{row}",
                                         onclick: move |_| {
                                             let current = selected_bin();
-                                            selected_bin.set(if current == Some(index) { None } else { Some(index) });
+                                            let next = if current == Some(index) { None } else { Some(index) };
+                                            selected_bin.set(next);
+                                            view_bar.lock().unwrap().selected_bin = next;
                                         },
                                         if Some(index) == peak && energy > 0 {
                                             div { class: "marker", "title": "Pic de la période" }
@@ -786,6 +993,14 @@ fn App() -> Element {
                         span { class: "tx", "Envoyé {fmt_bytes(bin_tx)}" }
                         span { "Total {fmt_bytes(bin_total)}" }
                         span { class: "share", "{bin_share}" }
+                        if !month_mode {
+                            span { class: "share", "{snapshot.slice_cover_hours} h mesurées sur 3" }
+                        }
+                    }
+                    if month_mode {
+                        div { class: "livehint",
+                            "Données par application indisponibles pour un mois : la collecte horaire ne couvre que les 30 derniers jours."
+                        }
                     }
                 }
             }
@@ -798,8 +1013,8 @@ fn App() -> Element {
                         line { x1: "12", y1: "4", x2: "12", y2: "20" }
                         polyline { points: "6,14 12,20 18,14" }
                     }
-                    div { class: "val", "title": "Reçu sur le jour affiché",
-                        if vnstat_missing { "—" } else { "{fmt_bytes(snapshot.period_rx)}" }
+                    div { class: "val", "title": "Reçu sur {scope_label}",
+                        if vnstat_missing { "—" } else { "{fmt_bytes(shown_rx)}" }
                     }
                 }
                 div { class: "stat",
@@ -808,8 +1023,8 @@ fn App() -> Element {
                         line { x1: "12", y1: "20", x2: "12", y2: "4" }
                         polyline { points: "6,10 12,4 18,10" }
                     }
-                    div { class: "val", "title": "Envoyé sur le jour affiché",
-                        if vnstat_missing { "—" } else { "{fmt_bytes(snapshot.period_tx)}" }
+                    div { class: "val", "title": "Envoyé sur {scope_label}",
+                        if vnstat_missing { "—" } else { "{fmt_bytes(shown_tx)}" }
                     }
                 }
                 div { class: "stat ringcell", "title": "{ring_title}",
@@ -855,16 +1070,42 @@ fn App() -> Element {
                 }
             }
 
-            // Applications de l'aperçu
+            // Applications de l'aperçu : la tranche choisie filtre la liste.
             div { class: "applist",
-                AppList { apps: visible.clone(), top: top_app, empty: empty_preview.clone(),
-                    on_open: move |name| open_app.set(Some(name)) }
-                OtherRow { other_rx: snapshot.other_rx, other_tx: snapshot.other_tx, top: top_app,
-                    since: if snapshot.since_label.is_empty() {
-                        String::new()
-                    } else {
-                        format!("depuis {}", snapshot.since_label)
-                    } }
+                if slice_on {
+                    {
+                        let needle = query().trim().to_lowercase();
+                        let slice_view: Vec<data::AppUse> = snapshot
+                            .slice_apps
+                            .iter()
+                            .filter(|app| needle.is_empty() || app.name.to_lowercase().contains(&needle))
+                            .cloned()
+                            .collect();
+                        let slice_top = slice_view
+                            .iter()
+                            .map(|app| app.rx + app.tx)
+                            .max()
+                            .unwrap_or(0)
+                            .max(1);
+                        rsx! {
+                            AppList { apps: slice_view, top: slice_top,
+                                empty: "Aucune application mesurée pendant cette tranche.".to_string(),
+                                on_open: move |name| open_app.set(Some(name)) }
+                            div { class: "slicecover",
+                                "Couverture : {snapshot.slice_cover_hours} h mesurées sur 3 · applications mesurées : {fmt_bytes(slice_app_bytes)} (TCP observé, toutes interfaces). Les applications sans mesure sont absentes de cette tranche."
+                            }
+                        }
+                    }
+                } else {
+                    AppList { apps: visible.clone(), top: top_app, empty: empty_preview.clone(),
+                        on_open: move |name| open_app.set(Some(name)) }
+                    OtherRow { other_rx: snapshot.other_rx, other_tx: snapshot.other_tx, top: top_app,
+                        since: if snapshot.since_label.is_empty() {
+                            String::new()
+                        } else {
+                            format!("depuis {}", snapshot.since_label)
+                        } }
+                }
             }
             if snapshot.apps_stale {
                 div { class: "note",
@@ -878,15 +1119,152 @@ fn App() -> Element {
             }
             }
 
-            // Onglet Pare-feu (lecture seule)
-            if current_tab == "pare-feu" {
+            // Onglet Appareils : contrat devices.json, recherche et actions.
+            if current_tab == "appareils" {
                 div { class: "tabpage",
                     div { class: "pagehead",
-                        span { class: "pagetitle", "Pare-feu" }
+                        span { class: "pagetitle", "Appareils" }
+                        span { class: "pagesub",
+                            "{snapshot.devices.count} appareil(s) · {snapshot.apps_total} application(s) suivie(s)"
+                        }
+                    }
+                    div { class: "devcontrols",
+                        input {
+                            class: "searchinput",
+                            r#type: "text",
+                            placeholder: "Nom, IP, MAC ou interface",
+                            "title": "Filtrer la liste des appareils",
+                            value: "{devices_query}",
+                            oninput: move |event| devices_query.set(event.value()),
+                        }
+                        button { class: "chip btn", "title": "Relire la table de voisinage",
+                            disabled: devices_busy(),
+                            onclick: move |_| {
+                                if devices::start(false) {
+                                    devices_msg.set("Lecture des appareils…".to_string());
+                                } else {
+                                    devices_msg.set("Une action est déjà en cours.".to_string());
+                                }
+                            },
+                            "Actualiser"
+                        }
+                        button { class: "chip btn", "title": "Balayer le réseau local avec nmap, sans privilèges",
+                            disabled: devices_busy(),
+                            onclick: move |_| {
+                                if devices::start(true) {
+                                    devices_msg.set("Balayage du réseau local en cours…".to_string());
+                                } else {
+                                    devices_msg.set("Une action est déjà en cours.".to_string());
+                                }
+                            },
+                            if devices_busy() { "Balayage…" } else { "Sonder le réseau" }
+                        }
+                    }
+                    if !devices_msg().is_empty() {
+                        div { class: if devices_busy() { "datanote" } else if devices_ok() { "datanote info" } else { "datanote error" }, "{devices_msg}" }
+                    }
+                    if !snapshot.devices.error.is_empty() {
+                        div { class: "datanote error", "Appareils indisponibles : {snapshot.devices.error}" }
+                    }
+                    div { class: "ssidline",
+                        if snapshot.devices.ssid.is_empty() {
+                            "Aucun SSID Wi-Fi observé (nmcli ou iw indisponible, ou pas de Wi-Fi connecté)."
+                        } else {
+                            "Wi-Fi observé : SSID « {snapshot.devices.ssid} » sur {snapshot.devices.ssid_interface}. Les octets vnstat ne sont pas réattribués à ce SSID."
+                        }
+                    }
+                    if device_rows.is_empty() {
+                        div { class: "empty",
+                            if snapshot.devices.error.is_empty() { "Aucun appareil ne correspond." } else { "Aucune liste lue." }
+                        }
+                    }
+                    for (device, observed) in device_rows.iter() {
+                        div { class: "devrow", "title": "{device.name} · {device.ip} · MAC {device.mac}",
+                            div { class: "devmain",
+                                div { class: "devhead",
+                                    span { class: "devname", "{device.name}" }
+                                    span { class: "devip", "{device.ip}" }
+                                }
+                                div { class: "devmeta",
+                                    if !device.mac.is_empty() { span { "MAC {device.mac}" } } else { span { "MAC inconnue" } }
+                                    if !device.interface.is_empty() { span { "· {device.interface}" } }
+                                    if !device.role.is_empty() { span { "· {device.role}" } }
+                                    if !device.ssid.is_empty() { span { "· Wi-Fi {device.ssid}" } }
+                                }
+                                div { class: "devobs", "{observed}" }
+                            }
+                            span { class: if device.state == "REACHABLE" { "chip on" } else { "chip" }, "{device.state}" }
+                        }
+                    }
+                    div { class: "note",
+                        "Source : table de voisinage du noyau, complétée par un balayage nmap sans privilèges. Le fichier devices.json est écrit à {devices_updated}. Le filtre par appareil/IP porte sur les octets « TCP observé », jamais sur le graphique vnstat : l'UDP/QUIC, les connexions trop courtes et les processus invisibles peuvent manquer."
+                    }
+                }
+            }
+
+            // Réglages : point d'entrée vers Diagnostics et chemins de données.
+            if current_tab == "reglages" {
+                div { class: "tabpage",
+                    div { class: "pagehead",
+                        span { class: "pagetitle", "Réglages" }
+                        span { class: "pagesub", "Network Monitor" }
+                    }
+                    button { class: "diaglink",
+                        "title": "Pare-feu en lecture seule, interfaces et système",
+                        onclick: move |_| tab.set("diagnostics".to_string()),
+                        div { class: "diagtext",
+                            span { class: "diagtitle", "Diagnostics" }
+                            span { class: "diagsub", "Pare-feu (lecture seule), interfaces et système" }
+                        }
+                        svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                            stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
+                            polyline { points: "9,5 16,12 9,19" }
+                        }
+                    }
+                    div { class: "secthead", "Service d'alertes" }
+                    div { class: "kvgrid",
+                        div { class: "kvrow",
+                            span { class: "kk", "glasswire-alertd" }
+                            span { class: if snapshot.service.active == "active" { "chip on" } else { "chip" }, "{snapshot.service.active}" }
+                        }
+                        div { class: "kvrow",
+                            span { class: "kk", "Démarrage automatique" }
+                            span { "{snapshot.service.enabled}" }
+                        }
+                        if !snapshot.service.error.is_empty() {
+                            div { class: "kvrow",
+                                span { class: "kk", "Erreur" }
+                                span { "{snapshot.service.error}" }
+                            }
+                        }
+                    }
+                    div { class: "secthead", "Données" }
+                    div { class: "kvgrid",
+                        div { class: "kvrow", span { class: "kk", "Configuration" } span { "~/.config/glasswire-companion/config.json" } }
+                        div { class: "kvrow", span { class: "kk", "État versionné" } span { "~/.local/state/glasswire-companion/" } }
+                    }
+                    div { class: "note",
+                        "Le compagnon Python valide et écrit la configuration, les appareils, les débits et les mesures horaires. L'interface ne fait que les lire. Les réglages d'alertes se modifient dans l'onglet Alertes."
+                    }
+                }
+            }
+
+            // Diagnostics : pare-feu et système, en lecture seule.
+            if current_tab == "diagnostics" {
+                div { class: "tabpage",
+                    div { class: "pagehead",
+                        button { class: "arrow", "title": "Retour aux réglages",
+                            onclick: move |_| tab.set("reglages".to_string()),
+                            svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                                stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
+                                polyline { points: "15,5 8,12 15,19" }
+                            }
+                        }
+                        span { class: "pagetitle", "Diagnostics" }
                         span { class: "ro", "title": "Cette page ne change aucune règle", "lecture seule" }
                     }
                     div { class: "notice",
-                        "Cette page lit l'état du système. Elle ne modifie aucune règle et ne demande aucun droit d'administrateur."
+                        "Cette page lit l'état du système. Elle ne modifie aucune règle et ne demande aucun droit d'administrateur. Le démon d'alertes reste le seul à écrire les mesures."
                     }
                     div { class: "secthead", "Pare-feu du système" }
                     div { class: "kvgrid",
@@ -899,6 +1277,14 @@ fn App() -> Element {
                         div { class: "kvrow", "title": "État renvoyé par systemctl is-active",
                             span { class: "kk", "État" }
                             span { class: if wall_active { "chip on" } else { "chip" }, "{wall_state}" }
+                        }
+                    }
+                    div { class: "secthead", "Système" }
+                    div { class: "kvgrid",
+                        div { class: "kvrow", span { class: "kk", "Machine" } span { "{snapshot.hostname}" } }
+                        div { class: "kvrow", span { class: "kk", "Noyau" } span { "{snapshot.kernel}" } }
+                        div { class: "kvrow", span { class: "kk", "Interfaces vnstat" }
+                            span { "{ifaces_text}" }
                         }
                     }
                     div { class: "secthead", "Interfaces réseau" }
@@ -924,6 +1310,29 @@ fn App() -> Element {
                     div { class: "pagehead",
                         span { class: "pagetitle", "Historique" }
                         span { class: "pagesub", "{snapshot.date_label}" }
+                    }
+                    div { class: "summary",
+                        div { class: "sumcell",
+                            span { class: "sumlabel", "Aujourd'hui" }
+                            span { class: "sumval", "{fmt_bytes(snapshot.today_total)}" }
+                        }
+                        div { class: "sumcell",
+                            span { class: "sumlabel", "Hier" }
+                            span { class: "sumval", "{fmt_bytes(snapshot.yesterday_total)}" }
+                        }
+                        div { class: "sumcell",
+                            span { class: "sumlabel", "Ce mois" }
+                            span { class: "sumval",
+                                "{snapshot.months.last().map(|m| fmt_bytes(m.rx + m.tx)).unwrap_or_else(|| \"—\".to_string())}"
+                            }
+                        }
+                        div { class: "sumcell",
+                            span { class: "sumlabel", "12 mois" }
+                            span { class: "sumval", "{fmt_bytes(snapshot.total_12m)}" }
+                        }
+                    }
+                    if !snapshot.ifaces.is_empty() {
+                        div { class: "ssidline", "Interfaces : {snapshot.ifaces.join(\", \")} · source vnstat" }
                     }
                     div { class: "secthead", "Jours" }
                     if snapshot.days.is_empty() {
@@ -979,18 +1388,124 @@ fn App() -> Element {
                 }
             }
 
-            // Onglet Alertes
+            // Onglet Alertes : événements, service, réglages et actions.
             if current_tab == "alertes" {
                 div { class: "tabpage",
                     div { class: "pagehead",
                         span { class: "pagetitle", "Alertes" }
-                        span { class: "pagesub", "{snapshot.date_label}" }
+                        span { class: if snapshot.service.active == "active" { "chip on" } else { "chip" },
+                            "service : {snapshot.service.active}" }
                     }
-                    div { class: "notice", "{alert_title} — journal du démon glasswire-alertd." }
-                    if snapshot.alerts_list.is_empty() {
-                        div { class: "empty", "Aucune alerte enregistrée ce jour." }
+                    div { class: "secthead", "Service" }
+                    div { class: "kvgrid",
+                        div { class: "kvrow",
+                            span { class: "kk", "glasswire-alertd" }
+                            span { class: if snapshot.service.active == "active" { "chip on" } else { "chip" }, "{snapshot.service.active}" }
+                        }
+                        div { class: "kvrow",
+                            span { class: "kk", "Démarrage automatique" }
+                            span { "{snapshot.service.enabled}" }
+                        }
+                        if !snapshot.service.error.is_empty() {
+                            div { class: "kvrow",
+                                span { class: "kk", "Erreur" }
+                                span { "{snapshot.service.error}" }
+                            }
+                        }
                     }
-                    for alert in snapshot.alerts_list.iter() {
+                    div { class: "secthead", "Réglages" }
+                    div { class: "formgrid",
+                        button { class: if alert_form().enabled { "chip on" } else { "chip" },
+                            "title": "Activer ou couper la détection",
+                            onclick: move |_| { let mut form = alert_form(); form.enabled = !form.enabled; alert_form.set(form); },
+                            if alert_form().enabled { "Alertes actives : oui" } else { "Alertes actives : non" }
+                        }
+                        button { class: if alert_form().notify_new_apps { "chip on" } else { "chip" },
+                            "title": "Prévenir quand une nouvelle application se connecte",
+                            onclick: move |_| { let mut form = alert_form(); form.notify_new_apps = !form.notify_new_apps; alert_form.set(form); },
+                            if alert_form().notify_new_apps { "Nouvelles applis : oui" } else { "Nouvelles applis : non" }
+                        }
+                        label { class: "field",
+                            span { "Seuil de pic (Mo/s)" }
+                            input { class: "forminput", r#type: "number", step: "0.5", min: "0.1", max: "1000",
+                                value: "{alert_form().spike_mb_per_s}",
+                                oninput: move |event| {
+                                    let mut form = alert_form();
+                                    if let Ok(value) = event.value().parse::<f64>() { form.spike_mb_per_s = value; alert_form.set(form); }
+                                },
+                            }
+                        }
+                        label { class: "field",
+                            span { "Échantillons avant alerte" }
+                            input { class: "forminput", r#type: "number", min: "1", max: "30",
+                                value: "{alert_form().spike_samples}",
+                                oninput: move |event| {
+                                    let mut form = alert_form();
+                                    if let Ok(value) = event.value().parse::<i64>() { form.spike_samples = value; alert_form.set(form); }
+                                },
+                            }
+                        }
+                        label { class: "field",
+                            span { "Délai entre alertes (s)" }
+                            input { class: "forminput", r#type: "number", min: "60", max: "86400", step: "60",
+                                value: "{alert_form().cooldown_s}",
+                                oninput: move |event| {
+                                    let mut form = alert_form();
+                                    if let Ok(value) = event.value().parse::<i64>() { form.cooldown_s = value; alert_form.set(form); }
+                                },
+                            }
+                        }
+                        label { class: "field",
+                            span { "Trafic minimal par app (Ko / 2 s)" }
+                            input { class: "forminput", r#type: "number", min: "1", max: "10240",
+                                value: "{alert_form().min_app_bytes / 1024}",
+                                oninput: move |event| {
+                                    let mut form = alert_form();
+                                    if let Ok(value) = event.value().parse::<i64>() { form.min_app_bytes = value * 1024; alert_form.set(form); }
+                                },
+                            }
+                        }
+                    }
+                    div { class: "buttonrow",
+                        button { class: "btn primary", disabled: alert_busy(),
+                            "title": "Valider, écrire la configuration et redémarrer le service",
+                            onclick: move |_| {
+                                if alerts::start_save(&alert_form()) {
+                                    alert_msg.set("Enregistrement et redémarrage du service…".to_string());
+                                } else {
+                                    alert_msg.set("Une action est déjà en cours.".to_string());
+                                }
+                            },
+                            "Enregistrer et redémarrer"
+                        }
+                        button { class: "btn", disabled: alert_busy(),
+                            "title": "Envoyer une notification de bureau",
+                            onclick: move |_| {
+                                if alerts::start_test() { alert_msg.set("Envoi de la notification de test…".to_string()); }
+                                else { alert_msg.set("Une action est déjà en cours.".to_string()); }
+                            },
+                            "Tester une notification"
+                        }
+                        button { class: "btn", disabled: alert_busy(),
+                            "title": "Vider events.jsonl d'un seul geste",
+                            onclick: move |_| {
+                                if alerts::start_clear() { alert_msg.set("Vidage du journal…".to_string()); }
+                                else { alert_msg.set("Une action est déjà en cours.".to_string()); }
+                            },
+                            "Vider le journal"
+                        }
+                    }
+                    if !alert_msg().is_empty() {
+                        div { class: if alert_busy() { "datanote" } else if alert_ok() { "datanote info" } else { "datanote error" }, "{alert_msg}" }
+                    }
+                    div { class: "notice",
+                        "Les réglages sont validés puis écrits d'un bloc par le compagnon. Le redémarrage et la notification passent par systemctl et notify-send, hors du fil de l'interface."
+                    }
+                    div { class: "secthead", "Événements récents" }
+                    if snapshot.recent_alerts.is_empty() {
+                        div { class: "empty", "Aucun événement enregistré." }
+                    }
+                    for alert in snapshot.recent_alerts.iter() {
                         div { class: "alertrow",
                             "title": "{alert.kind} à {alert.time} · {alert.detail}",
                             span { class: "atime", "{alert.time}" }
@@ -1001,7 +1516,7 @@ fn App() -> Element {
                         }
                     }
                     div { class: "note",
-                        "Fichier lu : ~/.local/state/glasswire-companion/events.jsonl. Les flèches du graphique changent aussi le jour affiché ici."
+                        "Fichier lu : ~/.local/state/glasswire-companion/events.jsonl (80 derniers événements). {alert_title}."
                     }
                 }
             }
@@ -1241,4 +1756,66 @@ body { background: #fff; color: #546e7a;
 .datanote { margin: 6px 16px 8px; padding: 8px 10px; border-radius: 8px;
   background: #fff7e6; color: #8d6e00; font-size: 12px; line-height: 1.4; }
 .datanote.error { background: #fdecea; color: #b71c1c; }
+.datanote.info { background: #eef7fc; color: #0277bd; }
+
+.topactions { display: flex; align-items: center; gap: 2px; }
+.pill.live { gap: 6px; padding: 5px 10px; font-size: 12px; color: #546e7a; }
+.pill.live:hover { border-color: #29b6f6; }
+.pill.live.stale { color: #a1887f; border-color: #ffe0b2; background: #fffaf2; }
+.livedot { width: 8px; height: 8px; border-radius: 50%; background: #43a047; flex: none; }
+.livedot.off { background: #ffb74d; }
+.livelabel { font-size: 12px; white-space: nowrap; }
+.livepanel { display: flex; flex-direction: column; gap: 4px; padding: 9px 16px 11px;
+  background: #f7fbfd; border-bottom: 1px solid #e2eef6; font-size: 12px; color: #607d8b; }
+.liveline { display: flex; gap: 16px; font-size: 13px; }
+.liveline.error { color: #b71c1c; }
+.liveline .rx, .liveiface .rx { color: #0298d8; }
+.liveline .tx, .liveiface .tx { color: #7f9c00; }
+.livehint { color: #90a4ae; line-height: 1.45; }
+.liveiface { display: flex; gap: 12px; align-items: baseline; color: #546e7a; }
+.liveiface .nm { min-width: 82px; font-weight: 600; }
+.liveiface .ssid { color: #0288d1; }
+.scope { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 2px 6px 4px;
+  font-size: 11px; color: #90a4ae; }
+.scopepart.apps { color: #78909c; }
+.slicecover { padding: 10px 16px 14px; font-size: 11px; line-height: 1.5; color: #90a4ae; }
+.devcontrols { display: flex; gap: 8px; padding: 2px 16px 10px; align-items: center; }
+.devcontrols .searchinput { flex: 1; min-width: 0; }
+.btn { border: 1px solid #dbe8f0; background: #fff; color: #546e7a; border-radius: 14px;
+  padding: 6px 11px; font-family: inherit; font-size: 12px; cursor: pointer; }
+.btn:hover:not(:disabled) { border-color: #29b6f6; color: #0288d1; }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.primary { background: #e8f6fe; border-color: #b3e2f9; color: #0277bd; }
+.chip.btn { padding: 6px 11px; cursor: pointer; }
+.chip.btn:hover:not(:disabled) { color: #0288d1; }
+.chip.btn:disabled { opacity: .5; cursor: default; }
+.devrow { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding: 10px 16px; border-bottom: 1px solid #f2f7fa; }
+.devmain { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.devhead { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+.devname { font-size: 15px; color: #455a64; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.devip { font-size: 13px; color: #78909c; flex: none; }
+.devmeta { font-size: 11px; color: #90a4ae; display: flex; flex-wrap: wrap; gap: 4px; }
+.devobs { font-size: 11px; color: #78909c; }
+.ssidline { margin: 2px 16px 8px; padding: 8px 11px; background: #f3fafd; border-radius: 9px;
+  font-size: 11px; line-height: 1.45; color: #78909c; }
+.summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+  background: #eef4f7; margin: 2px 16px 8px; border-radius: 10px; overflow: hidden; }
+.sumcell { display: flex; flex-direction: column; gap: 3px; background: #fff; padding: 9px 10px; }
+.sumlabel { font-size: 10px; color: #90a4ae; }
+.sumval { font-size: 13px; color: #546e7a; }
+.diaglink { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 4px 16px 10px; padding: 12px 14px; background: #fff; border: 1px solid #e2eef6;
+  border-radius: 11px; font-family: inherit; cursor: pointer; text-align: left; }
+.diaglink:hover { border-color: #29b6f6; }
+.diagtext { display: flex; flex-direction: column; gap: 3px; }
+.diagtitle { font-size: 15px; color: #455a64; }
+.diagsub { font-size: 11px; color: #90a4ae; }
+.formgrid { display: flex; flex-wrap: wrap; gap: 8px 10px; padding: 2px 16px 4px; align-items: flex-end; }
+.field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #90a4ae; }
+.forminput { width: 110px; border: 1px solid #dbe8f0; border-radius: 8px; padding: 6px 8px;
+  font-family: inherit; font-size: 13px; color: #546e7a; background: #fff; outline: none; }
+.forminput:focus { border-color: #29b6f6; }
+.buttonrow { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 16px 6px; }
 "#;
