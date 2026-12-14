@@ -274,8 +274,16 @@ fn App() -> Element {
         async move {
             loop {
                 let current = shared.lock().unwrap().clone();
+                // Avant la première collecte, interroger plus souvent pour
+                // afficher les données dès qu'elles sont prêtes.
+                let ready = !current.ifaces.is_empty() || !current.data_problem.is_empty();
                 snap.set(current);
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                let delay = if ready {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_millis(250)
+                };
+                tokio::time::sleep(delay).await;
             }
         }
     });

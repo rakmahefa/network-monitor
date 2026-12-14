@@ -1330,6 +1330,7 @@ pub struct Handle {
 
 /// Démarre le fil de lecture ; l'état partagé est mis à jour toutes les 5 s.
 pub fn spawn() -> Handle {
+    crate::icons::warm();
     let state = Arc::new(Mutex::new(Snapshot::default()));
     let view = Arc::new(Mutex::new(View::default()));
 

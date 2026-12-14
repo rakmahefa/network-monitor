@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 struct Index {
@@ -16,6 +17,7 @@ struct Index {
 
 static INDEX: OnceLock<Mutex<Option<Index>>> = OnceLock::new();
 static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+static INDEX_BUILDING: AtomicBool = AtomicBool::new(false);
 
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
@@ -276,7 +278,27 @@ fn resolve(index: &Index, process: &str) -> Option<String> {
     None
 }
 
+/// Lance la construction de l'index d'icônes en arrière-plan, sans bloquer l'UI.
+pub fn warm() {
+    let guard = index().lock().unwrap();
+    if guard.is_some() {
+        return;
+    }
+    drop(guard);
+    if INDEX_BUILDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let built = build_index();
+        *index().lock().unwrap() = Some(built);
+        INDEX_BUILDING.store(false, Ordering::SeqCst);
+    });
+}
+
 /// URI `data:` de l'icône de l'application, ou `None` si elle est inconnue.
+///
+/// La première construction de l'index est faite en arrière-plan : on ne bloque
+/// pas le premier affichage des données pour cela.
 pub fn data_uri(process: &str) -> Option<String> {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(hit) = cache.lock().unwrap().get(process) {
@@ -285,7 +307,16 @@ pub fn data_uri(process: &str) -> Option<String> {
 
     let mut guard = index().lock().unwrap();
     if guard.is_none() {
-        *guard = Some(build_index());
+        // Démarre la construction si elle n'est pas déjà en cours.
+        if !INDEX_BUILDING.swap(true, Ordering::SeqCst) {
+            std::thread::spawn(|| {
+                let built = build_index();
+                *index().lock().unwrap() = Some(built);
+                INDEX_BUILDING.store(false, Ordering::SeqCst);
+            });
+        }
+        drop(guard);
+        return None;
     }
     let found = guard.as_ref().and_then(|index| resolve(index, process));
     drop(guard);
