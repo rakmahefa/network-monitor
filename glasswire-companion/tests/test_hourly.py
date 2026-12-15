@@ -62,6 +62,35 @@ class HourlyStoreTests(unittest.TestCase):
         )
         self.assertEqual(total_rx, 180)
 
+    def test_app_totals_survive_save_and_restart(self):
+        self.store.start = (1000, 500)
+        self.store.since = "01:30"
+        self.store.add("firefox", 120, 45)
+        self.store.add("code", 30, 10)
+        self.store.save(force_hours=True)
+
+        saved = json.loads(self.totals_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["version"], store_mod.TOTALS_VERSION)
+
+        restarted = store_mod.Store(
+            clock=lambda: self.now,
+            hours_path=self.hours_path,
+            ips_path=self.ips_path,
+        )
+        self.assertEqual(restarted.totals, {"firefox": [120, 45], "code": [30, 10]})
+        self.assertEqual(restarted.start, (1000, 500))
+        self.assertEqual(restarted.since, "01:30")
+
+        restarted.add("firefox", 5, 7)
+        restarted.save(force_hours=True)
+        reloaded = store_mod.Store(
+            clock=lambda: self.now,
+            hours_path=self.hours_path,
+            ips_path=self.ips_path,
+        )
+        self.assertEqual(reloaded.totals, {"firefox": [125, 52], "code": [30, 10]})
+        self.assertEqual(reloaded.since, "01:30")
+
     def test_midnight_starts_a_new_day(self):
         self.now = datetime(2026, 12, 14, 23, 59)
         self.store.add("firefox", 100, 10)

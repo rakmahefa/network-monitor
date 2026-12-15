@@ -36,13 +36,16 @@ chaque connexion TCP avec `ss`, le programme avec `/proc/<pid>/fd`, et les
 compteurs d'interface avec `/proc/net/dev`.
 
 Les fichiers d'échange sont dans
-`${XDG_STATE_HOME:-~/.local/state}/glasswire-companion/`. Chaque document porte
-`version: 1` et un `kind`. Le compagnon les valide et les remplace d'un bloc
-(fichier temporaire puis `os.replace`).
+`${XDG_STATE_HOME:-~/.local/state}/glasswire-companion/`. Les contrats partagés
+(`devices`, `live-rate`, `app-hours`, `ip-hours` et `ssid-samples`) portent
+`version: 1` et un `kind`. Les fichiers internes au Store n'ont pas de `kind` :
+`app-days.json` est en version 1 et `app-totals.json` utilise son propre schéma
+version 2. Le compagnon valide les fichiers et les remplace d'un bloc (fichier
+temporaire puis `os.replace`).
 
 | Fichier | Contenu |
 | --- | --- |
-| `app-totals.json` | octets par application depuis le début du jour |
+| `app-totals.json` | octets par application depuis le début du jour (schéma 2) |
 | `app-days.json` | archive par jour, 30 jours |
 | `app-hours.json` | octets par application et par heure locale, 30 jours |
 | `ip-hours.json` | octets TCP observés par adresse distante et par heure |
