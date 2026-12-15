@@ -32,6 +32,17 @@ def notify(summary, body, icon="network-wired", urgency="normal", dry_run=False)
     if dry_run:
         print(f"[notification] {summary} — {body}", flush=True)
         return
+    # Hors du fil de collecte : un barreur de notification ne retarde pas
+    # l'échantillon suivant.
+    threading.Thread(
+        target=_send_notification,
+        args=(summary, body, icon, urgency),
+        daemon=True,
+        name="notify-send",
+    ).start()
+
+
+def _send_notification(summary, body, icon, urgency):
     try:
         subprocess.run(
             ["notify-send", "--app-name=GlassWire", f"--icon={icon}", f"--urgency={urgency}", summary, body],
@@ -130,6 +141,7 @@ class AlertDaemon:
         self._above_samples = 0
         self._ssid = ("", "")
         self._ssid_at = 0.0
+        self._ssid_recorder = live.SsidRecorder()
 
     # --- collecte -----------------------------------------------------
     def on_window(self, window, by_address=None):
@@ -164,7 +176,7 @@ class AlertDaemon:
             live.publish_rates(
                 self.sampler.rates, dt, ssid=ssid, ssid_interface=ssid_interface
             )
-            live.record_ssid_samples(
+            self._ssid_recorder.record(
                 self.sampler.rates, ssid=ssid, ssid_interface=ssid_interface
             )
 
@@ -258,6 +270,8 @@ class AlertDaemon:
             pass
         finally:
             reader.stop()
+            self._ssid_recorder.flush()
+            self._store.flush()
             self._log("démon d'alertes arrêté")
 
 

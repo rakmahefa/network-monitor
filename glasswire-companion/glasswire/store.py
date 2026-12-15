@@ -28,7 +28,8 @@ HOURS_FILE = cfg.STATE_DIR / "app-hours.json"
 IP_HOURS_FILE = cfg.STATE_DIR / "ip-hours.json"
 KEEP_DAYS = 30
 MAX_IPS_PER_HOUR = 512
-HOURS_SAVE_SECONDS = 15.0
+HOURS_SAVE_SECONDS = 60.0
+TOTALS_SAVE_SECONDS = 5.0
 
 
 def _today():
@@ -73,6 +74,7 @@ class Store:
         self.hours = self._load_hours()
         self.ip_hours = self._load_ip_hours()
         self._hours_saved = 0.0
+        self._totals_saved = None
         self._load()
 
     # --- chargement ---------------------------------------------------
@@ -174,27 +176,42 @@ class Store:
         slot[1] += tx
 
     # --- écriture -----------------------------------------------------
-    def save(self, force_hours=False):
+    def save(self, force_hours=False, force=False):
+        """Écrit les totaux (toutes les 5 s) et les heures (toutes les 60 s).
+
+        `force` ou `force_hours` écrit tout de suite : fin de démon, tests.
+        """
         self._roll()
         if self.start is None:
             self.start = vnstat_day() or (0, 0)
             self.since = _clock()
-        apps = {name: {"rx": value[0], "tx": value[1]} for name, value in self.totals.items()}
-        contract.atomic_write(
-            TOTALS_FILE,
-            {
-                "version": TOTALS_VERSION,
-                "day": self.day,
-                "since": self.since,
-                "start_rx": self.start[0],
-                "start_tx": self.start[1],
-                "apps": apps,
-            },
-        )
         now = time.monotonic()
-        if force_hours or now - self._hours_saved >= HOURS_SAVE_SECONDS:
+        if (
+            force
+            or force_hours
+            or self._totals_saved is None
+            or now - self._totals_saved >= TOTALS_SAVE_SECONDS
+        ):
+            apps = {name: {"rx": value[0], "tx": value[1]} for name, value in self.totals.items()}
+            contract.atomic_write(
+                TOTALS_FILE,
+                {
+                    "version": TOTALS_VERSION,
+                    "day": self.day,
+                    "since": self.since,
+                    "start_rx": self.start[0],
+                    "start_tx": self.start[1],
+                    "apps": apps,
+                },
+            )
+            self._totals_saved = now
+        if force or force_hours or now - self._hours_saved >= HOURS_SAVE_SECONDS:
             self._save_hours()
             self._hours_saved = now
+
+    def flush(self):
+        """Écrit tout ce qui est en mémoire, sans attendre le prochain délai."""
+        self.save(force_hours=True, force=True)
 
     def _save_hours(self):
         _prune(self.hours)

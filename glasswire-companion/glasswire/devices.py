@@ -44,12 +44,14 @@ def build(devices, ssid="", ssid_interface=""):
     }
 
 
-def snapshot(scan=False, path=None):
-    """Lit (ou balaie) puis écrit `devices.json`, et renvoie le document."""
-    devices = lan.discover_merged() if scan else lan.neighbors()
+def snapshot(scan=False, path=None, write=True):
+    """Lit (ou balaie), écrit `devices.json` si `write`, et renvoie le document."""
     ssid, ssid_interface = lan.current_ssid()
+    wifi = (ssid, ssid_interface)
+    devices = lan.discover_merged(wifi=wifi) if scan else lan.neighbors(wifi=wifi)
     doc = build(devices, ssid, ssid_interface)
-    contract.atomic_write(path or DEVICES_FILE, doc)
+    if write:
+        contract.atomic_write(path or DEVICES_FILE, doc)
     return doc
 
 

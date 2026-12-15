@@ -47,16 +47,13 @@ def devices_cmd(argv=None):
     )
     args = parser.parse_args(argv)
 
-    devices = lan.discover_merged() if args.scan else lan.neighbors()
-    ssid, ssid_interface = lan.current_ssid()
-    doc = devices_doc.build(devices, ssid, ssid_interface)
-    if args.write:
-        contract.atomic_write(devices_doc.DEVICES_FILE, doc)
+    doc = devices_doc.snapshot(scan=args.scan, write=args.write)
     if args.json:
         json.dump(doc, sys.stdout, ensure_ascii=False)
         sys.stdout.write("\n")
         return 0
 
+    devices = doc["devices"]
     if not devices:
         print("Aucun voisin dans la table ARP.")
         return 0

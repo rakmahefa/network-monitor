@@ -7,10 +7,11 @@
 use crate::{alerts, devices, icons};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Nombre de sous-processus lancés depuis le démarrage du programme.
@@ -27,18 +28,53 @@ fn subprocess_count() -> usize {
 
 /// Lance une commande avec une attente bornée.
 ///
-/// Le fils qui exécute garde la main pour lire les tuyaux (pas de blocage si la
-/// sortie dépasse le tampon) ; l'appelant n'attend jamais plus que `timeout`.
+/// Les tuyaux sont lus par deux fils pour ne pas bloquer sur un gros volume ;
+/// au timeout le processus fils est tué, pour ne pas laisser d'orphelin.
 fn run(program: &str, args: &[&str], timeout: Duration) -> Option<Output> {
     SPAWN_COUNT.fetch_add(1, Ordering::Relaxed);
-    let program = program.to_string();
-    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let output = Command::new(program).args(args).output().ok();
-        let _ = sender.send(output);
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let mut stdout_pipe = child.stdout.take()?;
+    let mut stderr_pipe = child.stderr.take()?;
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
     });
-    receiver.recv_timeout(timeout).ok().flatten()
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    Some(Output {
+        status,
+        stdout: stdout_reader.join().unwrap_or_default(),
+        stderr: stderr_reader.join().unwrap_or_default(),
+    })
 }
 
 #[derive(Clone)]
@@ -80,7 +116,13 @@ fn cached_fetch<T: Clone>(
             };
         }
     }
-    match produce() {
+    let produced = produce();
+    store_fetched(slot, now, produced)
+}
+
+/// Range le résultat d'une production (déjà faite hors verrou si besoin).
+fn store_fetched<T: Clone>(slot: &mut Option<Cached<T>>, now: Instant, produced: Option<T>) -> Fetched<T> {
+    match produced {
         Some(value) => {
             *slot = Some(Cached { value: value.clone(), at: now });
             Fetched { value: Some(value), age_s: 0, stale: false, failed: false }
@@ -100,9 +142,26 @@ fn cached_fetch<T: Clone>(
     }
 }
 
-static VNSTAT_CACHE: OnceLock<Mutex<HashMap<&'static str, Option<Cached<Value>>>>> = OnceLock::new();
+type VnstatCache = HashMap<&'static str, Option<Cached<Value>>>;
+static VNSTAT_CACHE: OnceLock<Mutex<VnstatCache>> = OnceLock::new();
 static LINKS_CACHE: OnceLock<Mutex<Option<Cached<Vec<Link>>>>> = OnceLock::new();
 static FIREWALL_CACHE: OnceLock<Mutex<Option<Cached<Firewall>>>> = OnceLock::new();
+static SERVICE_CACHE: OnceLock<Mutex<Option<Cached<ServiceState>>>> = OnceLock::new();
+static VIEW_WAKE: OnceLock<(Mutex<u64>, std::sync::Condvar)> = OnceLock::new();
+
+fn wake_state() -> &'static (Mutex<u64>, std::sync::Condvar) {
+    VIEW_WAKE.get_or_init(|| (Mutex::new(0), std::sync::Condvar::new()))
+}
+
+/// Demande une collecte immédiate après un changement de vue (tranche, jour,
+/// interface, période ou onglet).
+pub fn refresh_now() {
+    let (lock, cond) = wake_state();
+    if let Ok(mut generation) = lock.lock() {
+        *generation += 1;
+        cond.notify_all();
+    }
+}
 
 // vnstat ne met à jour son historique que toutes les 5 minutes : 15 s reste
 // frais pour h et d, et 5 minutes suffisent pour m.
@@ -289,34 +348,34 @@ impl Snapshot {
     }
 }
 
-/// Débit lisible, en octets par seconde.
+/// Débit lisible, en unités binaires (1024) comme le compagnon Python.
 pub fn fmt_rate(bytes_per_s: f64) -> String {
-    let value = bytes_per_s.max(0.0);
-    if value >= 1e9 {
-        format!("{:.2} GB/s", value / 1e9)
-    } else if value >= 1e6 {
-        format!("{:.1} MB/s", value / 1e6)
-    } else if value >= 1e3 {
-        format!("{:.1} kB/s", value / 1e3)
-    } else {
-        format!("{:.0} B/s", value)
-    }
+    format!("{}/s", fmt_scaled(bytes_per_s.max(0.0)))
 }
 
+/// Octets en unités binaires (1024) avec étiquettes françaises (« 1,5 Ko »).
+/// Même règle que `util.fmt_bytes` côté Python.
 pub fn fmt_bytes(value: u64) -> String {
-    let v = value as f64;
-    if v >= 1e9 {
-        format!("{:.2} GB", v / 1e9)
-    } else if v >= 1e7 {
-        format!("{:.1} MB", v / 1e6)
-    } else if v >= 1e6 {
-        format!("{:.2} MB", v / 1e6)
-    } else if v >= 1e3 {
-        format!("{:.0} KB", v / 1e3)
-    } else {
-        format!("{value} B")
+    fmt_scaled(value as f64)
+}
+
+fn fmt_scaled(mut value: f64) -> String {
+    const UNITS: [&str; 5] = ["o", "Ko", "Mo", "Go", "To"];
+    let mut index = 0;
+    while value >= 1024.0 && index < UNITS.len() - 1 {
+        value /= 1024.0;
+        index += 1;
     }
-    .replace('.', ",")
+    if index == 0 {
+        return format!("{} {}", value as u64, UNITS[index]);
+    }
+    // Un arrondi qui atteint 1024 passe à l'unité suivante.
+    let rounded = (value * 10.0).round() / 10.0;
+    if rounded >= 1024.0 && index < UNITS.len() - 1 {
+        value /= 1024.0;
+        index += 1;
+    }
+    format!("{value:.1} {}", UNITS[index]).replace('.', ",")
 }
 
 // ---------------------------------------------------------------- persistance
@@ -347,57 +406,109 @@ fn events_path() -> PathBuf {
     state_dir().join("events.jsonl")
 }
 
-/// Jour (AAAA-MM-JJ) d'un événement du démon d'alertes.
-fn event_day(line: &str) -> Option<&str> {
-    const KEY: &str = "\"ts\": \"";
-    let start = line.find(KEY)? + KEY.len();
-    line.get(start..start + 10)
+/// Événement du journal du démon, analysé avec `serde_json` (pas de recherche
+/// de sous-chaîne : un JSON compact ou un champ texte ne casse rien).
+#[derive(Clone, Debug, PartialEq)]
+struct Event {
+    day: String,
+    time_hm: String,
+    time_md: String,
+    kind: EventKind,
 }
 
-/// Nombre d'alertes enregistrées par `glasswire-alertd` pour un jour donné.
-fn alert_count(day: &str) -> usize {
-    if day.len() != 10 {
-        return 0;
-    }
-    let Ok(text) = std::fs::read_to_string(events_path()) else {
-        return 0;
+#[derive(Clone, Debug, PartialEq)]
+enum EventKind {
+    Spike { down_bps: u64, up_bps: u64, threshold_mb_s: f64 },
+    NewApp { app: String, bytes: u64 },
+}
+
+fn parse_event(line: &str) -> Option<Event> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    let ts = value["ts"].as_str()?;
+    let day = ts.get(..10)?.to_string();
+    let time_hm = ts.get(11..16).unwrap_or("").to_string();
+    let time_md = match (ts.get(8..10), ts.get(11..16)) {
+        (Some(date), Some(hm)) => format!("{date}/{hm}"),
+        _ => ts.to_string(),
     };
-    text.lines().filter(|line| event_day(line) == Some(day)).count()
+    let kind = match value["type"].as_str()? {
+        "spike" => EventKind::Spike {
+            down_bps: value["down_bps"].as_u64().unwrap_or(0),
+            up_bps: value["up_bps"].as_u64().unwrap_or(0),
+            threshold_mb_s: value["threshold_mb_s"].as_f64().unwrap_or(0.0),
+        },
+        "new_app" => EventKind::NewApp {
+            app: value["app"].as_str().unwrap_or("?").to_string(),
+            bytes: value["bytes"].as_u64().unwrap_or(0),
+        },
+        _ => return None,
+    };
+    Some(Event { day, time_hm, time_md, kind })
 }
 
-/// Détail des alertes d'un jour : heure, type et valeurs.
-fn alerts_for(day: &str) -> Vec<Alert> {
+impl Event {
+    fn kind_label(&self) -> &'static str {
+        match self.kind {
+            EventKind::Spike { .. } => "Pic de trafic",
+            EventKind::NewApp { .. } => "Nouvelle application",
+        }
+    }
+
+    fn detail(&self) -> String {
+        match &self.kind {
+            EventKind::Spike { down_bps, up_bps, .. } => format!(
+                "↓ {}/s · ↑ {}/s",
+                fmt_bytes(*down_bps),
+                fmt_bytes(*up_bps)
+            ),
+            EventKind::NewApp { app, bytes } => {
+                format!("{app} · {}", fmt_bytes(*bytes))
+            }
+        }
+    }
+
+    fn detail_recent(&self) -> String {
+        match &self.kind {
+            EventKind::Spike { down_bps, up_bps, threshold_mb_s } => format!(
+                "↓ {}/s · ↑ {}/s (seuil {threshold_mb_s} Mo/s)",
+                fmt_bytes(*down_bps),
+                fmt_bytes(*up_bps)
+            ),
+            _ => self.detail(),
+        }
+    }
+
+    fn alert(&self, recent: bool) -> Alert {
+        Alert {
+            time: if recent { self.time_md.clone() } else { self.time_hm.clone() },
+            kind: self.kind_label().to_string(),
+            detail: if recent { self.detail_recent() } else { self.detail() },
+        }
+    }
+}
+
+/// Lit `events.jsonl` une seule fois par cycle.
+fn read_events() -> Vec<Event> {
     let Ok(text) = std::fs::read_to_string(events_path()) else {
         return Vec::new();
     };
-    let mut list: Vec<Alert> = text
-        .lines()
-        .filter(|line| event_day(line) == Some(day))
-        .filter_map(|line| {
-            let value: Value = serde_json::from_str(line).ok()?;
-            let time = value["ts"].as_str()?.get(11..16)?.to_string();
-            match value["type"].as_str()? {
-                "spike" => Some(Alert {
-                    time,
-                    kind: "Pic de trafic".to_string(),
-                    detail: format!(
-                        "↓ {}/s · ↑ {}/s",
-                        fmt_bytes(value["down_bps"].as_u64().unwrap_or(0)),
-                        fmt_bytes(value["up_bps"].as_u64().unwrap_or(0))
-                    ),
-                }),
-                "new_app" => Some(Alert {
-                    time,
-                    kind: "Nouvelle application".to_string(),
-                    detail: format!(
-                        "{} · {}",
-                        value["app"].as_str().unwrap_or("?"),
-                        fmt_bytes(value["bytes"].as_u64().unwrap_or(0))
-                    ),
-                }),
-                _ => None,
-            }
-        })
+    text.lines().filter_map(parse_event).collect()
+}
+
+/// Nombre d'alertes enregistrées par `glasswire-alertd` pour un jour donné.
+fn alert_count(events: &[Event], day: &str) -> usize {
+    if day.len() != 10 {
+        return 0;
+    }
+    events.iter().filter(|event| event.day == day).count()
+}
+
+/// Détail des alertes d'un jour : heure, type et valeurs.
+fn alerts_for(events: &[Event], day: &str) -> Vec<Alert> {
+    let mut list: Vec<Alert> = events
+        .iter()
+        .filter(|event| event.day == day)
+        .map(|event| event.alert(false))
         .collect();
     list.reverse();
     list
@@ -708,15 +819,31 @@ fn vnstat(period: &'static str) -> Fetched<Value> {
         _ => (TTL_MONTH, VNSTAT_MONTH_TIMEOUT),
     };
     let cache = VNSTAT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = cache.lock().unwrap();
-    let slot = guard.entry(period).or_insert(None);
-    cached_fetch(slot, ttl, Instant::now(), || {
-        let out = run("vnstat", &["--json", period], timeout)?;
+    let now = Instant::now();
+    {
+        let guard = cache.lock().unwrap();
+        if let Some(Some(entry)) = guard.get(period) {
+            let age = now.duration_since(entry.at);
+            if age <= ttl {
+                return Fetched {
+                    value: Some(entry.value.clone()),
+                    age_s: age.as_secs(),
+                    stale: false,
+                    failed: false,
+                };
+            }
+        }
+    }
+    // Le sous-processus tourne hors du verrou : un autre appelant n'attend pas.
+    let produced = run("vnstat", &["--json", period], timeout).and_then(|out| {
         if !out.status.success() {
             return None;
         }
         serde_json::from_slice(&out.stdout).ok()
-    })
+    });
+    let mut guard = cache.lock().unwrap();
+    let slot = guard.entry(period).or_insert(None);
+    store_fetched(slot, now, produced)
 }
 
 fn interfaces(data: &Value, only: Option<&str>) -> Vec<(String, Value)> {
@@ -911,46 +1038,19 @@ fn read_service() -> ServiceState {
 }
 
 /// Événements récents du journal, toutes dates confondues.
-fn recent_alerts(limit: usize) -> Vec<Alert> {
-    let Ok(text) = std::fs::read_to_string(events_path()) else {
-        return Vec::new();
-    };
-    let mut list: Vec<Alert> = text
-        .lines()
-        .filter_map(|line| {
-            let value: Value = serde_json::from_str(line).ok()?;
-            let ts = value["ts"].as_str()?;
-            let time = if ts.len() >= 16 {
-                format!("{}/{}", &ts[8..10], &ts[11..16])
-            } else {
-                ts.to_string()
-            };
-            let (kind, detail) = match value["type"].as_str()? {
-                "spike" => (
-                    "Pic de trafic",
-                    format!(
-                        "↓ {}/s · ↑ {}/s (seuil {} Mo/s)",
-                        fmt_bytes(value["down_bps"].as_u64().unwrap_or(0)),
-                        fmt_bytes(value["up_bps"].as_u64().unwrap_or(0)),
-                        value["threshold_mb_s"].as_f64().unwrap_or(0.0)
-                    ),
-                ),
-                "new_app" => (
-                    "Nouvelle application",
-                    format!(
-                        "{} · {}",
-                        value["app"].as_str().unwrap_or("?"),
-                        fmt_bytes(value["bytes"].as_u64().unwrap_or(0))
-                    ),
-                ),
-                _ => return None,
-            };
-            Some(Alert { time, kind: kind.to_string(), detail })
-        })
-        .collect();
-    list.reverse();
+fn recent_alerts(events: &[Event], limit: usize) -> Vec<Alert> {
+    let mut list: Vec<Alert> = events.iter().rev().map(|event| event.alert(true)).collect();
     list.truncate(limit);
     list
+}
+
+/// État du service avec un cache de 45 s (deux sous-processus économisés).
+fn service() -> ServiceState {
+    let cache = SERVICE_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap();
+    cached_fetch(&mut guard, TTL_SYSTEM, Instant::now(), || Some(read_service()))
+        .value
+        .unwrap_or_default()
 }
 
 /// Octets par application et par heure locale : {jour: {heure: {app: (rx, tx)}}}.
@@ -1142,12 +1242,17 @@ fn collect(view: &View) -> Snapshot {
     // Totaux écrits par le démon d'alertes, seul collecteur.
     let today_str = today();
     let totals = read_totals(&today_str);
+    let live = read_live();
+    // Le démon réécrit live-rate.json à chaque fenêtre (2 s), même sans trafic :
+    // il sert de battement de cœur. Un fichier de totaux ancien avec un
+    // battement frais veut dire « aucun trafic », pas « démon arrêté ».
+    let heartbeat_stale = live.age_s.map(|age| age > 15).unwrap_or(true);
+    let apps_stale = totals.stale && heartbeat_stale;
     let attr_rx = totals.rx;
     let attr_tx = totals.tx;
     let other_rx = day_all.0.saturating_sub(totals.start_rx).saturating_sub(attr_rx);
     let other_tx = day_all.1.saturating_sub(totals.start_tx).saturating_sub(attr_tx);
     let since_label = totals.since.clone();
-    let apps_stale = totals.stale;
     let mut list = totals.apps;
 
     // ---- Période de l'onglet Applications : 1, 7 ou 30 jours ----
@@ -1168,7 +1273,7 @@ fn collect(view: &View) -> Snapshot {
         &list,
         (attr_rx, attr_tx),
         (other_rx, other_tx),
-        !totals.stale,
+        !apps_stale,
     );
     let per_attr = aggregate.attr;
     let per_other_rx = aggregate.other_rx;
@@ -1201,18 +1306,21 @@ fn collect(view: &View) -> Snapshot {
     }
 
     let shown_day = if offset == 0 { today_str.clone() } else { target.clone() };
-    let alerts = alert_count(&shown_day);
-    let alerts_list = alerts_for(&shown_day);
+    let events = read_events();
+    let alerts = alert_count(&events, &shown_day);
+    let alerts_list = alerts_for(&events, &shown_day);
 
-    // Débits en direct, service, journaux et contrats locaux.
-    let live = read_live();
-    let service = read_service();
+    // Journal, service et contrats locaux.
+    let service = service();
     let alert_settings = alerts::read_settings().unwrap_or_default();
     let devices_view = devices::read();
-    let recent = recent_alerts(80);
-    let app_hours = read_app_hours();
+    let recent = recent_alerts(&events, 80);
+    // `app-hours.json` n'est lu que si une tranche est choisie.
     let (slice_apps, slice_cover_hours, _apps_rx, _apps_tx) = match view.selected_bin {
-        Some(bin) if bin < 8 => slice_for(&app_hours, &shown_day, bin * 3),
+        Some(bin) if bin < 8 => {
+            let app_hours = read_app_hours();
+            slice_for(&app_hours, &shown_day, bin * 3)
+        }
         _ => (Vec::new(), 0, 0, 0),
     };
     // Le donut et les totaux de la tranche restent les octets vnstat : la liste
@@ -1222,7 +1330,12 @@ fn collect(view: &View) -> Snapshot {
         .and_then(|bin| bins.get(bin))
         .map(|bucket| (bucket.rx, bucket.tx))
         .unwrap_or((0, 0));
-    let ip_day = read_ip_day(&shown_day);
+    // Les octets par IP ne servent qu'à la page Appareils.
+    let ip_day = if view.page == "appareils" {
+        read_ip_day(&shown_day)
+    } else {
+        Vec::new()
+    };
     let global_months = month_data
         .as_ref()
         .map(|data| monthly(data, None))
@@ -1319,28 +1432,39 @@ pub struct View {
     pub apps_period: i64,
     /// Tranche de 3 h sélectionnée dans le graphique (0 à 7).
     pub selected_bin: Option<usize>,
+    /// Onglet visible, pour ne lire que ce que la page affiche.
+    pub page: String,
 }
 
 /// État partagé entre l'interface et les fils de collecte.
+///
+/// Le Snapshot est derrière un `Arc` : le fil UI en clone une référence, pas
+/// les listes d'applications et leurs icônes.
 #[derive(Clone)]
 pub struct Handle {
-    pub snap: Arc<Mutex<Snapshot>>,
+    pub snap: Arc<Mutex<Arc<Snapshot>>>,
     pub view: Arc<Mutex<View>>,
 }
 
 /// Démarre le fil de lecture ; l'état partagé est mis à jour toutes les 5 s.
 pub fn spawn() -> Handle {
     crate::icons::warm();
-    let state = Arc::new(Mutex::new(Snapshot::default()));
+    let state = Arc::new(Mutex::new(Arc::new(Snapshot::default())));
     let view = Arc::new(Mutex::new(View::default()));
 
     let shared = state.clone();
     let view_handle = view.clone();
     std::thread::spawn(move || loop {
+        let (wake_lock, wake_cond) = wake_state();
+        let generation = *wake_lock.lock().unwrap();
         let current = view_handle.lock().unwrap().clone();
         let snapshot = collect(&current);
-        *shared.lock().unwrap() = snapshot;
-        std::thread::sleep(Duration::from_secs(5));
+        *shared.lock().unwrap() = Arc::new(snapshot);
+        // Dormir jusqu'à 5 s, mais se réveiller dès qu'une vue change.
+        let guard = wake_lock.lock().unwrap();
+        let _ = wake_cond.wait_timeout_while(guard, Duration::from_secs(5), |value| {
+            *value == generation
+        });
     });
 
     Handle { snap: state, view }
@@ -1449,7 +1573,7 @@ mod tests {
     #[test]
     #[ignore = "mesure locale : lance de vrais sous-processus"]
     fn measure_collection_cycles() {
-        let view = View { day_offset: 0, iface: None, apps_period: 1, selected_bin: None };
+        let view = View::default();
         let cycles = 5;
         let mut spawns = Vec::new();
         let mut durations = Vec::new();
@@ -1577,5 +1701,39 @@ mod tests {
         assert!(TTL_DAY >= Duration::from_secs(5));
         assert!(TTL_SYSTEM >= Duration::from_secs(30));
         assert!(TTL_SYSTEM <= Duration::from_secs(60));
+    }
+
+    #[test]
+    fn byte_format_is_binary_french_and_matches_companion() {
+        // Mêmes sorties que util.fmt_bytes côté Python.
+        assert_eq!(fmt_bytes(0), "0 o");
+        assert_eq!(fmt_bytes(999), "999 o");
+        assert_eq!(fmt_bytes(1500), "1,5 Ko");
+        assert_eq!(fmt_bytes(999_999), "976,6 Ko");
+        assert_eq!(fmt_bytes(1_048_575), "1,0 Mo");
+        assert_eq!(fmt_bytes(1_073_741_824), "1,0 Go");
+        assert_eq!(fmt_rate(2048.0), "2,0 Ko/s");
+    }
+
+    #[test]
+    fn events_are_parsed_as_json_not_by_substring() {
+        let compact = r#"{"ts":"2026-12-14T10:05:00+03:00","type":"new_app","app":"x","bytes":1500}"#;
+        let event = parse_event(compact).unwrap();
+        assert_eq!(event.day, "2026-12-14");
+        assert_eq!(event.time_hm, "10:05");
+        assert_eq!(event.time_md, "14/10:05");
+        assert_eq!(event.alert(false).detail, "x · 1,5 Ko");
+
+        // Un champ texte qui contient « "ts": " » ne trompe plus le parseur.
+        let tricky = r#"{"ts": "2026-12-14T11:00:00+03:00", "type": "spike", "down_bps": 2048, "up_bps": 0, "threshold_mb_s": 3.0, "note": "\"ts\": \"2020-01-01"}"#;
+        let event = parse_event(tricky).unwrap();
+        assert_eq!(event.day, "2026-12-14");
+        assert_eq!(events_for_day(&[event], "2026-12-14").len(), 1);
+        assert!(parse_event("pas du json").is_none());
+        assert!(parse_event(r#"{"ts": "2026-12-14T11:00:00+03:00", "type": "autre"}"#).is_none());
+    }
+
+    fn events_for_day(events: &[Event], day: &str) -> Vec<Alert> {
+        alerts_for(events, day)
     }
 }

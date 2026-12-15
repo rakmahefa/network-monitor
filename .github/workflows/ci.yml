@@ -25,13 +25,19 @@ jobs:
         with:
           workspaces: network-monitor-ui
 
-      - name: Compilation
-        run: cargo build --locked --manifest-path network-monitor-ui/Cargo.toml
+      - name: Tests Rust
+        run: cargo test --locked --manifest-path network-monitor-ui/Cargo.toml
+
+      - name: Lint Rust
+        run: cargo clippy --locked --all-targets --manifest-path network-monitor-ui/Cargo.toml -- -D warnings
+
+      - name: Compilation (release)
+        run: cargo build --release --locked --manifest-path network-monitor-ui/Cargo.toml
 
       - name: Archive du binaire
         run: |
           set -euo pipefail
-          strip -s network-monitor-ui/target/debug/network-monitor -o /tmp/network-monitor
+          strip -s network-monitor-ui/target/release/network-monitor -o /tmp/network-monitor
           tar -C /tmp -czf network-monitor-ci-x86_64.tar.gz network-monitor
           ls -l network-monitor-ci-x86_64.tar.gz
 
@@ -113,6 +119,10 @@ jobs:
           set -euo pipefail
           python -m compileall -q -f glasswire-companion
           echo "Syntaxe OK."
+
+      - name: Tests Python
+        working-directory: glasswire-companion
+        run: python -m unittest discover -s tests -v
 
       - name: Archive du compagnon
         run: |

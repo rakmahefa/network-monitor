@@ -54,6 +54,22 @@ class LiveContractTests(unittest.TestCase):
         )
         self.assertFalse(self.ssid_path.exists())
 
+    def test_ssid_recorder_buffers_samples_between_writes(self):
+        recorder = live.SsidRecorder(path=self.ssid_path, save_seconds=30.0)
+        # Premier échantillon : écrit tout de suite (fichier initial).
+        recorder.record({"wlan0": (10.0, 1.0)}, ssid="Maison", ssid_interface="wlan0")
+        self.assertTrue(self.ssid_path.exists())
+        # Les suivants restent en mémoire jusqu'au délai.
+        self.assertIsNone(
+            recorder.record({"wlan0": (20.0, 2.0)}, ssid="Maison", ssid_interface="wlan0")
+        )
+        on_disk = contract.read_json(self.ssid_path, "ssid-samples")
+        self.assertEqual(len(on_disk["samples"]), 1)
+        flushed = recorder.flush()
+        self.assertEqual(len(flushed["samples"]), 2)
+        on_disk = contract.read_json(self.ssid_path, "ssid-samples")
+        self.assertEqual(len(on_disk["samples"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

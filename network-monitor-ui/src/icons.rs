@@ -305,7 +305,7 @@ pub fn data_uri(process: &str) -> Option<String> {
         return hit.clone();
     }
 
-    let mut guard = index().lock().unwrap();
+    let guard = index().lock().unwrap();
     if guard.is_none() {
         // Démarre la construction si elle n'est pas déjà en cours.
         if !INDEX_BUILDING.swap(true, Ordering::SeqCst) {

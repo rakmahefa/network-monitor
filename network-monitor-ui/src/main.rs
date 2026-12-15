@@ -3,6 +3,7 @@
 use dioxus::desktop::tao::dpi::LogicalSize;
 use dioxus::desktop::{Config, WindowBuilder};
 use dioxus::prelude::*;
+use std::sync::Arc;
 use std::time::Duration;
 
 mod alerts;
@@ -26,8 +27,8 @@ fn main() {
                 .with_window(
                 WindowBuilder::new()
                     .with_title("Network Monitor")
-                    .with_inner_size(LogicalSize::new(440.0, 920.0))
-                    .with_min_inner_size(LogicalSize::new(360.0, 640.0)),
+                    .with_inner_size(LogicalSize::new(560.0, 920.0))
+                    .with_min_inner_size(LogicalSize::new(480.0, 640.0)),
             ),
         )
         .launch(App);
@@ -62,6 +63,50 @@ fn time_label(label: &str) -> String {
         }
     }
     label.to_string()
+}
+
+/// Échelle des barres : la plus grosse application ou « Autre ».
+fn scale_for(apps: &[data::AppUse], other: u64) -> u64 {
+    apps.iter()
+        .map(|app| app.rx + app.tx)
+        .max()
+        .unwrap_or(0)
+        .max(other)
+        .max(1)
+}
+
+/// État d'un appareil (table de voisinage du noyau) en français.
+fn device_state_label(state: &str) -> &str {
+    match state {
+        "REACHABLE" | "UP" => "présent",
+        "STALE" | "DELAY" => "vu récemment",
+        "PROBE" | "PERMANENT" => "en cours",
+        "FAILED" | "INCOMPLETE" => "absent",
+        "" => "inconnu",
+        other => other,
+    }
+}
+
+/// État d'une interface (`ip -o link`) en français.
+fn link_state_label(state: &str) -> &str {
+    match state {
+        "UP" => "activée",
+        "DOWN" => "désactivée",
+        "UNKNOWN" => "inconnue",
+        "DORMANT" => "en veille",
+        "LOWERLAYERDOWN" => "lien coupé",
+        "NOTPRESENT" => "absente",
+        "" => "inconnue",
+        other => other,
+    }
+}
+
+/// Icône d'aide « i » : le texte détaillé n'apparaît qu'au survol.
+#[component]
+fn Info(tip: String) -> Element {
+    rsx! {
+        span { class: "info", role: "img", aria_label: "Aide", "title": "{tip}", "i" }
+    }
 }
 
 /// Ligne d'application, réutilisée par l'aperçu et par la page Applications.
@@ -237,7 +282,7 @@ fn Nav(tab: String, alerts: usize, alert_tip: String, onpick: EventHandler<Strin
 fn App() -> Element {
     let handle = use_hook(data::spawn);
     let view = handle.view.clone();
-    let mut snap = use_signal(Snapshot::default);
+    let mut snap = use_signal(|| Arc::new(Snapshot::default()));
     let mut mode = use_signal(|| "Jour".to_string());
     let mut iface_menu = use_signal(|| false);
     let mut search_open = use_signal(|| false);
@@ -250,9 +295,6 @@ fn App() -> Element {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value < 8);
-    if let Some(bin) = initial_bin {
-        view.lock().unwrap().selected_bin = Some(bin);
-    }
     let mut selected_bin = use_signal(|| initial_bin);
     let mut open_app = use_signal(|| None::<String>);
     let mut tab = use_signal(|| {
@@ -269,6 +311,18 @@ fn App() -> Element {
     let mut alert_ok = use_signal(|| true);
     let view_bin = view.clone();
 
+    // Une seule source de vérité : le signal `selected_bin` pilote la vue.
+    use_effect(move || {
+        view_bin.lock().unwrap().selected_bin = selected_bin();
+        data::refresh_now();
+    });
+    // L'onglet visible est transmis au collecteur pour ne lire que le utile.
+    let view_page = view.clone();
+    use_effect(move || {
+        view_page.lock().unwrap().page = tab();
+        data::refresh_now();
+    });
+
     use_future(move || {
         let shared = handle.snap.clone();
         async move {
@@ -277,7 +331,10 @@ fn App() -> Element {
                 // Avant la première collecte, interroger plus souvent pour
                 // afficher les données dès qu'elles sont prêtes.
                 let ready = !current.ifaces.is_empty() || !current.data_problem.is_empty();
-                snap.set(current);
+                // Ne rendre à nouveau que si un champ a changé.
+                if *snap.peek() != current {
+                    snap.set(current);
+                }
                 let delay = if ready {
                     Duration::from_secs(2)
                 } else {
@@ -325,14 +382,7 @@ fn App() -> Element {
     let slice_on = !month_mode && selected_bin().is_some();
     let total = if slice_on { snapshot.slice_rx + snapshot.slice_tx } else { snapshot.period_total() };
     // Échelle des barres : la plus grosse application ou « Autre ».
-    let top_app = snapshot
-        .apps
-        .iter()
-        .map(|app| app.rx + app.tx)
-        .max()
-        .unwrap_or(0)
-        .max(snapshot.other_total())
-        .max(1);
+    let top_app = scale_for(&snapshot.apps, snapshot.other_total());
 
     let buckets = if month_mode {
         snapshot.months.clone()
@@ -389,12 +439,6 @@ fn App() -> Element {
         }
         labels
     };
-
-    let month_total = snapshot
-        .months
-        .last()
-        .map(|month| month.rx + month.tx)
-        .unwrap_or(0);
 
     // Recherche : filtre sur le nom des applications.
     let needle = query().trim().to_lowercase();
@@ -491,12 +535,7 @@ fn App() -> Element {
     } else {
         attributed
     };
-    let displayed_top = displayed_apps
-        .iter()
-        .map(|app| app.rx + app.tx)
-        .max()
-        .unwrap_or(0)
-        .max(1);
+    let displayed_top = scale_for(&displayed_apps, 0);
     let since_note = if snapshot.since_label.is_empty() {
         String::new()
     } else {
@@ -550,9 +589,6 @@ fn App() -> Element {
     let view_prev = view.clone();
     let view_next = view.clone();
     let view_all = view.clone();
-    let view_mode = view.clone();
-    let view_bin_back = view.clone();
-    let view_bin_next = view.clone();
     let can_go_back = snapshot.day_offset < snapshot.max_offset;
     let can_go_next = snapshot.day_offset > 0;
 
@@ -564,25 +600,11 @@ fn App() -> Element {
     } else {
         format!("{} alertes le {}", snapshot.alerts, snapshot.date_label)
     };
-    let apps_title = if snapshot.apps_total == 1 {
-        "1 application suivie".to_string()
-    } else {
-        format!("{} applications suivies", snapshot.apps_total)
-    };
-    let apps_title = if since_note.is_empty() {
-        apps_title
-    } else {
-        format!("{apps_title} {since_note}")
-    };
     // Échelle de la liste de l'onglet Applications (période choisie).
-    let top_period = snapshot
-        .apps_period
-        .iter()
-        .map(|app| app.rx + app.tx)
-        .max()
-        .unwrap_or(0)
-        .max(snapshot.apps_period_other_rx + snapshot.apps_period_other_tx)
-        .max(1);
+    let top_period = scale_for(
+        &snapshot.apps_period,
+        snapshot.apps_period_other_rx + snapshot.apps_period_other_tx,
+    );
     let period_sub = format!(
         "{} · {} application{}",
         snapshot.apps_period_label,
@@ -626,6 +648,13 @@ fn App() -> Element {
         .iter()
         .map(|app| app.rx + app.tx)
         .sum();
+    let max_day = snapshot
+        .days
+        .iter()
+        .map(|day| day.rx + day.tx)
+        .max()
+        .unwrap_or(0)
+        .max(1);
     let ifaces_text = if snapshot.ifaces.is_empty() {
         "—".to_string()
     } else {
@@ -687,7 +716,7 @@ fn App() -> Element {
                         }
                     }
                     div { class: "detailnote",
-                        "Chiffres mesurés en local pour « {detail_scope} ». Le noyau ne donne que l'instant présent : chaque jour mesuré est enregistré dans app-days.json et gardé 30 jours. Le graphique, lui, couvre le jour affiché."
+                        Info { tip: format!("Chiffres mesurés en local pour « {detail_scope} ». Le noyau ne donne que l'instant présent : chaque jour mesuré est enregistré dans app-days.json et gardé 30 jours. Le graphique, lui, couvre le jour affiché.") }
                     }
                 }
             }
@@ -711,7 +740,7 @@ fn App() -> Element {
                     }
                 }
                 } else {
-                    span { class: "iconbtn", "title": "La recherche filtre les applications : ouvrez l'onglet Applications" }
+                    span { class: "spacer" }
                 }
                 div { class: "title", "title": "Network Monitor — trafic réseau", "Network Monitor" }
                 div { class: "topactions",
@@ -809,7 +838,6 @@ fn App() -> Element {
                     mode.set(next.to_string());
                     // Une barre choisie dans l'autre mode n'a plus de sens.
                     selected_bin.set(None);
-                    view_mode.lock().unwrap().selected_bin = None;
                 },
                     "{mode()}"
                     svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
@@ -830,6 +858,7 @@ fn App() -> Element {
                         div { class: "menu",
                             button { class: "menuitem", "title": "Graphique sur toutes les interfaces", onclick: move |_| {
                                 view_all.lock().unwrap().iface = None;
+                                data::refresh_now();
                                 iface_menu.set(false);
                             },
                                 "Toutes les interfaces"
@@ -841,6 +870,7 @@ fn App() -> Element {
                                     rsx! {
                                         button { class: "menuitem", "title": "Graphique sur {name}", onclick: move |_| {
                                             view_item.lock().unwrap().iface = Some(name.clone());
+                                            data::refresh_now();
                                             iface_menu.set(false);
                                         },
                                             "{name}"
@@ -856,22 +886,13 @@ fn App() -> Element {
             // Graphique
             div { class: "chartcard",
                 div { class: "datebar",
-                    span { class: "bell", "title": "{alert_title}",
-                        svg { view_box: "0 0 24 24", width: "17", height: "17", fill: "none",
-                            stroke: MUTED, stroke_width: "1.7", stroke_linecap: "round",
-                            path { d: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }
-                            path { d: "M13.7 21a2 2 0 0 1-3.4 0" }
-                        }
-                        if snapshot.alerts > 0 {
-                            span { "{snapshot.alerts}" }
-                        }
-                    }
+                    span { class: "spacer" }
                     button { class: "arrow", aria_label: "Jour précédent", "title": "Jour précédent",
                         disabled: !can_go_back,
                         onclick: move |_| {
                             view_prev.lock().unwrap().day_offset += 1;
+                            data::refresh_now();
                             selected_bin.set(None);
-                            view_bin_back.lock().unwrap().selected_bin = None;
                         },
                         svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                             stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
@@ -884,26 +905,15 @@ fn App() -> Element {
                             onclick: move |_| {
                                 let mut guard = view_next.lock().unwrap();
                                 guard.day_offset = (guard.day_offset - 1).max(0);
-                                guard.selected_bin = None;
                                 drop(guard);
+                                data::refresh_now();
                                 selected_bin.set(None);
-                                view_bin_next.lock().unwrap().selected_bin = None;
                             },
                             svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                                 stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
                                 polyline { points: "9,5 16,12 9,19" }
                             }
                         }
-                    }
-                }
-                div { class: "scope",
-                    span { class: "scopepart",
-                        "Graphique vnstat · "
-                        if snapshot.iface_selected { "interface {snapshot.iface}" } else { "toutes interfaces" }
-                        " · tranches de 3 h"
-                    }
-                    span { class: "scopepart apps",
-                        if slice_on { "Applications · tranche choisie, TCP observé" } else { "Applications · toutes interfaces, TCP observé" }
                     }
                 }
                 div { class: "chart",
@@ -931,7 +941,6 @@ fn App() -> Element {
                                     fmt_bytes(bucket.rx),
                                     fmt_bytes(bucket.tx)
                                 );
-                                let view_bar = view_bin.clone();
                                 rsx! {
                                     button { class: if Some(index) == selected_bin() { "bar on" } else { "bar" },
                                         "title": "{row}",
@@ -939,7 +948,6 @@ fn App() -> Element {
                                             let current = selected_bin();
                                             let next = if current == Some(index) { None } else { Some(index) };
                                             selected_bin.set(next);
-                                            view_bar.lock().unwrap().selected_bin = next;
                                         },
                                         if Some(index) == peak && energy > 0 {
                                             div { class: "marker", "title": "Pic de la période" }
@@ -1001,9 +1009,6 @@ fn App() -> Element {
                         span { class: "tx", "Envoyé {fmt_bytes(bin_tx)}" }
                         span { "Total {fmt_bytes(bin_total)}" }
                         span { class: "share", "{bin_share}" }
-                        if !month_mode {
-                            span { class: "share", "{snapshot.slice_cover_hours} h mesurées sur 3" }
-                        }
                     }
                     if month_mode {
                         div { class: "livehint",
@@ -1055,27 +1060,6 @@ fn App() -> Element {
                             font_size: "11", "{ring_unit}" }
                     }
                 }
-                div { class: "stat",
-                    svg { view_box: "0 0 24 24", width: "19", height: "19", fill: "none",
-                        stroke: "#b0bec5", stroke_width: "1.7", stroke_linecap: "round",
-                        path { d: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" }
-                        path { d: "M4 21c0-4 3.6-6 8-6s8 2 8 6" }
-                        path { d: "M9 21c0-2 1.4-3.4 3-3.4s3 1.4 3 3.4" }
-                    }
-                    div { class: "val", "title": "{apps_title}", "{snapshot.apps_total}" }
-                }
-                div { class: "stat",
-                    svg { view_box: "0 0 24 24", width: "19", height: "19", fill: "none",
-                        stroke: "#b0bec5", stroke_width: "1.7", stroke_linecap: "round",
-                        path { d: "M2 8.8a16 16 0 0 1 20 0" }
-                        path { d: "M5 12.4a11 11 0 0 1 14 0" }
-                        path { d: "M8.5 16a6 6 0 0 1 7 0" }
-                        circle { cx: "12", cy: "19.5", r: "1.2", fill: "#b0bec5", stroke: "none" }
-                    }
-                    div { class: "val", "title": "Total du mois en cours",
-                        if vnstat_missing { "—" } else { "{fmt_bytes(month_total)}" }
-                    }
-                }
             }
 
             // Applications de l'aperçu : la tranche choisie filtre la liste.
@@ -1089,12 +1073,7 @@ fn App() -> Element {
                             .filter(|app| needle.is_empty() || app.name.to_lowercase().contains(&needle))
                             .cloned()
                             .collect();
-                        let slice_top = slice_view
-                            .iter()
-                            .map(|app| app.rx + app.tx)
-                            .max()
-                            .unwrap_or(0)
-                            .max(1);
+                        let slice_top = scale_for(&slice_view, 0);
                         rsx! {
                             AppList { apps: slice_view, top: slice_top,
                                 empty: "Aucune application mesurée pendant cette tranche.".to_string(),
@@ -1113,6 +1092,14 @@ fn App() -> Element {
                         } else {
                             format!("depuis {}", snapshot.since_label)
                         } }
+                }
+            }
+            // Hors de la liste défilante : le lien reste toujours visible.
+            if !slice_on && needle.is_empty() && snapshot.apps_total > 6 {
+                button { class: "morelink",
+                    "title": "Ouvrir l'onglet Applications",
+                    onclick: move |_| tab.set("applications".to_string()),
+                    "Voir les {snapshot.apps_total} applications →"
                 }
             }
             if snapshot.apps_stale {
@@ -1135,6 +1122,7 @@ fn App() -> Element {
                         span { class: "pagesub",
                             "{snapshot.devices.count} appareil(s) · {snapshot.apps_total} application(s) suivie(s)"
                         }
+                        Info { tip: format!("Source : table de voisinage du noyau, complétée par un balayage nmap sans privilèges. Fichier devices.json écrit à {devices_updated}. Le filtre par appareil/IP porte sur les octets « TCP observé », jamais sur le graphique vnstat : l'UDP/QUIC, les connexions trop courtes et les processus invisibles peuvent manquer.") }
                     }
                     div { class: "devcontrols",
                         input {
@@ -1201,11 +1189,8 @@ fn App() -> Element {
                                 }
                                 div { class: "devobs", "{observed}" }
                             }
-                            span { class: if device.state == "REACHABLE" { "chip on" } else { "chip" }, "{device.state}" }
+                            span { class: if device.state == "REACHABLE" || device.state == "UP" { "chip on" } else { "chip" }, "{device_state_label(&device.state)}" }
                         }
-                    }
-                    div { class: "note",
-                        "Source : table de voisinage du noyau, complétée par un balayage nmap sans privilèges. Le fichier devices.json est écrit à {devices_updated}. Le filtre par appareil/IP porte sur les octets « TCP observé », jamais sur le graphique vnstat : l'UDP/QUIC, les connexions trop courtes et les processus invisibles peuvent manquer."
                     }
                 }
             }
@@ -1216,6 +1201,7 @@ fn App() -> Element {
                     div { class: "pagehead",
                         span { class: "pagetitle", "Réglages" }
                         span { class: "pagesub", "Network Monitor" }
+                        Info { tip: "Le compagnon Python valide et écrit la configuration, les appareils, les débits et les mesures horaires. L'interface ne fait que les lire. Les réglages d'alertes se modifient dans l'onglet Alertes.".to_string() }
                     }
                     button { class: "diaglink",
                         "title": "Pare-feu en lecture seule, interfaces et système",
@@ -1229,30 +1215,10 @@ fn App() -> Element {
                             polyline { points: "9,5 16,12 9,19" }
                         }
                     }
-                    div { class: "secthead", "Service d'alertes" }
-                    div { class: "kvgrid",
-                        div { class: "kvrow",
-                            span { class: "kk", "glasswire-alertd" }
-                            span { class: if snapshot.service.active == "active" { "chip on" } else { "chip" }, "{snapshot.service.active}" }
-                        }
-                        div { class: "kvrow",
-                            span { class: "kk", "Démarrage automatique" }
-                            span { "{snapshot.service.enabled}" }
-                        }
-                        if !snapshot.service.error.is_empty() {
-                            div { class: "kvrow",
-                                span { class: "kk", "Erreur" }
-                                span { "{snapshot.service.error}" }
-                            }
-                        }
-                    }
                     div { class: "secthead", "Données" }
                     div { class: "kvgrid",
                         div { class: "kvrow", span { class: "kk", "Configuration" } span { "~/.config/glasswire-companion/config.json" } }
                         div { class: "kvrow", span { class: "kk", "État versionné" } span { "~/.local/state/glasswire-companion/" } }
-                    }
-                    div { class: "note",
-                        "Le compagnon Python valide et écrit la configuration, les appareils, les débits et les mesures horaires. L'interface ne fait que les lire. Les réglages d'alertes se modifient dans l'onglet Alertes."
                     }
                 }
             }
@@ -1270,6 +1236,7 @@ fn App() -> Element {
                         }
                         span { class: "pagetitle", "Diagnostics" }
                         span { class: "ro", "title": "Cette page ne change aucune règle", "lecture seule" }
+                        Info { tip: "Les règles se modifient dans le module Pare-feu de Plasma ou avec l'outil du système (firewalld, ufw, nftables).".to_string() }
                     }
                     div { class: "notice",
                         "Cette page lit l'état du système. Elle ne modifie aucune règle et ne demande aucun droit d'administrateur. Le démon d'alertes reste le seul à écrire les mesures."
@@ -1303,11 +1270,8 @@ fn App() -> Element {
                         div { class: "linkrow",
                             "title": "Interface {link.name} — état {link.state}",
                             span { class: "linkname", "{link.name}" }
-                            span { class: if link.state == "UP" { "chip on" } else { "chip" }, "{link.state}" }
+                            span { class: if link.state == "UP" { "chip on" } else { "chip" }, "{link_state_label(&link.state)}" }
                         }
-                    }
-                    div { class: "note",
-                        "Les règles se modifient dans le module Pare-feu de Plasma ou avec l'outil du système (firewalld, ufw, nftables)."
                     }
                 }
             }
@@ -1318,6 +1282,7 @@ fn App() -> Element {
                     div { class: "pagehead",
                         span { class: "pagetitle", "Historique" }
                         span { class: "pagesub", "{snapshot.date_label}" }
+                        Info { tip: "Les jours viennent de l'historique horaire de vnstat, les mois de vnstat --json m.".to_string() }
                     }
                     div { class: "summary",
                         div { class: "sumcell",
@@ -1335,7 +1300,7 @@ fn App() -> Element {
                             }
                         }
                         div { class: "sumcell",
-                            span { class: "sumlabel", "12 mois" }
+                            span { class: "sumlabel", "12 derniers mois" }
                             span { class: "sumval", "{fmt_bytes(snapshot.total_12m)}" }
                         }
                     }
@@ -1344,13 +1309,15 @@ fn App() -> Element {
                     }
                     div { class: "secthead", "Jours" }
                     if snapshot.days.is_empty() {
-                        div { class: "empty", "Aucun historique horaire." }
+                        div { class: "empty", "Aucun jour mesuré." }
                     }
                     for (index, day) in snapshot.days.iter().enumerate() {
                         {
                             let total = day.rx + day.tx;
                             let on = index as i64 == snapshot.day_offset;
                             let view_day = view.clone();
+                            let pct = total as f64 / max_day as f64 * 100.0;
+                            let rx_part = if total > 0 { day.rx as f64 / total as f64 * 100.0 } else { 0.0 };
                             let tip = if on {
                                 "Jour affiché dans le graphique".to_string()
                             } else {
@@ -1362,10 +1329,17 @@ fn App() -> Element {
                                     "title": "{tip}",
                                     onclick: move |_| {
                                         view_day.lock().unwrap().day_offset = index as i64;
+                                        data::refresh_now();
                                         selected_bin.set(None);
                                         tab.set("apercu".to_string());
                                     },
                                     span { class: "dayname", "{day.label}" }
+                                    div { class: "daybar",
+                                        div { class: "fill", style: "width: {pct:.1}%",
+                                            div { class: "fillrx", style: "width: {rx_part:.1}%" }
+                                            div { class: "filltx", style: "width: {(100.0 - rx_part):.1}%" }
+                                        }
+                                    }
                                     span { class: "dayval",
                                         span { class: "rx", "↓ {fmt_bytes(day.rx)}" }
                                         span { class: "tx", "↑ {fmt_bytes(day.tx)}" }
@@ -1390,9 +1364,6 @@ fn App() -> Element {
                             }
                         }
                     }
-                    div { class: "note",
-                        "Les jours viennent de l'historique horaire de vnstat, les mois de vnstat --json m."
-                    }
                 }
             }
 
@@ -1403,6 +1374,7 @@ fn App() -> Element {
                         span { class: "pagetitle", "Alertes" }
                         span { class: if snapshot.service.active == "active" { "chip on" } else { "chip" },
                             "service : {snapshot.service.active}" }
+                        Info { tip: format!("Fichier lu : ~/.local/state/glasswire-companion/events.jsonl (80 derniers événements). {alert_title}.") }
                     }
                     div { class: "secthead", "Service" }
                     div { class: "kvgrid",
@@ -1523,9 +1495,6 @@ fn App() -> Element {
                             }
                         }
                     }
-                    div { class: "note",
-                        "Fichier lu : ~/.local/state/glasswire-companion/events.jsonl (80 derniers événements). {alert_title}."
-                    }
                 }
             }
 
@@ -1535,6 +1504,7 @@ fn App() -> Element {
                     div { class: "pagehead",
                         span { class: "pagetitle", "Applications" }
                         span { class: "pagesub", "{period_sub}" }
+                        Info { tip: "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que la mesure par socket n'attribue à personne : système, noyau, UDP et connexions trop courtes. L'historique par application est gardé 30 jours.".to_string() }
                     }
                     div { class: "perchips",
                         for (days, text) in [("1", "Aujourd'hui"), ("7", "7 jours"), ("30", "30 jours")] {
@@ -1546,6 +1516,7 @@ fn App() -> Element {
                                         "title": "Période de la liste des applications : {text}",
                                         onclick: move |_| {
                                             view_chip.lock().unwrap().apps_period = days.parse().unwrap_or(1);
+                                            data::refresh_now();
                                         },
                                         "{text}"
                                     }
@@ -1558,9 +1529,6 @@ fn App() -> Element {
                         on_open: move |name| open_app.set(Some(name)) }
                     OtherRow { other_rx: snapshot.apps_period_other_rx, other_tx: snapshot.apps_period_other_tx,
                         top: top_period, since: snapshot.apps_period_label.clone() }
-                    div { class: "note",
-                        "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que la mesure par socket n'attribue à personne : système, noyau, UDP et connexions trop courtes. L'historique par application est gardé 30 jours."
-                    }
                 }
             }
 
@@ -1573,26 +1541,40 @@ fn App() -> Element {
 }
 
 const CSS: &str = r#"
+:root { --ink: #546e7a; --ink-dark: #455a64; --muted: #90a4ae; --faint: #b0bec5;
+  --cyan: #29b6f6; --green: #b5e61d; --rx: #0298d8; --tx: #7f9c00;
+  --line: #eef4f7; --soft: #f3fafd; --panel: #f7fbfd; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.spacer { width: 36px; flex: none; }
+.info { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+  border-radius: 50%; background: var(--line); color: var(--muted); font-size: 11px;
+  font-style: normal; font-weight: 600; cursor: help; flex: none; }
+.morelink { display: block; width: 100%; background: #fff; border: 0;
+  border-top: 1px solid var(--line); padding: 8px 16px;
+  font-family: inherit; font-size: 13px; color: var(--rx); cursor: pointer; text-align: center; flex: none; }
+.morelink:hover { color: var(--cyan); }
+.daybar { flex: 1; height: 6px; border-radius: 3px; background: var(--line);
+  overflow: hidden; min-width: 40px; }
 html, body { height: 100%; }
-body { background: #fff; color: #546e7a;
+body { background: #fff; color: var(--ink);
   font-family: "Noto Sans", "Cantarell", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased; }
 .app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 
 .topbar { display: flex; align-items: center; justify-content: space-between;
-  padding: 14px 16px 8px; background: #f3fafd; }
-.title { font-size: 21px; font-weight: 600; color: #546e7a; letter-spacing: .2px; }
+  padding: 14px 16px 8px; background: var(--soft); }
+.title { font-size: 21px; font-weight: 600; color: var(--ink); letter-spacing: .2px; }
 .iconbtn { width: 36px; height: 34px; display: flex; align-items: center;
   justify-content: center; color: #8fa8b8; background: none; border: 0; cursor: pointer; }
-.iconbtn.on { color: #29b6f6; }
+.iconbtn.on { color: var(--cyan); }
 .searchbar { display: flex; align-items: center; gap: 8px; padding: 2px 16px 10px;
-  background: #f3fafd; border-bottom: 1px solid #e2eef6; }
+  background: var(--soft); border-bottom: 1px solid #e2eef6; }
 .searchinput { flex: 1; min-width: 0; border: 1px solid #dbe8f0; border-radius: 16px;
-  padding: 7px 14px; font-family: inherit; font-size: 14px; color: #546e7a;
+  padding: 7px 14px; font-family: inherit; font-size: 14px; color: var(--ink);
   background: #fff; outline: none; }
-.searchinput:focus { border-color: #29b6f6; }
-.clear { background: none; border: 0; font-size: 22px; line-height: 1; color: #90a4ae;
+.searchinput:focus { border-color: var(--cyan); }
+.clear { background: none; border: 0; font-size: 22px; line-height: 1; color: var(--muted);
   cursor: pointer; padding: 0 4px; font-family: inherit; }
 .ifacepick { position: relative; }
 .menu { position: absolute; right: 0; top: 130%; z-index: 5; min-width: 190px;
@@ -1600,20 +1582,20 @@ body { background: #fff; color: #546e7a;
   box-shadow: 0 8px 22px rgba(84,110,122,.16); padding: 4px;
   display: flex; flex-direction: column; }
 .menuitem { background: none; border: 0; text-align: left; font-family: inherit;
-  font-size: 14px; color: #546e7a; padding: 8px 10px; border-radius: 7px;
+  font-size: 14px; color: var(--ink); padding: 8px 10px; border-radius: 7px;
   cursor: pointer; white-space: nowrap; }
 .menuitem:hover { background: #f0f8fc; }
 .pill { border: 1px solid #dbe8f0; background: #fff; border-radius: 18px;
   padding: 4px 12px; display: flex; align-items: center; cursor: default; }
-.iconbtn:hover { color: #29b6f6; }
-.select:hover { color: #29b6f6; }
-.pill:hover { border-color: #29b6f6; }
-.arrow:hover:not(:disabled) { color: #29b6f6; }
-.approw:hover { background: #f7fbfd; }
+.iconbtn:hover { color: var(--cyan); }
+.select:hover { color: var(--cyan); }
+.pill:hover { border-color: var(--cyan); }
+.arrow:hover:not(:disabled) { color: var(--cyan); }
+.approw:hover { background: var(--panel); }
 .nav:hover { color: #607d8b; }
 
 .controls { display: flex; align-items: center; justify-content: space-between;
-  padding: 4px 18px 12px; background: #f3fafd; border-bottom: 1px solid #e2eef6; }
+  padding: 4px 18px 12px; background: var(--soft); border-bottom: 1px solid #e2eef6; }
 .select { background: none; border: 0; color: #607d8b; font-size: 15px;
   font-family: inherit; display: flex; align-items: center; gap: 4px; cursor: pointer; }
 
@@ -1627,7 +1609,7 @@ body { background: #fff; color: #546e7a;
   color: #8fa8b8; cursor: pointer; }
 .arrow:disabled { opacity: .35; cursor: default; }
 .chart { position: relative; height: 208px; padding: 0 4px; }
-.ymax { position: absolute; top: 2px; left: 2px; font-size: 11px; color: #90a4ae; }
+.ymax { position: absolute; top: 2px; left: 2px; font-size: 11px; color: var(--muted); }
 .bars { display: flex; align-items: flex-end; justify-content: space-around;
   gap: 8px; height: 100%; padding-top: 26px; }
 .bar { flex: 0 0 24px; display: flex; flex-direction: column; justify-content: flex-end;
@@ -1635,21 +1617,21 @@ body { background: #fff; color: #546e7a;
   padding: 0; cursor: pointer; }
 .bar.on .stack { outline: 2px solid #ffb74d; outline-offset: 2px; }
 .bininfo { display: flex; flex-direction: column; gap: 5px; padding: 9px 16px 10px;
-  background: #f7fbfd; border-bottom: 1px solid #e6eff5; font-size: 13px;
+  background: var(--panel); border-bottom: 1px solid #e6eff5; font-size: 13px;
   color: #607d8b; }
 .binhead { display: flex; align-items: center; justify-content: space-between; }
-.bintitle { font-weight: 600; color: #455a64; }
+.bintitle { font-weight: 600; color: var(--ink-dark); }
 .binclose { background: none; border: 0; font-size: 18px; line-height: 1; padding: 0 2px;
-  color: #90a4ae; cursor: pointer; }
-.binclose:hover { color: #546e7a; }
+  color: var(--muted); cursor: pointer; }
+.binclose:hover { color: var(--ink); }
 .binvals { display: flex; flex-wrap: wrap; gap: 14px; }
-.binvals .rx { color: #0298d8; }
-.binvals .tx { color: #7f9c00; }
-.binvals .share { color: #90a4ae; }
+.binvals .rx { color: var(--rx); }
+.binvals .tx { color: var(--tx); }
+.binvals .share { color: var(--muted); }
 .stack { width: 20px; border-radius: 10px; overflow: hidden; display: flex;
   flex-direction: column; justify-content: flex-end; }
-.stack .rx { background: #29b6f6; width: 100%; }
-.stack .tx { background: #b5e61d; width: 100%; }
+.stack .rx { background: var(--cyan); width: 100%; }
+.stack .tx { background: var(--green); width: 100%; }
 .marker { width: 11px; height: 11px; border-radius: 50%; background: #f4511e;
   position: absolute; top: 12px; z-index: 2; }
 .legend { display: flex; gap: 18px; justify-content: center; padding: 2px 0 9px; }
@@ -1659,61 +1641,62 @@ body { background: #fff; color: #546e7a;
 .legbtn:hover { background: #eef7fc; }
 .legbtn.off { opacity: .45; text-decoration: line-through; }
 .swatch { width: 10px; height: 10px; border-radius: 3px; }
-.swatch.rx { background: #29b6f6; }
-.swatch.tx { background: #b5e61d; }
+.swatch.rx { background: var(--cyan); }
+.swatch.tx { background: var(--green); }
 .xlabels { display: flex; justify-content: space-between; font-size: 11px;
-  color: #90a4ae; padding: 8px 6px 2px; }
+  color: var(--muted); padding: 8px 6px 2px; }
 
-.statsrow { display: grid; grid-template-columns: 1fr 1fr 1.2fr 1fr 1fr;
+.statsrow { display: grid; grid-template-columns: 1fr 1fr 1.4fr;
   align-items: center; padding: 10px 6px; border-bottom: 1px solid #e9f1f6; }
+.dayrow .daybar { max-width: 140px; }
 .stat { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.stat .val { font-size: 14px; color: #546e7a; }
+.stat .val { font-size: 14px; color: var(--ink); }
 .ringcell { gap: 0; }
 .ring { display: block; }
 
 .applist { flex: 1; overflow-y: auto; min-height: 60px; }
-.empty { padding: 28px 18px; color: #b0bec5; font-size: 14px; text-align: center; }
+.empty { padding: 28px 18px; color: var(--faint); font-size: 14px; text-align: center; }
 .approw { display: flex; align-items: center; gap: 14px; padding: 11px 16px;
   cursor: pointer; }
-.approw.static { cursor: default; border-top: 1px solid #eef4f7; }
+.approw.static { cursor: default; border-top: 1px solid var(--line); }
 .detailpage { position: fixed; inset: 0; z-index: 20; background: #fff;
   display: flex; flex-direction: column; overflow-y: auto; }
 .detailbar { display: flex; align-items: center; gap: 10px; padding: 12px 14px 8px;
-  background: #f3fafd; color: #8fa8b8; }
-.detailtitle { font-size: 15px; font-weight: 600; color: #546e7a; }
+  background: var(--soft); color: #8fa8b8; }
+.detailtitle { font-size: 15px; font-weight: 600; color: var(--ink); }
 .detailhead { display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 18px 18px 14px; border-bottom: 1px solid #eef4f7; }
+  padding: 18px 18px 14px; border-bottom: 1px solid var(--line); }
 .detailhead .avatar { width: 64px; height: 64px; font-size: 26px; }
 .appicon.big { width: 44px; height: 44px; }
-.detailname { font-size: 19px; font-weight: 600; color: #455a64; text-align: center; }
-.detaildate { font-size: 13px; color: #90a4ae; }
-.detailgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: #eef4f7; }
+.detailname { font-size: 19px; font-weight: 600; color: var(--ink-dark); text-align: center; }
+.detaildate { font-size: 13px; color: var(--muted); }
+.detailgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
 .dcell { background: #fff; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
-.dlabel { font-size: 12px; color: #90a4ae; }
-.dvalue { font-size: 17px; color: #546e7a; }
-.dvalue.rx { color: #0298d8; }
-.dvalue.tx { color: #7f9c00; }
-.detailnote { padding: 16px 18px; font-size: 12px; line-height: 1.5; color: #90a4ae; }
+.dlabel { font-size: 12px; color: var(--muted); }
+.dvalue { font-size: 17px; color: var(--ink); }
+.dvalue.rx { color: var(--rx); }
+.dvalue.tx { color: var(--tx); }
+.detailnote { padding: 16px 18px; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .avatar { width: 40px; height: 40px; border-radius: 50%; flex: none; display: flex;
   align-items: center; justify-content: center; color: #fff; font-size: 16px; font-weight: 600; }
 .avatar.icon { background: #f2f8fb; }
 .appicon { width: 28px; height: 28px; object-fit: contain; display: block; }
 .appmain { flex: 1; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .appline { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.appname { font-size: 16px; color: #546e7a; overflow: hidden; text-overflow: ellipsis;
+.appname { font-size: 16px; color: var(--ink); overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
 .appval { font-size: 16px; color: #78909c; flex: none; }
-.track { height: 6px; border-radius: 3px; background: #eef4f7; overflow: hidden; }
+.track { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .fill { height: 100%; display: flex; min-width: 6px; }
-.fillrx { background: #29b6f6; height: 100%; }
-.filltx { background: #b5e61d; height: 100%; }
+.fillrx { background: var(--cyan); height: 100%; }
+.filltx { background: var(--green); height: 100%; }
 
 .bottomnav { display: flex; align-items: center; justify-content: space-around;
-  padding: 9px 6px 12px; border-top: 1px solid #eef4f7; background: #fff; }
-.nav { color: #90a4ae; display: flex; flex-direction: column; align-items: center; gap: 3px;
+  padding: 9px 6px 12px; border-top: 1px solid var(--line); background: #fff; }
+.nav { color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 3px;
   position: relative; padding: 2px 6px; background: none; border: 0; font-family: inherit;
   cursor: pointer; }
-.nav.on { color: #29b6f6; }
+.nav.on { color: var(--cyan); }
 .navlabel { font-size: 10px; line-height: 1; }
 .nav.on .navlabel { font-weight: 600; }
 .dot { position: absolute; top: 0; right: 10px; width: 7px; height: 7px;
@@ -1722,19 +1705,19 @@ body { background: #fff; color: #546e7a;
 .tabpage { flex: 1; overflow-y: auto; min-height: 60px; }
 .pagehead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
   padding: 14px 16px 6px; }
-.pagetitle { font-size: 19px; font-weight: 600; color: #455a64; }
-.pagesub { font-size: 13px; color: #90a4ae; }
+.pagetitle { font-size: 19px; font-weight: 600; color: var(--ink-dark); }
+.pagesub { font-size: 13px; color: var(--muted); }
 .ro { font-size: 11px; color: #0288d1; background: #e6f5fd; border-radius: 10px;
   padding: 3px 9px; }
-.notice { margin: 4px 16px 6px; padding: 10px 12px; background: #f7fbfd;
+.notice { margin: 4px 16px 6px; padding: 10px 12px; background: var(--panel);
   border-radius: 10px; font-size: 12px; line-height: 1.5; color: #78909c; }
 .secthead { padding: 12px 16px 6px; font-size: 11px; font-weight: 600; letter-spacing: .4px;
-  text-transform: uppercase; color: #90a4ae; }
-.kvgrid { margin: 0 16px 4px; border: 1px solid #eef4f7; border-radius: 10px; overflow: hidden; }
+  text-transform: uppercase; color: var(--muted); }
+.kvgrid { margin: 0 16px 4px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .kvrow { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
-  font-size: 14px; color: #546e7a; border-bottom: 1px solid #f2f7fa; }
+  font-size: 14px; color: var(--ink); border-bottom: 1px solid #f2f7fa; }
 .kvrow:last-child { border-bottom: 0; }
-.kk { color: #90a4ae; font-size: 13px; }
+.kk { color: var(--muted); font-size: 13px; }
 .chip { font-size: 12px; padding: 3px 9px; border-radius: 10px; background: #f0f4f7;
   color: #78909c; border: 0; font-family: inherit; }
 .perchips { display: flex; gap: 8px; padding: 2px 16px 10px; }
@@ -1742,56 +1725,56 @@ body { background: #fff; color: #546e7a;
 .perchips .chip:hover { color: #0288d1; }
 .chip.on { background: #eaf6d9; color: #6d8a00; }
 .linkrow { display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 10px 16px; font-size: 14px; color: #546e7a; border-bottom: 1px solid #f4f8fb; }
+  padding: 10px 16px; font-size: 14px; color: var(--ink); border-bottom: 1px solid #f4f8fb; }
 .linkname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dayrow { display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 11px 16px; font-family: inherit; font-size: 14px; color: #546e7a;
+  padding: 11px 16px; font-family: inherit; font-size: 14px; color: var(--ink);
   background: none; border: 0; border-bottom: 1px solid #f4f8fb; width: 100%;
   text-align: left; cursor: pointer; }
 .dayrow.static { cursor: default; }
-.dayrow:hover:not(.static) { background: #f7fbfd; }
-.dayrow.on { background: #f0f9fe; box-shadow: inset 3px 0 0 #29b6f6; }
+.dayrow:hover:not(.static) { background: var(--panel); }
+.dayrow.on { background: #f0f9fe; box-shadow: inset 3px 0 0 var(--cyan); }
 .dayval { display: flex; gap: 10px; font-size: 13px; flex: none; }
-.dayval .rx { color: #0298d8; }
-.dayval .tx { color: #7f9c00; }
+.dayval .rx { color: var(--rx); }
+.dayval .tx { color: var(--tx); }
 .dayval .tot { color: #78909c; }
 .alertrow { display: flex; gap: 12px; padding: 11px 16px; border-bottom: 1px solid #f4f8fb; }
-.atime { font-size: 13px; color: #90a4ae; flex: none; width: 42px; }
+.atime { font-size: 13px; color: var(--muted); flex: none; width: 42px; }
 .abody { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.akind { font-size: 14px; color: #546e7a; }
-.adetail { font-size: 12px; color: #90a4ae; }
-.note { padding: 14px 16px 20px; font-size: 12px; line-height: 1.5; color: #b0bec5; }
+.akind { font-size: 14px; color: var(--ink); }
+.adetail { font-size: 12px; color: var(--muted); }
+.note { padding: 14px 16px 20px; font-size: 12px; line-height: 1.5; color: var(--faint); }
 .datanote { margin: 6px 16px 8px; padding: 8px 10px; border-radius: 8px;
   background: #fff7e6; color: #8d6e00; font-size: 12px; line-height: 1.4; }
 .datanote.error { background: #fdecea; color: #b71c1c; }
 .datanote.info { background: #eef7fc; color: #0277bd; }
 
 .topactions { display: flex; align-items: center; gap: 2px; }
-.pill.live { gap: 6px; padding: 5px 10px; font-size: 12px; color: #546e7a; }
-.pill.live:hover { border-color: #29b6f6; }
+.pill.live { gap: 6px; padding: 5px 10px; font-size: 12px; color: var(--ink); }
+.pill.live:hover { border-color: var(--cyan); }
 .pill.live.stale { color: #a1887f; border-color: #ffe0b2; background: #fffaf2; }
 .livedot { width: 8px; height: 8px; border-radius: 50%; background: #43a047; flex: none; }
 .livedot.off { background: #ffb74d; }
 .livelabel { font-size: 12px; white-space: nowrap; }
 .livepanel { display: flex; flex-direction: column; gap: 4px; padding: 9px 16px 11px;
-  background: #f7fbfd; border-bottom: 1px solid #e2eef6; font-size: 12px; color: #607d8b; }
+  background: var(--panel); border-bottom: 1px solid #e2eef6; font-size: 12px; color: #607d8b; }
 .liveline { display: flex; gap: 16px; font-size: 13px; }
 .liveline.error { color: #b71c1c; }
-.liveline .rx, .liveiface .rx { color: #0298d8; }
-.liveline .tx, .liveiface .tx { color: #7f9c00; }
-.livehint { color: #90a4ae; line-height: 1.45; }
-.liveiface { display: flex; gap: 12px; align-items: baseline; color: #546e7a; }
+.liveline .rx, .liveiface .rx { color: var(--rx); }
+.liveline .tx, .liveiface .tx { color: var(--tx); }
+.livehint { color: var(--muted); line-height: 1.45; }
+.liveiface { display: flex; gap: 12px; align-items: baseline; color: var(--ink); }
 .liveiface .nm { min-width: 82px; font-weight: 600; }
 .liveiface .ssid { color: #0288d1; }
 .scope { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 2px 6px 4px;
-  font-size: 11px; color: #90a4ae; }
+  font-size: 11px; color: var(--muted); }
 .scopepart.apps { color: #78909c; }
-.slicecover { padding: 10px 16px 14px; font-size: 11px; line-height: 1.5; color: #90a4ae; }
+.slicecover { padding: 10px 16px 14px; font-size: 11px; line-height: 1.5; color: var(--muted); }
 .devcontrols { display: flex; gap: 8px; padding: 2px 16px 10px; align-items: center; }
 .devcontrols .searchinput { flex: 1; min-width: 0; }
-.btn { border: 1px solid #dbe8f0; background: #fff; color: #546e7a; border-radius: 14px;
+.btn { border: 1px solid #dbe8f0; background: #fff; color: var(--ink); border-radius: 14px;
   padding: 6px 11px; font-family: inherit; font-size: 12px; cursor: pointer; }
-.btn:hover:not(:disabled) { border-color: #29b6f6; color: #0288d1; }
+.btn:hover:not(:disabled) { border-color: var(--cyan); color: #0288d1; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.primary { background: #e8f6fe; border-color: #b3e2f9; color: #0277bd; }
 .chip.btn { padding: 6px 11px; cursor: pointer; }
@@ -1801,29 +1784,29 @@ body { background: #fff; color: #546e7a;
   padding: 10px 16px; border-bottom: 1px solid #f2f7fa; }
 .devmain { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .devhead { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
-.devname { font-size: 15px; color: #455a64; overflow: hidden; text-overflow: ellipsis;
+.devname { font-size: 15px; color: var(--ink-dark); overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
 .devip { font-size: 13px; color: #78909c; flex: none; }
-.devmeta { font-size: 11px; color: #90a4ae; display: flex; flex-wrap: wrap; gap: 4px; }
+.devmeta { font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px; }
 .devobs { font-size: 11px; color: #78909c; }
-.ssidline { margin: 2px 16px 8px; padding: 8px 11px; background: #f3fafd; border-radius: 9px;
+.ssidline { margin: 2px 16px 8px; padding: 8px 11px; background: var(--soft); border-radius: 9px;
   font-size: 11px; line-height: 1.45; color: #78909c; }
 .summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
-  background: #eef4f7; margin: 2px 16px 8px; border-radius: 10px; overflow: hidden; }
+  background: var(--line); margin: 2px 16px 8px; border-radius: 10px; overflow: hidden; }
 .sumcell { display: flex; flex-direction: column; gap: 3px; background: #fff; padding: 9px 10px; }
-.sumlabel { font-size: 10px; color: #90a4ae; }
-.sumval { font-size: 13px; color: #546e7a; }
+.sumlabel { font-size: 10px; color: var(--muted); }
+.sumval { font-size: 13px; color: var(--ink); }
 .diaglink { display: flex; align-items: center; justify-content: space-between; gap: 12px;
   margin: 4px 16px 10px; padding: 12px 14px; background: #fff; border: 1px solid #e2eef6;
   border-radius: 11px; font-family: inherit; cursor: pointer; text-align: left; }
-.diaglink:hover { border-color: #29b6f6; }
+.diaglink:hover { border-color: var(--cyan); }
 .diagtext { display: flex; flex-direction: column; gap: 3px; }
-.diagtitle { font-size: 15px; color: #455a64; }
-.diagsub { font-size: 11px; color: #90a4ae; }
+.diagtitle { font-size: 15px; color: var(--ink-dark); }
+.diagsub { font-size: 11px; color: var(--muted); }
 .formgrid { display: flex; flex-wrap: wrap; gap: 8px 10px; padding: 2px 16px 4px; align-items: flex-end; }
-.field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #90a4ae; }
+.field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
 .forminput { width: 110px; border: 1px solid #dbe8f0; border-radius: 8px; padding: 6px 8px;
-  font-family: inherit; font-size: 13px; color: #546e7a; background: #fff; outline: none; }
-.forminput:focus { border-color: #29b6f6; }
+  font-family: inherit; font-size: 13px; color: var(--ink); background: #fff; outline: none; }
+.forminput:focus { border-color: var(--cyan); }
 .buttonrow { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 16px 6px; }
 "#;

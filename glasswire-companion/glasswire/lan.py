@@ -166,8 +166,12 @@ def discover():
     return neighbors()
 
 
-def neighbors(extra_ips=None):
-    """Liste des voisins connus : nom, ip, mac, interface, état, rôle."""
+def neighbors(extra_ips=None, wifi=None):
+    """Liste des voisins connus : nom, ip, mac, interface, état, rôle.
+
+    `wifi` = (ssid, interface) déjà lu par l'appelant, pour éviter un second
+    appel à nmcli/iw.
+    """
     own = local_addresses()
     gw, gw_dev = gateway()
     devices = []
@@ -218,7 +222,7 @@ def neighbors(extra_ips=None):
         )
 
     # SSID observé maintenant : il n'est jamais réattribué à l'historique.
-    ssid, ssid_interface = current_ssid()
+    ssid, ssid_interface = current_ssid() if wifi is None else wifi
     for device in devices:
         device["ssid"] = ssid if ssid and device["interface"] == ssid_interface else ""
 
@@ -242,7 +246,7 @@ def neighbors(extra_ips=None):
     return devices
 
 
-def discover_merged():
+def discover_merged(wifi=None):
     """Balayage actif + table ARP, en gardant aussi les hôtes vus par nmap."""
     found = scan()
-    return neighbors(extra_ips=sorted(found))
+    return neighbors(extra_ips=sorted(found), wifi=wifi)

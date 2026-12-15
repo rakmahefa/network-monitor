@@ -5,6 +5,7 @@
 //! bloque jamais sur `systemctl`, `notify-send`, `nmap` ou la découverte LAN.
 
 use serde_json::Value;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -112,10 +113,46 @@ pub fn run_blocking(args: &[String], timeout: Duration) -> ActionReport {
             }
         }
     };
+    // Les tuyaux sont lus en continu : sinon un compagnon qui écrit plus que
+    // le tampon (~64 Ko) se bloquerait et serait tué à tort au timeout.
+    let mut stdout_pipe = match child.stdout.take() {
+        Some(pipe) => pipe,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return ActionReport {
+                tag: String::new(),
+                ok: false,
+                message: "sortie du compagnon indisponible".to_string(),
+            };
+        }
+    };
+    let mut stderr_pipe = match child.stderr.take() {
+        Some(pipe) => pipe,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return ActionReport {
+                tag: String::new(),
+                ok: false,
+                message: "sortie du compagnon indisponible".to_string(),
+            };
+        }
+    };
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if started.elapsed() > timeout {
                     let _ = child.kill();
@@ -126,9 +163,11 @@ pub fn run_blocking(args: &[String], timeout: Duration) -> ActionReport {
                         message: format!("commande interrompue après {} s", timeout.as_secs()),
                     };
                 }
-                std::thread::sleep(Duration::from_millis(80));
+                std::thread::sleep(Duration::from_millis(40));
             }
             Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
                 return ActionReport {
                     tag: String::new(),
                     ok: false,
@@ -136,20 +175,14 @@ pub fn run_blocking(args: &[String], timeout: Duration) -> ActionReport {
                 }
             }
         }
-    }
-    let output = match child.wait_with_output() {
-        Ok(output) => output,
-        Err(error) => {
-            return ActionReport {
-                tag: String::new(),
-                ok: false,
-                message: format!("sortie illisible : {error}"),
-            }
-        }
     };
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if output.status.success() {
+    let stdout = String::from_utf8_lossy(&stdout_reader.join().unwrap_or_default())
+        .trim()
+        .to_string();
+    let stderr = String::from_utf8_lossy(&stderr_reader.join().unwrap_or_default())
+        .trim()
+        .to_string();
+    if status.success() {
         ActionReport {
             tag: String::new(),
             ok: true,
@@ -176,7 +209,7 @@ pub fn run_blocking(args: &[String], timeout: Duration) -> ActionReport {
             })
             .or_else(|| (!stderr.is_empty()).then(|| stderr.clone()))
             .or_else(|| (!stdout.is_empty()).then(|| stdout.clone()))
-            .unwrap_or_else(|| format!("échec (code {:?})", output.status.code()));
+            .unwrap_or_else(|| format!("échec (code {:?})", status.code()));
         ActionReport { tag: String::new(), ok: false, message: detail }
     }
 }
