@@ -14,7 +14,8 @@ Il a deux parties :
 Cinq destinations :
 
 - **Aperçu** — graphique en huit tranches de 3 h, anneau du volume, colonnes
-  ↓ / ↑, liste des applications ;
+  ↓ / ↑, liste des applications, filtre par SSID avec graphique journalier et
+  détail par application sur 7 ou 30 jours ;
 - **Applications** — liste sur 1, 7 ou 30 jours et détail par application ;
 - **Appareils** — nom, IP, MAC, interface, état, SSID observé et recherche ;
   boutons Rafraîchir et Sonder le réseau, état de progression et erreurs ;
@@ -66,7 +67,8 @@ par interface ; les octets attribués aux applications (sockets TCP) portent le
 SSID de la connexion en cours, ou « Hors Wi-Fi » sans Wi-Fi. Le reste des
 octets d'interface va dans « Non attribué », pour que le total d'un réseau
 reste celui de l'interface. Archive : heures et jours, 90 jours, sauvegarde
-toutes les 30 s et à l'arrêt. L'interface ne le lit pas encore.
+toutes les 30 s et à l'arrêt. Dans l'Aperçu, l'interface affiche pour chaque
+SSID les totaux journaliers et le détail par application sur 7 ou 30 jours.
 
 L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
 configuration.

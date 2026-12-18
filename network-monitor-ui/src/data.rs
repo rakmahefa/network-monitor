@@ -4,7 +4,7 @@
 //! seul collecteur et écrit les totaux par application dans
 //! `$XDG_STATE_HOME/glasswire-companion/app-totals.json`. Ici on lit ce fichier
 //! et l'archive des jours passés `app-days.json`, et on ajoute vnstat.
-use crate::{alerts, devices, icons, quota, ssid, tracking};
+use crate::{alerts, devices, icons, quota, ssid, tracking, traffic_store};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -320,6 +320,22 @@ pub struct Snapshot {
     pub quota: quota::Quota,
     /// Trafic par Wi-Fi (contrat `ssid.json`).
     pub ssid_traffic: ssid::SsidView,
+    /// Vrai quand l'Aperçu est filtré sur un réseau du magasin `traffic.json`.
+    pub ssid_selected: bool,
+    /// Libellé du réseau choisi (SSID, « Hors Wi-Fi »…).
+    pub ssid_name: String,
+    /// Réseaux présents dans `traffic.json`, du plus utilisé au moins utilisé.
+    pub ssid_networks: Vec<String>,
+    /// Erreur de lecture de `traffic.json` (vide si tout va bien).
+    pub ssid_error: String,
+    /// Série par jour du réseau choisi : 7 derniers jours, du plus ancien au plus récent.
+    pub ssid_week: Vec<Bucket>,
+    /// Série par jour du réseau choisi : 30 derniers jours.
+    pub ssid_month: Vec<Bucket>,
+    /// Applications du réseau choisi sur 7 jours, du plus utilisé au moins utilisé.
+    pub ssid_week_apps: Vec<AppUse>,
+    /// Applications du réseau choisi sur 30 jours.
+    pub ssid_month_apps: Vec<AppUse>,
     /// État du service d'alertes, lu hors du fil UI.
     pub service: ServiceState,
     /// Journaux d'alertes récents, toutes dates confondues.
@@ -1173,6 +1189,39 @@ fn read_system() -> (String, String) {
     (hostname, kernel)
 }
 
+/// Série par jour et applications d'un réseau du magasin `traffic.json`.
+///
+/// La fenêtre est calendaire : un jour sans mesure reste une barre à zéro.
+fn ssid_period(
+    store: &traffic_store::TrafficStore,
+    network: &str,
+    today: &str,
+    period: i64,
+) -> (Vec<Bucket>, Vec<AppUse>) {
+    let days = calendar_window(today, period);
+    let latest = days.first().cloned().unwrap_or_default();
+    let earliest = days.last().cloned().unwrap_or_default();
+    let totals = store.totals_by_day(network, &earliest, &latest);
+    let series: Vec<Bucket> = days
+        .iter()
+        .rev()
+        .map(|day| {
+            let (rx, tx) = totals.get(day).copied().unwrap_or((0, 0));
+            Bucket { label: label_from_date(day), rx, tx }
+        })
+        .collect();
+    let mut apps: Vec<AppUse> = store
+        .app_totals(network, &earliest, &latest)
+        .into_iter()
+        .map(|(name, rx, tx)| AppUse { name, rx, tx, icon: None })
+        .collect();
+    apps.truncate(24);
+    for app in &mut apps {
+        app.icon = icons::data_uri(&app.name);
+    }
+    (series, apps)
+}
+
 fn collect(view: &View) -> Snapshot {
     // Une seule lecture par période et par cycle, puis cache court.
     let hours_fetch = vnstat("h");
@@ -1263,6 +1312,7 @@ fn collect(view: &View) -> Snapshot {
     let tracking = tracking::read();
     let quota_state = quota::read();
     let ssid_traffic = ssid::read();
+    let traffic_store = traffic_store::read();
     // Le démon réécrit live-rate.json à chaque fenêtre (2 s), même sans trafic :
     // il sert de battement de cœur. Un fichier de totaux ancien avec un
     // battement frais veut dire « aucun trafic », pas « démon arrêté ».
@@ -1325,6 +1375,25 @@ fn collect(view: &View) -> Snapshot {
     list.truncate(24);
     for app in &mut list {
         app.icon = icons::data_uri(&app.name);
+    }
+
+    // ---- Filtre « Par Wi-Fi (SSID) » : magasin `traffic.json` ----
+    let all_networks = traffic_store.wifi_ssid_labels();
+    let selected_ssid = view
+        .ssid
+        .clone()
+        .filter(|name| all_networks.iter().any(|item| item == name));
+    let ssid_selected = selected_ssid.is_some();
+    let ssid_name = selected_ssid.clone().unwrap_or_default();
+    let (mut ssid_week, mut ssid_week_apps) = (Vec::new(), Vec::new());
+    let (mut ssid_month, mut ssid_month_apps) = (Vec::new(), Vec::new());
+    if let Some(name) = selected_ssid.as_deref() {
+        let (series, apps) = ssid_period(&traffic_store, name, &today_str, 7);
+        ssid_week = series;
+        ssid_week_apps = apps;
+        let (series, apps) = ssid_period(&traffic_store, name, &today_str, 30);
+        ssid_month = series;
+        ssid_month_apps = apps;
     }
 
     let shown_day = if offset == 0 { today_str.clone() } else { target.clone() };
@@ -1433,6 +1502,14 @@ fn collect(view: &View) -> Snapshot {
         tracking,
         quota: quota_state,
         ssid_traffic,
+        ssid_selected,
+        ssid_name,
+        ssid_networks: all_networks,
+        ssid_error: traffic_store.error.clone(),
+        ssid_week,
+        ssid_month,
+        ssid_week_apps,
+        ssid_month_apps,
         service,
         recent_alerts: recent,
         live,
@@ -1449,11 +1526,13 @@ fn collect(view: &View) -> Snapshot {
     }
 }
 
-/// Choix faits par l'utilisateur : jour affiché et interface réseau.
+/// Choix faits par l'utilisateur : jour affiché et réseau filtré.
 #[derive(Clone, Default)]
 pub struct View {
     pub day_offset: i64,
     pub iface: Option<String>,
+    /// Réseau du magasin `traffic.json` choisi dans l'Aperçu (SSID…).
+    pub ssid: Option<String>,
     /// Période de l'onglet Applications, en jours : 1, 7 ou 30.
     pub apps_period: i64,
     /// Tranche de 3 h sélectionnée dans le graphique (0 à 7).
@@ -1669,6 +1748,43 @@ mod tests {
         // Une tranche sans mesure ne prétend rien couvrir.
         let (_, covered, rx, _) = slice_for(&hours, "2026-12-15", 0);
         assert_eq!((covered, rx), (0, 0));
+    }
+
+    #[test]
+    fn ssid_period_builds_calendar_bars_and_apps() {
+        let value = json!({
+            "version": 1,
+            "kind": "traffic-store",
+            "hours": {},
+            "days": {
+                "2026-12-16": [
+                    {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 100, "tx": 10},
+                    {"app": "bun", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 900, "tx": 0}
+                ],
+                "2026-12-18": [
+                    {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 200, "tx": 20},
+                    {"app": "curl", "network": "Maison", "iface": "wlan0", "rx": 30, "tx": 0}
+                ]
+            }
+        });
+        let store = traffic_store::from_json(&value);
+        let (series, apps) = ssid_period(&store, "Maison", "2026-12-18", 7);
+        assert_eq!(series.len(), 7);
+        assert_eq!(series.first().unwrap().label, "12 décembre");
+        assert_eq!((series.first().unwrap().rx, series.first().unwrap().tx), (0, 0));
+        assert_eq!(series[4].label, "16 décembre");
+        assert_eq!((series[4].rx, series[4].tx), (100, 10));
+        assert_eq!(series.last().unwrap().label, "18 décembre");
+        assert_eq!((series.last().unwrap().rx, series.last().unwrap().tx), (230, 20));
+        assert_eq!(
+            apps.iter().map(|app| app.name.as_str()).collect::<Vec<_>>(),
+            vec!["firefox", "curl"]
+        );
+        assert_eq!((apps[0].rx, apps[0].tx), (300, 30));
+        // Un réseau absent ne produit que des bars à zéro.
+        let (empty, no_apps) = ssid_period(&store, "Atelier", "2026-12-18", 7);
+        assert!(buckets_total(&empty) == 0);
+        assert!(no_apps.is_empty());
     }
 
     #[test]

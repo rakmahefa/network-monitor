@@ -6,15 +6,20 @@
 //! « Hors Wi-Fi », « SSID masqué » ou « Données mobiles ».
 //!
 //! Le compagnon est le seul à écrire ce document ; l'interface le lit sans
-//! appel système. Pas encore branché à l'écran (étape 1 du contrat).
+//! appel système.
 
 use crate::companion;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 pub const KIND: &str = "traffic-store";
+#[allow(dead_code)]
 pub const APP_OTHER: &str = "Non attribué";
+#[allow(dead_code)]
 pub const NET_OFF_WIFI: &str = "Hors Wi-Fi";
+#[allow(dead_code)]
 pub const NET_WIFI_HIDDEN: &str = "SSID masqué";
+#[allow(dead_code)]
 pub const NET_MOBILE: &str = "Données mobiles";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,6 +44,7 @@ pub struct TrafficBucket {
     pub facts: Vec<TrafficFact>,
 }
 
+#[allow(dead_code)]
 impl TrafficBucket {
     pub fn total_rx(&self) -> u64 {
         self.facts.iter().map(|fact| fact.rx).sum()
@@ -61,6 +67,7 @@ pub struct TrafficStore {
     pub error: String,
 }
 
+#[allow(dead_code)]
 impl TrafficStore {
     pub fn hour(&self, key: &str) -> Option<&TrafficBucket> {
         self.hours.iter().find(|bucket| bucket.key == key)
@@ -68,6 +75,74 @@ impl TrafficStore {
 
     pub fn day(&self, key: &str) -> Option<&TrafficBucket> {
         self.days.iter().find(|bucket| bucket.key == key)
+    }
+
+    /// Libellés de réseau de l'archive, du plus utilisé au moins utilisé.
+    pub fn network_labels(&self) -> Vec<String> {
+        let mut totals: BTreeMap<String, u64> = BTreeMap::new();
+        for bucket in &self.days {
+            for fact in &bucket.facts {
+                *totals.entry(fact.network.clone()).or_insert(0) += fact.total();
+            }
+        }
+        let mut list: Vec<(String, u64)> = totals.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        list.into_iter().map(|(name, _)| name).collect()
+    }
+
+    /// SSID observés, hors libellés réservés aux autres types de réseau.
+    pub fn wifi_ssid_labels(&self) -> Vec<String> {
+        self.network_labels()
+            .into_iter()
+            .filter(|name| {
+                !matches!(name.as_str(), NET_OFF_WIFI | NET_WIFI_HIDDEN | NET_MOBILE)
+            })
+            .collect()
+    }
+
+    /// Totaux (rx, tx) par jour d'un réseau, bornés à `[start, end]` inclus.
+    pub fn totals_by_day(&self, network: &str, start: &str, end: &str) -> BTreeMap<String, (u64, u64)> {
+        let mut out: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for bucket in &self.days {
+            if bucket.key.as_str() < start || bucket.key.as_str() > end {
+                continue;
+            }
+            for fact in &bucket.facts {
+                if fact.network != network {
+                    continue;
+                }
+                let slot = out.entry(bucket.key.clone()).or_insert((0, 0));
+                slot.0 += fact.rx;
+                slot.1 += fact.tx;
+            }
+        }
+        out
+    }
+
+    /// Totaux par application d'un réseau entre deux dates incluses, du plus utilisé au moins utilisé.
+    pub fn app_totals(&self, network: &str, start: &str, end: &str) -> Vec<(String, u64, u64)> {
+        let mut merged: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for bucket in &self.days {
+            if bucket.key.as_str() < start || bucket.key.as_str() > end {
+                continue;
+            }
+            for fact in &bucket.facts {
+                if fact.network != network {
+                    continue;
+                }
+                let slot = merged.entry(fact.app.clone()).or_insert((0, 0));
+                slot.0 += fact.rx;
+                slot.1 += fact.tx;
+            }
+        }
+        let mut list: Vec<(String, u64, u64)> =
+            merged.into_iter().map(|(name, (rx, tx))| (name, rx, tx)).collect();
+        list.sort_by(|a, b| {
+            (b.1 + b.2)
+                .cmp(&(a.1 + a.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        list
     }
 }
 
@@ -256,6 +331,48 @@ mod tests {
         assert_eq!(NET_OFF_WIFI, "Hors Wi-Fi");
         assert_eq!(NET_WIFI_HIDDEN, "SSID masqué");
         assert_eq!(NET_MOBILE, "Données mobiles");
+    }
+
+    #[test]
+    fn summaries_by_network_day_and_app() {
+        let doc = json!({
+            "version": 1,
+            "kind": "traffic-store",
+            "hours": {},
+            "days": {
+                "2026-12-16": [
+                    {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 100, "tx": 10},
+                    {"app": "Non attribué", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 50, "tx": 5}
+                ],
+                "2026-12-18": [
+                    {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 200, "tx": 20},
+                    {"app": "bun", "network": "Maison", "iface": "wlan0", "rx": 30, "tx": 0},
+                    {"app": "Atelier", "network": "Atelier", "iface": "wlan0", "rx": 5, "tx": 1}
+                ]
+            }
+        });
+        let store = from_json(&doc);
+        assert_eq!(store.network_labels(), vec!["Maison", "Hors Wi-Fi", "Atelier"]);
+        assert_eq!(store.wifi_ssid_labels(), vec!["Maison", "Atelier"]);
+
+        let week = store.totals_by_day("Maison", "2026-12-12", "2026-12-18");
+        assert_eq!(week.len(), 2);
+        assert_eq!(week.get("2026-12-16"), Some(&(100, 10)));
+        assert_eq!(week.get("2026-12-18"), Some(&(230, 20)));
+        // Les jours hors bornes sont exclus.
+        let narrow = store.totals_by_day("Maison", "2026-12-17", "2026-12-18");
+        assert_eq!(narrow.len(), 1);
+        assert_eq!(narrow.get("2026-12-18"), Some(&(230, 20)));
+
+        let apps = store.app_totals("Maison", "2026-12-12", "2026-12-18");
+        assert_eq!(
+            apps,
+            vec![
+                ("firefox".to_string(), 300, 30),
+                ("bun".to_string(), 30, 0)
+            ]
+        );
+        assert!(store.app_totals("Absent", "2026-12-12", "2026-12-18").is_empty());
     }
 
     #[test]

@@ -13,8 +13,6 @@ mod devices;
 mod icons;
 mod quota;
 mod ssid;
-// Contrat du magasin de trafic unifié : défini et testé, pas encore affiché.
-#[allow(dead_code)]
 mod traffic_store;
 mod tracking;
 use data::{bucket_share, buckets_total, fmt_bytes, fmt_rate, Snapshot};
@@ -462,16 +460,36 @@ fn App() -> Element {
 
     let snapshot = snap();
     let month_mode = mode() == "Mois";
+    let ssid_on = snapshot.ssid_selected;
     // Tranche de 3 h choisie : les chiffres affichés suivent cette tranche.
-    let slice_on = !month_mode && selected_bin().is_some();
-    let total = if slice_on { snapshot.slice_rx + snapshot.slice_tx } else { snapshot.period_total() };
+    let slice_on = !ssid_on && !month_mode && selected_bin().is_some();
     // Échelle des barres : la plus grosse application ou « Autre ».
     let top_app = scale_for(&snapshot.apps, snapshot.other_total());
 
-    let buckets = if month_mode {
+    let buckets = if ssid_on {
+        if month_mode { snapshot.ssid_month.clone() } else { snapshot.ssid_week.clone() }
+    } else if month_mode {
         snapshot.months.clone()
     } else {
         snapshot.bins.clone()
+    };
+    let ssid_period_label = if month_mode { "30 derniers jours" } else { "7 derniers jours" };
+    let (shown_rx, shown_tx) = if ssid_on {
+        (
+            buckets.iter().map(|bucket| bucket.rx).sum::<u64>(),
+            buckets.iter().map(|bucket| bucket.tx).sum::<u64>(),
+        )
+    } else if slice_on {
+        (snapshot.slice_rx, snapshot.slice_tx)
+    } else {
+        (snapshot.period_rx, snapshot.period_tx)
+    };
+    let total = if ssid_on {
+        shown_rx + shown_tx
+    } else if slice_on {
+        snapshot.slice_rx + snapshot.slice_tx
+    } else {
+        snapshot.period_total()
     };
     // Total de la série affichée : part cohérente en jour comme en mois.
     let series_total = buckets_total(&buckets);
@@ -489,12 +507,7 @@ fn App() -> Element {
         .map(|(index, _)| index);
 
     // vnstat indisponible : afficher « — » plutôt qu'un zéro trompeur.
-    let vnstat_missing = snapshot.data_problem.contains("vnstat");
-    let (shown_rx, shown_tx) = if slice_on {
-        (snapshot.slice_rx, snapshot.slice_tx)
-    } else {
-        (snapshot.period_rx, snapshot.period_tx)
-    };
+    let vnstat_missing = snapshot.data_problem.contains("vnstat") && !ssid_on;
     let (ring_value, ring_unit) = if vnstat_missing {
         ("—".to_string(), String::new())
     } else {
@@ -507,7 +520,7 @@ fn App() -> Element {
 
     let x_labels: Vec<String> = if buckets.is_empty() {
         vec!["—".to_string()]
-    } else if mode() == "Jour" {
+    } else if !month_mode {
         // Huit tranches fixes : chaque barre a son heure, l'axe ne bouge plus.
         buckets.iter().map(|bucket| time_label(&bucket.label)).collect()
     } else {
@@ -542,7 +555,9 @@ fn App() -> Element {
         .cloned()
         .collect();
 
-    let scope_label = if month_mode {
+    let scope_label = if ssid_on {
+        format!("SSID « {} » · {ssid_period_label}", snapshot.ssid_name)
+    } else if month_mode {
         "mois affichés".to_string()
     } else if slice_on {
         format!(
@@ -725,13 +740,49 @@ fn App() -> Element {
             };
             let energy = bucket.rx + bucket.tx;
             let share = bucket_share(energy, series_total);
-            let scope = if month_mode { "sur les mois affichés" } else { "du jour" };
+            let scope = if ssid_on {
+                "sur la période affichée"
+            } else if month_mode {
+                "sur les mois affichés"
+            } else {
+                "du jour"
+            };
             (title, bucket.rx, bucket.tx, energy, format!("{share:.0} % {scope}"))
         })
     });
     let view_prev = view.clone();
     let view_next = view.clone();
     let view_all = view.clone();
+    let iface_button_label = if ssid_on {
+        format!("Wi‑Fi · {}", snapshot.ssid_name)
+    } else {
+        snapshot.iface.clone()
+    };
+    let mode_button_label = if ssid_on {
+        (if month_mode { "30 jours" } else { "7 jours" }).to_string()
+    } else {
+        mode()
+    };
+    let ssid_apps_now: Vec<data::AppUse> = if ssid_on {
+        let source = if month_mode {
+            &snapshot.ssid_month_apps
+        } else {
+            &snapshot.ssid_week_apps
+        };
+        source
+            .iter()
+            .filter(|app| needle.is_empty() || app.name.to_lowercase().contains(&needle))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let ssid_apps_top = scale_for(&ssid_apps_now, 0);
+    let ssid_apps_empty = if needle.is_empty() {
+        "Aucune application mesurée pour ce SSID sur la période.".to_string()
+    } else {
+        "Aucune application ne correspond.".to_string()
+    };
     let can_go_back = snapshot.day_offset < snapshot.max_offset;
     let can_go_next = snapshot.day_offset > 0;
 
@@ -1389,23 +1440,23 @@ fn App() -> Element {
             if current_tab == "apercu" {
             // Sélecteurs
             div { class: "controls",
-                button { class: "select", "title": "Période du graphique : jour ou mois", onclick: move |_| {
+                button { class: "select", "title": if ssid_on { "Période du graphique : 7 ou 30 jours" } else { "Période du graphique : jour ou mois" }, onclick: move |_| {
                     let next = if mode() == "Jour" { "Mois" } else { "Jour" };
                     mode.set(next.to_string());
                     // Une barre choisie dans l'autre mode n'a plus de sens.
                     selected_bin.set(None);
                 },
-                    "{mode()}"
+                    "{mode_button_label}"
                     svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
                         polygon { points: "6,9 18,9 12,16" }
                     }
                 }
                 div { class: "ifacepick",
-                    button { class: "select", "title": "Interface réseau filtrée", onclick: move |_| {
+                    button { class: "select", "title": "Interface ou Wi-Fi (SSID) filtré", onclick: move |_| {
                         let open = iface_menu();
                         iface_menu.set(!open);
                     },
-                        "{snapshot.iface}"
+                        "{iface_button_label}"
                         svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
                             polygon { points: "6,9 18,9 12,16" }
                         }
@@ -1413,7 +1464,12 @@ fn App() -> Element {
                     if iface_menu() {
                         div { class: "menu",
                             button { class: "menuitem", "title": "Graphique sur toutes les interfaces", onclick: move |_| {
-                                view_all.lock().unwrap().iface = None;
+                                {
+                                    let mut guard = view_all.lock().unwrap();
+                                    guard.iface = None;
+                                    guard.ssid = None;
+                                }
+                                selected_bin.set(None);
                                 data::refresh_now();
                                 iface_menu.set(false);
                             },
@@ -1425,11 +1481,39 @@ fn App() -> Element {
                                     let view_item = view.clone();
                                     rsx! {
                                         button { class: "menuitem", "title": "Graphique sur {name}", onclick: move |_| {
-                                            view_item.lock().unwrap().iface = Some(name.clone());
+                                            {
+                                                let mut guard = view_item.lock().unwrap();
+                                                guard.iface = Some(name.clone());
+                                                guard.ssid = None;
+                                            }
+                                            selected_bin.set(None);
                                             data::refresh_now();
                                             iface_menu.set(false);
                                         },
                                             "{name}"
+                                        }
+                                    }
+                                }
+                            }
+                            if !snapshot.ssid_networks.is_empty() {
+                                div { class: "menulabel", "Par Wi‑Fi (SSID)" }
+                                for name in snapshot.ssid_networks.iter() {
+                                    {
+                                        let name = name.clone();
+                                        let view_item = view.clone();
+                                        rsx! {
+                                            button { class: "menuitem", "title": "Graphique et applications sur {name}", onclick: move |_| {
+                                                {
+                                                    let mut guard = view_item.lock().unwrap();
+                                                    guard.iface = None;
+                                                    guard.ssid = Some(name.clone());
+                                                }
+                                                selected_bin.set(None);
+                                                data::refresh_now();
+                                                iface_menu.set(false);
+                                            },
+                                                "{name}"
+                                            }
                                         }
                                     }
                                 }
@@ -1483,33 +1567,41 @@ fn App() -> Element {
                         }
                     }
                 } else {
-                    div { class: "datebar",
-                        span { class: "spacer" }
-                        button { class: "arrow", aria_label: "Jour précédent", "title": "Jour précédent",
-                            disabled: !can_go_back,
-                            onclick: move |_| {
-                                view_prev.lock().unwrap().day_offset += 1;
-                                data::refresh_now();
-                                selected_bin.set(None);
-                            },
-                            svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
-                                stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
-                                polyline { points: "15,5 8,12 15,19" }
-                            }
+                    if ssid_on {
+                        div { class: "datebar",
+                            span { class: "spacer" }
+                            span { class: "date", "title": "Trafic mesuré par le démon, classé par réseau", "SSID « {snapshot.ssid_name} » · {ssid_period_label}" }
+                            span { class: "spacer" }
                         }
-                        span { class: "date", "title": "Jour affiché dans le graphique", "{snapshot.date_label}" }
-                        if can_go_next {
-                            button { class: "arrow", aria_label: "Jour suivant", "title": "Jour suivant",
+                    } else {
+                        div { class: "datebar",
+                            span { class: "spacer" }
+                            button { class: "arrow", aria_label: "Jour précédent", "title": "Jour précédent",
+                                disabled: !can_go_back,
                                 onclick: move |_| {
-                                    let mut guard = view_next.lock().unwrap();
-                                    guard.day_offset = (guard.day_offset - 1).max(0);
-                                    drop(guard);
+                                    view_prev.lock().unwrap().day_offset += 1;
                                     data::refresh_now();
                                     selected_bin.set(None);
                                 },
                                 svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                                     stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
-                                    polyline { points: "9,5 16,12 9,19" }
+                                    polyline { points: "15,5 8,12 15,19" }
+                                }
+                            }
+                            span { class: "date", "title": "Jour affiché dans le graphique", "{snapshot.date_label}" }
+                            if can_go_next {
+                                button { class: "arrow", aria_label: "Jour suivant", "title": "Jour suivant",
+                                    onclick: move |_| {
+                                        let mut guard = view_next.lock().unwrap();
+                                        guard.day_offset = (guard.day_offset - 1).max(0);
+                                        drop(guard);
+                                        data::refresh_now();
+                                        selected_bin.set(None);
+                                    },
+                                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                                        stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
+                                        polyline { points: "9,5 16,12 9,19" }
+                                    }
                                 }
                             }
                         }
@@ -1518,7 +1610,7 @@ fn App() -> Element {
                         div { class: "ymax", "title": "Pic de la période : {fmt_bytes(max)}",
                             if vnstat_missing { "—" } else { "{fmt_bytes(max)}" }
                         }
-                        div { class: "bars",
+                        div { class: if buckets.len() > 12 { "bars dense" } else { "bars" },
                             for (index, bucket) in buckets.iter().enumerate() {
                                 {
                                     let energy = energy_of(bucket);
@@ -1716,9 +1808,19 @@ fn App() -> Element {
                 }
             }
 
-            // Applications de l'aperçu : la tranche choisie filtre la liste.
+            // Applications de l'aperçu : le SSID ou la tranche choisie filtre la liste.
             div { class: "applist",
-                if slice_on {
+                if ssid_on {
+                    if !snapshot.ssid_error.is_empty() {
+                        div { class: "datanote error", "Magasin de trafic indisponible : {snapshot.ssid_error}" }
+                    }
+                    div { class: "secthead", "Détail par application · SSID « {snapshot.ssid_name} » · {ssid_period_label}" }
+                    AppList { apps: ssid_apps_now.clone(), top: ssid_apps_top, empty: ssid_apps_empty.clone(),
+                        on_open: move |_| {} }
+                    div { class: "note",
+                        "Octets par application mesurés par sockets TCP et rangés sous le SSID connecté au moment du relevé. « Non attribué » couvre le reste des octets de l'interface. Le suivi commence au démarrage du démon."
+                    }
+                } else if slice_on {
                     {
                         let needle = query().trim().to_lowercase();
                         let slice_view: Vec<data::AppUse> = snapshot
@@ -1749,19 +1851,19 @@ fn App() -> Element {
                 }
             }
             // Hors de la liste défilante : le lien reste toujours visible.
-            if !slice_on && needle.is_empty() && snapshot.apps_total > 6 {
+            if !slice_on && !ssid_on && needle.is_empty() && snapshot.apps_total > 6 {
                 button { class: "morelink",
                     "title": "Ouvrir l'onglet Applications",
                     onclick: move |_| tab.set("applications".to_string()),
                     "Voir les {snapshot.apps_total} applications →"
                 }
             }
-            if snapshot.apps_stale {
+            if snapshot.apps_stale && !ssid_on {
                 div { class: "note",
                     "Aucun relevé récent des applications : le service glasswire-alertd est-il lancé ? (systemctl --user status glasswire-alertd)"
                 }
             }
-            if snapshot.day_offset > 0 {
+            if snapshot.day_offset > 0 && !ssid_on {
                 div { class: "note",
                     "Les applications montrent le trafic mesuré {since_note}, pas celui du {snapshot.date_label} : la mesure ne garde pas d'historique par application."
                 }
@@ -2248,6 +2350,8 @@ body { background: #fff; color: var(--ink);
   font-size: 14px; color: var(--ink); padding: 8px 10px; border-radius: 7px;
   cursor: pointer; white-space: nowrap; }
 .menuitem:hover { background: #f0f8fc; }
+.menulabel { padding: 8px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: .4px;
+  text-transform: uppercase; color: var(--muted); }
 .pill { border: 1px solid #dbe8f0; background: #fff; border-radius: 18px;
   padding: 4px 12px; display: flex; align-items: center; cursor: default; }
 .iconbtn:hover { color: var(--cyan); }
@@ -2275,6 +2379,9 @@ body { background: #fff; color: var(--ink);
 .ymax { position: absolute; top: 2px; left: 2px; font-size: 11px; color: var(--muted); }
 .bars { display: flex; align-items: flex-end; justify-content: space-around;
   gap: 8px; height: 100%; padding-top: 26px; }
+.bars.dense { gap: 2px; }
+.bars.dense .bar { flex: 1 1 0; min-width: 0; }
+.bars.dense .stack { width: 100%; max-width: 12px; }
 .bar { flex: 0 0 24px; display: flex; flex-direction: column; justify-content: flex-end;
   align-items: center; height: 100%; position: relative; background: none; border: 0;
   padding: 0; cursor: pointer; }
