@@ -25,6 +25,17 @@ DEFAULTS = {
     "devices": {
         "refresh_s": 30,
     },
+    "tracking": {
+        "excluded_apps": [],
+    },
+    "quota": {
+        "enabled": False,
+        "bytes": 107374182400,
+        "period": "month",
+        "start": "",
+        "end": "",
+        "interface": "",
+    },
 }
 
 

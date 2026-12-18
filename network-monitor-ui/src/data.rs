@@ -4,7 +4,7 @@
 //! seul collecteur et écrit les totaux par application dans
 //! `$XDG_STATE_HOME/glasswire-companion/app-totals.json`. Ici on lit ce fichier
 //! et l'archive des jours passés `app-days.json`, et on ajoute vnstat.
-use crate::{alerts, devices, icons};
+use crate::{alerts, devices, icons, quota, tracking};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -312,6 +312,10 @@ pub struct Snapshot {
     pub devices: devices::DevicesView,
     /// Réglages d'alertes lus dans `config.json`.
     pub alert_settings: alerts::Settings,
+    /// Applications connues et masquées (contrat `tracking.json`).
+    pub tracking: tracking::Tracking,
+    /// Volume de données et consommation (contrat `quota.json`).
+    pub quota: quota::Quota,
     /// État du service d'alertes, lu hors du fil UI.
     pub service: ServiceState,
     /// Journaux d'alertes récents, toutes dates confondues.
@@ -1121,6 +1125,14 @@ fn slice_for(hours: &AppHours, day: &str, start: usize) -> (Vec<AppUse>, usize, 
     (apps, covered, rx_total, tx_total)
 }
 
+/// Retire les applications masquées (exclues du suivi).
+fn keep_tracked(apps: &mut Vec<AppUse>, tracking: &tracking::Tracking) {
+    if tracking.excluded.is_empty() {
+        return;
+    }
+    apps.retain(|app| !tracking.is_excluded(&app.name));
+}
+
 /// Octets TCP observés par adresse distante pour un jour.
 fn read_ip_day(day: &str) -> Vec<(String, u64, u64)> {
     let path = crate::companion::state_dir().join("ip-hours.json");
@@ -1243,6 +1255,8 @@ fn collect(view: &View) -> Snapshot {
     let today_str = today();
     let totals = read_totals(&today_str);
     let live = read_live();
+    let tracking = tracking::read();
+    let quota_state = quota::read();
     // Le démon réécrit live-rate.json à chaque fenêtre (2 s), même sans trafic :
     // il sert de battement de cœur. Un fichier de totaux ancien avec un
     // battement frais veut dire « aucun trafic », pas « démon arrêté ».
@@ -1254,6 +1268,7 @@ fn collect(view: &View) -> Snapshot {
     let other_tx = day_all.1.saturating_sub(totals.start_tx).saturating_sub(attr_tx);
     let since_label = totals.since.clone();
     let mut list = totals.apps;
+    keep_tracked(&mut list, &tracking);
 
     // ---- Période de l'onglet Applications : 1, 7 ou 30 jours ----
     // Fenêtre calendaire stricte : les jours manquants restent manquants.
@@ -1284,6 +1299,7 @@ fn collect(view: &View) -> Snapshot {
         .into_iter()
         .map(|(name, (rx, tx))| AppUse { name, rx, tx, icon: None })
         .collect();
+    keep_tracked(&mut apps_period, &tracking);
     apps_period.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
     let apps_period_total = apps_period.len();
     apps_period.truncate(24);
@@ -1316,13 +1332,14 @@ fn collect(view: &View) -> Snapshot {
     let devices_view = devices::read();
     let recent = recent_alerts(&events, 80);
     // `app-hours.json` n'est lu que si une tranche est choisie.
-    let (slice_apps, slice_cover_hours, _apps_rx, _apps_tx) = match view.selected_bin {
+    let (mut slice_apps, slice_cover_hours, _apps_rx, _apps_tx) = match view.selected_bin {
         Some(bin) if bin < 8 => {
             let app_hours = read_app_hours();
             slice_for(&app_hours, &shown_day, bin * 3)
         }
         _ => (Vec::new(), 0, 0, 0),
     };
+    keep_tracked(&mut slice_apps, &tracking);
     // Le donut et les totaux de la tranche restent les octets vnstat : la liste
     // d'applications, elle, vient des mesures horaires par application.
     let (slice_rx, slice_tx) = view
@@ -1407,6 +1424,8 @@ fn collect(view: &View) -> Snapshot {
         alerts,
         devices: devices_view,
         alert_settings,
+        tracking,
+        quota: quota_state,
         service,
         recent_alerts: recent,
         live,
@@ -1735,5 +1754,22 @@ mod tests {
 
     fn events_for_day(events: &[Event], day: &str) -> Vec<Alert> {
         alerts_for(events, day)
+    }
+
+    #[test]
+    fn excluded_apps_are_removed_from_lists() {
+        let mut apps = vec![
+            AppUse { name: "codex".to_string(), rx: 10, tx: 5, icon: None },
+            AppUse { name: "steam".to_string(), rx: 20, tx: 2, icon: None },
+        ];
+        let tracking = tracking::Tracking {
+            excluded: vec!["steam".to_string()],
+            ..Default::default()
+        };
+        keep_tracked(&mut apps, &tracking);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].name, "codex");
+        keep_tracked(&mut apps, &tracking::Tracking::default());
+        assert_eq!(apps.len(), 1);
     }
 }

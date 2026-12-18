@@ -11,6 +11,8 @@ mod companion;
 mod data;
 mod devices;
 mod icons;
+mod quota;
+mod tracking;
 use data::{bucket_share, buckets_total, fmt_bytes, fmt_rate, Snapshot};
 
 const CHART_H: f64 = 168.0;
@@ -309,6 +311,20 @@ fn App() -> Element {
     let mut alert_msg = use_signal(String::new);
     let mut alert_busy = use_signal(|| false);
     let mut alert_ok = use_signal(|| true);
+    // Page « Applis suivies » : brouillon des exclusions et recherche.
+    let mut tracked_open = use_signal(|| false);
+    let mut tracked_search = use_signal(String::new);
+    let mut tracked_draft = use_signal(Vec::<String>::new);
+    let mut tracked_msg = use_signal(String::new);
+    let mut tracked_busy = use_signal(|| false);
+    let mut tracked_ok = use_signal(|| true);
+    // Page « Volume de données » : formulaire du quota.
+    let mut quota_open = use_signal(|| false);
+    let mut quota_form = use_signal(quota::Settings::default);
+    let mut quota_unit = use_signal(|| "Go".to_string());
+    let mut quota_msg = use_signal(String::new);
+    let mut quota_busy = use_signal(|| false);
+    let mut quota_ok = use_signal(|| true);
     let view_bin = view.clone();
 
     // Une seule source de vérité : le signal `selected_bin` pilote la vue.
@@ -352,15 +368,23 @@ fn App() -> Element {
                 Some(running) => {
                     devices_busy.set(running.tag == "devices");
                     alert_busy.set(running.tag == "alerts");
+                    tracked_busy.set(running.tag == "tracking");
+                    quota_busy.set(running.tag == "quota");
                     if running.tag == "devices" {
                         devices_msg.set(running.label);
                     } else if running.tag == "alerts" {
                         alert_msg.set(running.label);
+                    } else if running.tag == "tracking" {
+                        tracked_msg.set(running.label);
+                    } else if running.tag == "quota" {
+                        quota_msg.set(running.label);
                     }
                 }
                 None => {
                     devices_busy.set(false);
                     alert_busy.set(false);
+                    tracked_busy.set(false);
+                    quota_busy.set(false);
                 }
             }
             if let Some(report) = companion::take_report() {
@@ -370,6 +394,14 @@ fn App() -> Element {
                 } else if report.tag == "alerts" {
                     alert_ok.set(report.ok);
                     alert_msg.set(report.message);
+                } else if report.tag == "tracking" {
+                    tracked_ok.set(report.ok);
+                    tracked_msg.set(report.message);
+                    data::refresh_now();
+                } else if report.tag == "quota" {
+                    quota_ok.set(report.ok);
+                    quota_msg.set(report.message);
+                    data::refresh_now();
                 }
             }
             tokio::time::sleep(Duration::from_millis(600)).await;
@@ -648,6 +680,73 @@ fn App() -> Element {
         .iter()
         .map(|app| app.rx + app.tx)
         .sum();
+    // Cartes « Applis suivies » et « Volume restant » de l'Aperçu.
+    let tracking_sub = if !snapshot.tracking.error.is_empty() {
+        "Indisponible".to_string()
+    } else if snapshot.tracking.hidden > 0 {
+        format!(
+            "{} suivies · {} masquées",
+            snapshot.tracking.tracked, snapshot.tracking.hidden
+        )
+    } else {
+        format!("{} suivies", snapshot.tracking.tracked)
+    };
+    let quota_state = &snapshot.quota;
+    let quota_pct = quota_state.percent();
+    let quota_over = quota_state.error.is_empty() && quota_state.over > 0;
+    let quota_cls = if quota_over || quota_pct >= 100.0 {
+        "over"
+    } else if quota_pct >= 80.0 {
+        "warn"
+    } else {
+        ""
+    };
+    let quota_sub = if !quota_state.error.is_empty() {
+        "Indisponible".to_string()
+    } else if !quota_state.enabled {
+        "Définir un volume".to_string()
+    } else if quota_state.over > 0 {
+        format!("Dépassé de {}", fmt_bytes(quota_state.over))
+    } else {
+        format!(
+            "{} restants sur {}",
+            fmt_bytes(quota_state.remaining),
+            fmt_bytes(quota_state.bytes)
+        )
+    };
+    let quota_sub2 = if quota_state.error.is_empty() && quota_state.enabled {
+        format!(
+            "{} · ≈ {}/jour",
+            quota_state.label,
+            fmt_bytes(quota_state.daily_allowance)
+        )
+    } else {
+        String::new()
+    };
+    let tracked_needle = tracked_search().trim().to_lowercase();
+    let tracked_now = tracked_draft();
+    let tracked_rows: Vec<String> = snapshot
+        .tracking
+        .apps
+        .iter()
+        .filter(|app| tracked_needle.is_empty() || app.name.to_lowercase().contains(&tracked_needle))
+        .map(|app| app.name.clone())
+        .collect();
+    let tracked_all: Vec<String> = snapshot.tracking.apps.iter().map(|app| app.name.clone()).collect();
+    let tracked_draft_hidden = tracked_now
+        .iter()
+        .filter(|name| snapshot.tracking.apps.iter().any(|app| &&app.name == name))
+        .count();
+    let tracked_page_sub = format!(
+        "{} suivies · {} masquées sur {}",
+        snapshot.tracking.total.saturating_sub(tracked_draft_hidden),
+        tracked_draft_hidden,
+        snapshot.tracking.total
+    );
+    let quota_edit = quota_form();
+    let quota_unit_now = quota_unit();
+    let snap_for_track = snapshot.clone();
+    let snap_for_quota = snapshot.clone();
     let max_day = snapshot
         .days
         .iter()
@@ -717,6 +816,265 @@ fn App() -> Element {
                     }
                     div { class: "detailnote",
                         Info { tip: format!("Chiffres mesurés en local pour « {detail_scope} ». Le noyau ne donne que l'instant présent : chaque jour mesuré est enregistré dans app-days.json et gardé 30 jours. Le graphique, lui, couvre le jour affiché.") }
+                    }
+                }
+            }
+
+            // Page « Applis suivies » : basculer chaque application entre suivie et masquée.
+            if tracked_open() {
+                div { class: "quickpage",
+                    div { class: "detailbar",
+                        button { class: "arrow", "title": "Retour à l'aperçu",
+                            onclick: move |_| tracked_open.set(false),
+                            svg { view_box: "0 0 24 24", width: "20", height: "20", fill: "none",
+                                stroke: "currentColor", stroke_width: "1.8", stroke_linecap: "round",
+                                polyline { points: "15,5 8,12 15,19" }
+                            }
+                        }
+                        span { class: "detailtitle", "Applis suivies" }
+                        Info { tip: "Une application masquée n'est plus mesurée ni affichée dans les listes, et ne déclenche plus d'alerte « nouvelle application ». Le total général vnstat ne change pas. Les réglages sont validés et écrits par le compagnon ; le démon les applique sans redémarrage.".to_string() }
+                    }
+                    div { class: "pagehead",
+                        span { class: "pagesub", "{tracked_page_sub}" }
+                    }
+                    div { class: "devcontrols",
+                        input {
+                            class: "searchinput",
+                            r#type: "text",
+                            placeholder: "Rechercher une application",
+                            "title": "Filtrer la liste des applications connues",
+                            value: "{tracked_search()}",
+                            oninput: move |event| tracked_search.set(event.value()),
+                        }
+                        button { class: "chip btn", "title": "Suivre toutes les applications",
+                            onclick: move |_| tracked_draft.set(Vec::new()),
+                            "Tout suivre"
+                        }
+                        button { class: "chip btn", "title": "Masquer toutes les applications",
+                            onclick: move |_| tracked_draft.set(tracked_all.clone()),
+                            "Tout masquer"
+                        }
+                    }
+                    if !tracked_msg().is_empty() {
+                        div { class: "msgwrap",
+                            div { class: if tracked_busy() { "datanote" } else if tracked_ok() { "datanote info" } else { "datanote error" }, "{tracked_msg}" }
+                        }
+                    }
+                    div { class: "tracklist",
+                        if tracked_rows.is_empty() {
+                            div { class: "empty", "Aucune application ne correspond." }
+                        }
+                        for name in tracked_rows.iter() {
+                            {
+                                let hidden = tracked_now.iter().any(|item| item == name);
+                                let name_click = name.clone();
+                                rsx! {
+                                    div { class: "trackrow",
+                                        div { class: "avatar", style: "background: {avatar_color(name)}", "{monogram(name)}" }
+                                        span { class: "trackname", "title": "{name}", "{name}" }
+                                        button { class: if hidden { "toggle off" } else { "toggle on" },
+                                            "title": if hidden { "Suivre cette application" } else { "Masquer cette application" },
+                                            onclick: move |_| {
+                                                let mut draft = tracked_draft();
+                                                if let Some(pos) = draft.iter().position(|item| item == &name_click) {
+                                                    draft.remove(pos);
+                                                } else {
+                                                    draft.push(name_click.clone());
+                                                }
+                                                tracked_draft.set(draft);
+                                            },
+                                            if hidden { "Masquée" } else { "Suivie" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "buttonrow",
+                        button { class: "btn primary", disabled: tracked_busy(),
+                            "title": "Valider et écrire les exclusions dans la configuration",
+                            onclick: move |_| {
+                                if tracking::start_save(&tracked_draft()) {
+                                    tracked_msg.set("Enregistrement des applis suivies…".to_string());
+                                } else {
+                                    tracked_msg.set("Une action est déjà en cours.".to_string());
+                                }
+                            },
+                            "Enregistrer"
+                        }
+                    }
+                }
+            }
+
+            // Page « Volume de données » : quota virtuel sur une période choisie.
+            if quota_open() {
+                div { class: "quickpage",
+                    div { class: "detailbar",
+                        button { class: "arrow", "title": "Retour à l'aperçu",
+                            onclick: move |_| quota_open.set(false),
+                            svg { view_box: "0 0 24 24", width: "20", height: "20", fill: "none",
+                                stroke: "currentColor", stroke_width: "1.8", stroke_linecap: "round",
+                                polyline { points: "15,5 8,12 15,19" }
+                            }
+                        }
+                        span { class: "detailtitle", "Volume de données" }
+                        Info { tip: "Volume virtuel que l'utilisateur s'accorde sur une période. La consommation vient des jours vnstat (toutes interfaces ou une seule). Le calcul se fait côté compagnon dans quota.json.".to_string() }
+                    }
+                    if quota_state.enabled && quota_state.error.is_empty() {
+                        div { class: "qpreview",
+                            div { class: "qpct",
+                                span { "Consommé : {fmt_bytes(quota_state.consumed)} sur {fmt_bytes(quota_state.bytes)}" }
+                                span { "{quota_pct:.0} %" }
+                            }
+                            div { class: "qbar big",
+                                div { class: "qfill {quota_cls}", style: "width: {quota_pct:.1}%" }
+                            }
+                        }
+                    }
+                    if !quota_state.error.is_empty() {
+                        div { class: "datanote error", "Calcul du volume indisponible : {quota_state.error}" }
+                    } else if quota_state.enabled {
+                        div { class: "kvgrid",
+                            div { class: "kvrow", span { class: "kk", "Restant" } span { "{fmt_bytes(quota_state.remaining)}" } }
+                            if quota_state.over > 0 {
+                                div { class: "kvrow", span { class: "kk", "Dépassement" } span { "{fmt_bytes(quota_state.over)}" } }
+                            }
+                            div { class: "kvrow", span { class: "kk", "Période" } span { "{quota_state.label}" } }
+                            div { class: "kvrow", span { class: "kk", "Jours restants" } span { "{quota_state.days_left} sur {quota_state.days_total}" } }
+                            div { class: "kvrow", span { class: "kk", "Moyenne autorisée" } span { "≈ {fmt_bytes(quota_state.daily_allowance)}/jour" } }
+                        }
+                    }
+                    div { class: "secthead", "Réglages" }
+                    div { class: "formgrid",
+                        button { class: if quota_edit.enabled { "chip on" } else { "chip" },
+                            "title": "Activer ou désactiver le quota",
+                            onclick: move |_| {
+                                let mut form = quota_form();
+                                form.enabled = !form.enabled;
+                                quota_form.set(form);
+                            },
+                            if quota_edit.enabled { "Quota actif : oui" } else { "Quota actif : non" }
+                        }
+                        label { class: "field",
+                            span { "Volume ({quota_unit_now})" }
+                            input { class: "forminput", r#type: "number", step: "0.5", min: "0.1",
+                                value: "{quota::unit_value(quota_edit.bytes, &quota_unit_now)}",
+                                oninput: move |event| {
+                                    if let Some(bytes) = quota::bytes_from_value(&event.value(), &quota_unit()) {
+                                        let mut form = quota_form();
+                                        form.bytes = bytes;
+                                        quota_form.set(form);
+                                    }
+                                },
+                            }
+                        }
+                        div { class: "field",
+                            span { "Unité" }
+                            div { class: "perchips flush",
+                                for unit in ["Go", "Mo"] {
+                                    button { class: if quota_unit_now == unit { "chip on" } else { "chip" },
+                                        "title": "Afficher le volume en {unit}",
+                                        onclick: move |_| quota_unit.set(unit.to_string()),
+                                        "{unit}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "secthead", "Période" }
+                    div { class: "perchips",
+                        for (key, label) in [("day", "Jour"), ("week", "Semaine"), ("month", "Mois"), ("custom", "Personnalisée")] {
+                            {
+                                let on = quota_edit.period == key;
+                                rsx! {
+                                    button { class: if on { "chip on" } else { "chip" },
+                                        "title": "Période du quota : {label}",
+                                        onclick: move |_| {
+                                            let mut form = quota_form();
+                                            form.period = key.to_string();
+                                            quota_form.set(form);
+                                        },
+                                        "{label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if quota_edit.period == "custom" {
+                        div { class: "formgrid",
+                            label { class: "field",
+                                span { "Début" }
+                                input { class: "forminput", r#type: "date",
+                                    value: "{quota_edit.start}",
+                                    oninput: move |event| {
+                                        let mut form = quota_form();
+                                        form.start = event.value();
+                                        quota_form.set(form);
+                                    },
+                                }
+                            }
+                            label { class: "field",
+                                span { "Fin" }
+                                input { class: "forminput", r#type: "date",
+                                    value: "{quota_edit.end}",
+                                    oninput: move |event| {
+                                        let mut form = quota_form();
+                                        form.end = event.value();
+                                        quota_form.set(form);
+                                    },
+                                }
+                            }
+                        }
+                    }
+                    div { class: "secthead", "Interface comptée" }
+                    div { class: "perchips",
+                        button { class: if quota_edit.interface.is_empty() { "chip on" } else { "chip" },
+                            "title": "Compter toutes les interfaces vnstat",
+                            onclick: move |_| {
+                                let mut form = quota_form();
+                                form.interface = String::new();
+                                quota_form.set(form);
+                            },
+                            "Toutes"
+                        }
+                        for name in snapshot.ifaces.iter() {
+                            {
+                                let name = name.clone();
+                                let on = quota_edit.interface == name;
+                                rsx! {
+                                    button { class: if on { "chip on" } else { "chip" },
+                                        "title": "Compter seulement {name}",
+                                        onclick: move |_| {
+                                            let mut form = quota_form();
+                                            form.interface = name.clone();
+                                            quota_form.set(form);
+                                        },
+                                        "{name}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !quota_msg().is_empty() {
+                        div { class: "msgwrap",
+                            div { class: if quota_busy() { "datanote" } else if quota_ok() { "datanote info" } else { "datanote error" }, "{quota_msg}" }
+                        }
+                    }
+                    div { class: "buttonrow",
+                        button { class: "btn primary", disabled: quota_busy(),
+                            "title": "Valider, écrire la configuration et recalculer le volume",
+                            onclick: move |_| {
+                                if quota::start_save(&quota_form()) {
+                                    quota_msg.set("Enregistrement du volume…".to_string());
+                                } else {
+                                    quota_msg.set("Une action est déjà en cours.".to_string());
+                                }
+                            },
+                            "Enregistrer"
+                        }
+                    }
+                    div { class: "notice",
+                        "Le volume virtuel est comparé aux jours vnstat de la période choisie. Une période terminée ne compte plus de jours restants ; le reste est plancher à zéro et le dépassement est affiché à part."
                     }
                 }
             }
@@ -1059,6 +1417,59 @@ fn App() -> Element {
                         text { x: "60", y: "74", text_anchor: "middle", fill: MUTED,
                             font_size: "11", "{ring_unit}" }
                     }
+                }
+            }
+
+            // Deux cartes ouvrant leurs pages : applis suivies et volume restant.
+            div { class: "quickrow",
+                button { class: "quickcard", "title": "Choisir les applications suivies",
+                    onclick: move |_| {
+                        tracked_draft.set(snap_for_track.tracking.excluded.clone());
+                        tracked_search.set(String::new());
+                        tracked_msg.set(String::new());
+                        tracked_open.set(true);
+                    },
+                    span { class: "qicon",
+                        svg { view_box: "0 0 24 24", width: "16", height: "16", fill: "none",
+                            stroke: "currentColor", stroke_width: "2", stroke_linecap: "round",
+                            line { x1: "5", y1: "7", x2: "19", y2: "7" }
+                            line { x1: "5", y1: "12", x2: "19", y2: "12" }
+                            line { x1: "5", y1: "17", x2: "19", y2: "17" }
+                        }
+                    }
+                    div { class: "qtext",
+                        span { class: "qtitle", "Applis suivies" }
+                        span { class: "qsub", "{tracking_sub}" }
+                    }
+                    span { class: "qchev", "›" }
+                }
+                button { class: "quickcard", "title": "Définir un volume de données virtuel",
+                    onclick: move |_| {
+                        quota_form.set(quota::Settings::from_quota(&snap_for_quota.quota));
+                        quota_unit.set("Go".to_string());
+                        quota_msg.set(String::new());
+                        quota_open.set(true);
+                    },
+                    span { class: "qicon",
+                        svg { view_box: "0 0 24 24", width: "16", height: "16", fill: "none",
+                            stroke: "currentColor", stroke_width: "2", stroke_linecap: "round",
+                            circle { cx: "12", cy: "12", r: "8" }
+                            polyline { points: "12,7 12,12 15.5,14" }
+                        }
+                    }
+                    div { class: "qtext",
+                        span { class: "qtitle", "Volume restant" }
+                        span { class: "qsub", "{quota_sub}" }
+                        if quota_state.error.is_empty() && quota_state.enabled {
+                            div { class: "qbar",
+                                div { class: "qfill {quota_cls}", style: "width: {quota_pct:.1}%" }
+                            }
+                        }
+                        if !quota_sub2.is_empty() {
+                            span { class: "qsub2", "{quota_sub2}" }
+                        }
+                    }
+                    span { class: "qchev", "›" }
                 }
             }
 
@@ -1547,7 +1958,7 @@ const CSS: &str = r#"
 * { box-sizing: border-box; margin: 0; padding: 0; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .spacer { width: 36px; flex: none; }
-.info { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+span.info { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
   border-radius: 50%; background: var(--line); color: var(--muted); font-size: 11px;
   font-style: normal; font-weight: 600; cursor: help; flex: none; }
 .morelink { display: block; width: 100%; background: #fff; border: 0;
@@ -1809,4 +2220,46 @@ body { background: #fff; color: var(--ink);
   font-family: inherit; font-size: 13px; color: var(--ink); background: #fff; outline: none; }
 .forminput:focus { border-color: var(--cyan); }
 .buttonrow { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 16px 6px; }
+.quickrow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid #e9f1f6; flex: none; }
+.quickcard { display: flex; align-items: center; gap: 9px; padding: 9px 10px;
+  background: #fff; border: 1px solid #e2eef6; border-radius: 11px; font-family: inherit;
+  text-align: left; cursor: pointer; min-width: 0; color: var(--ink); }
+.quickcard:hover { border-color: var(--cyan); }
+.qicon { width: 26px; height: 26px; border-radius: 8px; background: var(--soft);
+  display: flex; align-items: center; justify-content: center; color: var(--rx); flex: none; }
+.qtext { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.qtitle { font-size: 12px; font-weight: 600; color: var(--ink-dark); }
+.qsub { font-size: 11px; color: #78909c; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.qsub2 { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.qchev { color: var(--faint); font-size: 18px; line-height: 1; flex: none; }
+.qbar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden;
+  margin-top: 3px; }
+.qbar.big { height: 8px; border-radius: 4px; }
+.qfill { height: 100%; background: var(--cyan); border-radius: 2px; }
+.qfill.warn { background: #ffa726; }
+.qfill.over { background: #ef5350; }
+.qpreview { margin: 12px 16px 6px; }
+.qpct { display: flex; justify-content: space-between; font-size: 12px;
+  color: var(--muted); margin-bottom: 5px; gap: 10px; }
+.quickpage { position: fixed; inset: 0; z-index: 30; background: #fff;
+  display: flex; flex-direction: column; overflow: hidden; }
+.quickpage .detailbar { border-bottom: 1px solid #e2eef6; padding: 12px 14px 10px; }
+.quickpage .detailtitle { flex: 1; }
+.msgwrap { padding: 0 16px; flex: none; }
+.msgwrap .datanote { margin: 6px 0 8px; }
+.quickpage .formgrid, .quickpage .perchips, .quickpage .buttonrow, .quickpage .notice { flex: none; }
+.perchips.flush { padding: 0; }
+.tracklist { flex: 1; overflow-y: auto; min-height: 80px; border-top: 1px solid var(--line); }
+.trackrow { display: flex; align-items: center; gap: 12px; padding: 9px 16px;
+  border-bottom: 1px solid var(--line); }
+.trackrow .avatar { width: 32px; height: 32px; font-size: 14px; }
+.trackname { flex: 1; min-width: 0; font-size: 14px; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toggle { font-size: 12px; padding: 5px 12px; border-radius: 12px; border: 0;
+  font-family: inherit; cursor: pointer; flex: none; }
+.toggle.on { background: #eaf6d9; color: #6d8a00; }
+.toggle.off { background: #f0f4f7; color: #78909c; }
 "#;

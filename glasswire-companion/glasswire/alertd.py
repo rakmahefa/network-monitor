@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import lan, live, sockets
+from . import lan, live, prefs, sockets
 from .netstats import RateSampler
 from .store import Store
 from .util import fmt_bytes, fmt_rate, now_iso
@@ -123,10 +123,15 @@ class SocketTrafficReader(threading.Thread):
 
 class AlertDaemon:
     def __init__(self, dry_run=False, debug=False, overrides=None):
+        self._overrides = dict(overrides or {})
+        self._config_mtime = self._file_mtime()
         self.config = cfg.load_config()
         if overrides:
             self.config["alerts"].update(overrides)
         self.alerts = self.config["alerts"]
+        self._excluded = prefs.excluded_set(self.config)
+        self._quota_at = time.monotonic()
+        self._publish_prefs()
         self.sampler = RateSampler(self.alerts.get("ignore_interfaces", ["lo"]))
         self.dry_run = dry_run
         self.debug = debug
@@ -143,10 +148,40 @@ class AlertDaemon:
         self._ssid_at = 0.0
         self._ssid_recorder = live.SsidRecorder()
 
+    def _file_mtime(self):
+        try:
+            return cfg.CONFIG_FILE.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    def _reload_config(self):
+        """Relit la config quand elle change (exclusions, quota), sans redémarrer."""
+        mtime = self._file_mtime()
+        if mtime == self._config_mtime:
+            return
+        self._config_mtime = mtime
+        self.config = cfg.load_config()
+        if self._overrides:
+            self.config["alerts"].update(self._overrides)
+        self.alerts = self.config["alerts"]
+        self._excluded = prefs.excluded_set(self.config)
+        self._publish_prefs()
+        self._log(f"configuration rechargée : {len(self._excluded)} application(s) masquée(s)")
+
+    def _publish_prefs(self):
+        try:
+            prefs.publish_tracking(self.config)
+        except OSError:
+            pass
+        prefs.publish_quota(self.config)
+        self._quota_at = time.monotonic()
+
     # --- collecte -----------------------------------------------------
     def on_window(self, window, by_address=None):
         """Enregistre le trafic de la fenêtre, puis cherche les nouvelles apps."""
         for name, (inbound, outbound) in window.items():
+            if name in self._excluded:
+                continue
             self._store.add(name, inbound, outbound)
         for address, (inbound, outbound) in (by_address or {}).items():
             self._store.add_ip(address, inbound, outbound)
@@ -155,6 +190,8 @@ class AlertDaemon:
             return
         with self._lock:
             for name, (inbound, outbound) in window.items():
+                if name in self._excluded:
+                    continue
                 total = inbound + outbound
                 if total:
                     self._pending[name] = self._pending.get(name, 0) + total
@@ -169,6 +206,10 @@ class AlertDaemon:
 
     # --- boucle -------------------------------------------------------
     def tick(self, elapsed_active=None):
+        self._reload_config()
+        if time.monotonic() - self._quota_at >= prefs.QUOTA_SAVE_SECONDS:
+            prefs.publish_quota(self.config)
+            self._quota_at = time.monotonic()
         # Les débits en direct sont publiés même si les alertes sont coupées.
         rx, tx, dt = self.sampler.sample()
         ssid, ssid_interface = self._current_ssid()
@@ -272,6 +313,7 @@ class AlertDaemon:
             reader.stop()
             self._ssid_recorder.flush()
             self._store.flush()
+            prefs.publish_quota(self.config)
             self._log("démon d'alertes arrêté")
 
 

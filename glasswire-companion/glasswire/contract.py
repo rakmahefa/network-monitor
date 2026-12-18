@@ -11,7 +11,9 @@ Version 1 :
   - `live-rate.json`    : débits reçus/envoyés et heure de la mesure ;
   - `app-hours.json`    : octets par application et par heure locale ;
   - `ip-hours.json`     : octets TCP observés par adresse distante et par heure ;
-  - `ssid-samples.json` : débits observés avec l'interface et le SSID.
+  - `ssid-samples.json` : débits observés avec l'interface et le SSID ;
+  - `tracking.json`     : applications connues et celles masquées ;
+  - `quota.json`        : volume virtuel consommé et restant sur la période.
 
 Les fichiers internes au Store n'ont pas de `kind` : `app-days.json` est en
 version 1 et `app-totals.json` utilise `TOTALS_VERSION` (version 2).
