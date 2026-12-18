@@ -1388,16 +1388,6 @@ fn App() -> Element {
                         if vnstat_missing { "—" } else { "{fmt_bytes(shown_rx)}" }
                     }
                 }
-                div { class: "stat",
-                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
-                        stroke: GREEN, stroke_width: "2.2", stroke_linecap: "round",
-                        line { x1: "12", y1: "20", x2: "12", y2: "4" }
-                        polyline { points: "6,10 12,4 18,10" }
-                    }
-                    div { class: "val", "title": "Envoyé sur {scope_label}",
-                        if vnstat_missing { "—" } else { "{fmt_bytes(shown_tx)}" }
-                    }
-                }
                 div { class: "stat ringcell", "title": "{ring_title}",
                     svg { view_box: "0 0 120 120", class: "ring", "title": "{ring_title}", width: "112", height: "112",
                         circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: "#dceef7",
@@ -1416,6 +1406,16 @@ fn App() -> Element {
                             font_size: "23", font_weight: "600", "{ring_value}" }
                         text { x: "60", y: "74", text_anchor: "middle", fill: MUTED,
                             font_size: "11", "{ring_unit}" }
+                    }
+                }
+                div { class: "stat",
+                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                        stroke: GREEN, stroke_width: "2.2", stroke_linecap: "round",
+                        line { x1: "12", y1: "20", x2: "12", y2: "4" }
+                        polyline { points: "6,10 12,4 18,10" }
+                    }
+                    div { class: "val", "title": "Envoyé sur {scope_label}",
+                        if vnstat_missing { "—" } else { "{fmt_bytes(shown_tx)}" }
                     }
                 }
             }
@@ -2057,7 +2057,7 @@ body { background: #fff; color: var(--ink);
 .xlabels { display: flex; justify-content: space-between; font-size: 11px;
   color: var(--muted); padding: 8px 6px 2px; }
 
-.statsrow { display: grid; grid-template-columns: 1fr 1fr 1.4fr;
+.statsrow { display: grid; grid-template-columns: 1fr 1.4fr 1fr;
   align-items: center; padding: 10px 6px; border-bottom: 1px solid #e9f1f6; }
 .dayrow .daybar { max-width: 140px; }
 .stat { display: flex; flex-direction: column; align-items: center; gap: 4px; }
