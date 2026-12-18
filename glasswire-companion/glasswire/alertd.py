@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import lan, live, prefs, sockets, ssid_traffic
+from . import lan, live, prefs, sockets, ssid_traffic, traffic_store
 from .netstats import RateSampler
 from .store import Store
 from .util import fmt_bytes, fmt_rate, now_iso
@@ -145,11 +145,16 @@ class AlertDaemon:
         self._started = time.monotonic()
         self._last_spike = 0.0
         self._above_samples = 0
-        self._ssid = ("", "")
-        self._ssid_at = 0.0
+        # Lu dès le démarrage : les premières applications ne sont pas
+        # classées « Hors Wi-Fi » avant le premier tick.
+        self._ssid = lan.current_ssid()
+        self._ssid_at = time.monotonic()
         self._wireless = lan.wireless_interfaces()
         self._ssid_recorder = live.SsidRecorder()
         self._ssid_tracker = ssid_traffic.SsidTracker()
+        # Octets par application en attente de la prochaine fenêtre du démon.
+        self._app_pending = {}
+        self._traffic_tracker = traffic_store.TrafficTracker()
 
     def _file_mtime(self):
         try:
@@ -180,12 +185,25 @@ class AlertDaemon:
         self._quota_at = time.monotonic()
 
     # --- collecte -----------------------------------------------------
+    def _app_network(self):
+        """Réseau attribué aux octets par application : le Wi-Fi connecté, sinon hors Wi-Fi."""
+        ssid, ssid_interface = self._ssid
+        if ssid:
+            return ssid, ssid_interface
+        return ssid_traffic.HORS_WIFI, ""
+
     def on_window(self, window, by_address=None):
         """Enregistre le trafic de la fenêtre, puis cherche les nouvelles apps."""
+        network, iface = self._app_network()
         for name, (inbound, outbound) in window.items():
             if name in self._excluded:
                 continue
             self._store.add(name, inbound, outbound)
+            if inbound + outbound:
+                with self._lock:
+                    slot = self._app_pending.setdefault((name, network, iface), [0, 0])
+                    slot[0] += inbound
+                    slot[1] += outbound
         for address, (inbound, outbound) in (by_address or {}).items():
             self._store.add_ip(address, inbound, outbound)
         self._store.save()
@@ -230,6 +248,18 @@ class AlertDaemon:
                 ssid=ssid,
                 ssid_interface=ssid_interface,
                 wireless=self._wireless,
+                moment=time.time(),
+            )
+            with self._lock:
+                app_cells = self._app_pending
+                self._app_pending = {}
+            self._traffic_tracker.record(
+                self.sampler.rates,
+                dt,
+                ssid=ssid,
+                ssid_interface=ssid_interface,
+                wireless=self._wireless,
+                apps=app_cells,
                 moment=time.time(),
             )
 
@@ -325,6 +355,7 @@ class AlertDaemon:
             reader.stop()
             self._ssid_recorder.flush()
             self._ssid_tracker.flush()
+            self._traffic_tracker.flush()
             self._store.flush()
             prefs.publish_quota(self.config)
             self._log("démon d'alertes arrêté")

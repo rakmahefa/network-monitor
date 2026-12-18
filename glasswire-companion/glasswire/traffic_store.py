@@ -11,12 +11,13 @@ Le compagnon est le seul à écrire ce document (écriture atomique de
 """
 
 import re
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import config as cfg
 from . import contract
-from .ssid_traffic import HORS_WIFI, SSID_MASQUE
+from .ssid_traffic import HORS_WIFI, SSID_MASQUE, label_for
 from .util import now_iso
 
 KIND = "traffic-store"
@@ -25,6 +26,7 @@ NET_OFF_WIFI = HORS_WIFI
 NET_WIFI_HIDDEN = SSID_MASQUE
 NET_MOBILE = "Données mobiles"
 KEEP_DAYS = 90
+SAVE_SECONDS = 30.0
 HOUR_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}$")
 DAY_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -99,10 +101,23 @@ def clean_buckets(raw, hour=False):
     return dict(sorted(buckets.items()))
 
 
+def _cutoff(today=None):
+    today = today or date.today()
+    return (today - timedelta(days=KEEP_DAYS - 1)).isoformat()
+
+
+def prune_in_place(hours, days, today=None):
+    """Retire des dictionnaires mutables les clés plus vieilles que `KEEP_DAYS`."""
+    cutoff = _cutoff(today)
+    for key in [key for key in hours if key[:10] < cutoff]:
+        del hours[key]
+    for key in [key for key in days if key < cutoff]:
+        del days[key]
+
+
 def build_doc(hours=None, days=None, today=None):
     """Document `traffic.json` complet, sans les jours plus vieux que `KEEP_DAYS`."""
-    today = today or date.today()
-    cutoff = (today - timedelta(days=KEEP_DAYS - 1)).isoformat()
+    cutoff = _cutoff(today)
 
     def prune(raw, hour):
         return {
@@ -175,3 +190,114 @@ def read(path=None):
     result["hours"] = clean_buckets(doc.get("hours", {}), hour=True)
     result["days"] = clean_buckets(doc.get("days", {}), hour=False)
     return result
+
+
+class TrafficTracker:
+    """Accumule les cellules (app, réseau, interface) et écrit `traffic.json`.
+
+    Chaque fenêtre mesurée apporte :
+    - les octets par application (sockets TCP), déjà rangés sous un réseau ;
+    - les octets par interface, rangés sous le réseau de l'interface ;
+    - le reste des octets d'interface sous « Non attribué », pour que le total
+      d'un réseau reste celui de son interface.
+    """
+
+    def __init__(self, path=None, save_seconds=SAVE_SECONDS):
+        self.path = Path(path or store_path())
+        self.save_seconds = save_seconds
+        self.hours = {}
+        self.days = {}
+        self._saved_at = None
+        self._loaded = False
+
+    def _ensure(self):
+        if self._loaded:
+            return
+        try:
+            doc = read(self.path)
+            self.hours = doc.get("hours", {})
+            self.days = doc.get("days", {})
+        except contract.ContractError:
+            self.hours = {}
+            self.days = {}
+        self._loaded = True
+
+    def record(
+        self,
+        rates,
+        elapsed,
+        ssid="",
+        ssid_interface="",
+        wireless=(),
+        apps=None,
+        moment=None,
+        force=False,
+    ):
+        """Ajoute une fenêtre mesurée et renvoie le document écrit, ou None."""
+        self._ensure()
+        moment = time.time() if moment is None else moment
+
+        # 1. Octets par application, déjà attribués à un réseau et une interface.
+        app_total = {}
+        for key, pair in (apps or {}).items():
+            try:
+                app, network, iface = key
+                rx, tx = int(pair[0]), int(pair[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if rx < 0 or tx < 0 or rx + tx == 0:
+                continue
+            slot = app_total.setdefault(network, [0, 0])
+            slot[0] += rx
+            slot[1] += tx
+            add_entry(self.hours, self.days, app, network, iface, rx, tx, moment=moment)
+
+        # 2. Octets par interface : le réseau vient de l'interface, moins les
+        #    octets déjà comptés pour les applications de ce même réseau.
+        groups = {}
+        if elapsed and elapsed > 0 and isinstance(rates, dict):
+            for name, pair in rates.items():
+                try:
+                    rx_bps, tx_bps = float(pair[0]), float(pair[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                rx = int(round(max(rx_bps, 0.0) * elapsed))
+                tx = int(round(max(tx_bps, 0.0) * elapsed))
+                if rx + tx == 0:
+                    continue
+                network = label_for(
+                    name, ssid=ssid, ssid_interface=ssid_interface, wireless=wireless
+                )
+                groups.setdefault(network, []).append([name, rx, tx])
+        for network, entries in groups.items():
+            budget = list(app_total.get(network, [0, 0]))
+            # Retire d'abord sur l'interface qui porte le plus d'octets.
+            for index in (1, 2):
+                for entry in sorted(entries, key=lambda item: -item[index]):
+                    take = min(entry[index], budget[index - 1])
+                    entry[index] -= take
+                    budget[index - 1] -= take
+            for name, rx, tx in entries:
+                if rx + tx:
+                    add_entry(
+                        self.hours,
+                        self.days,
+                        APP_OTHER,
+                        network,
+                        name,
+                        rx,
+                        tx,
+                        moment=moment,
+                    )
+
+        prune_in_place(self.hours, self.days, today=date.fromtimestamp(moment))
+        now = time.monotonic()
+        if force or self._saved_at is None or now - self._saved_at >= self.save_seconds:
+            return self.flush(today=date.fromtimestamp(moment))
+        return None
+
+    def flush(self, today=None):
+        doc = build_doc(self.hours, self.days, today=today)
+        contract.atomic_write(self.path, doc)
+        self._saved_at = time.monotonic()
+        return doc

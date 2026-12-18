@@ -36,6 +36,15 @@ def ssid_path():
     return cfg.STATE_DIR / "ssid.json"
 
 
+def label_for(name, ssid="", ssid_interface="", wireless=()):
+    """Libellé réseau d'une interface : SSID, « SSID masqué » ou « Hors Wi-Fi »."""
+    if ssid and name == ssid_interface:
+        return ssid
+    if name in set(wireless or ()):
+        return SSID_MASQUE
+    return HORS_WIFI
+
+
 def empty_current():
     return {"ssid": "", "interface": "", "since": "", "rx": 0, "tx": 0}
 
@@ -180,12 +189,9 @@ class SsidTracker:
                 tx = int(round(max(tx_bps, 0.0) * elapsed))
                 if rx + tx == 0:
                     continue
-                if ssid and name == ssid_interface:
-                    label = ssid
-                elif name in wireless_set:
-                    label = SSID_MASQUE
-                else:
-                    label = HORS_WIFI
+                label = label_for(
+                    name, ssid=ssid, ssid_interface=ssid_interface, wireless=wireless_set
+                )
                 bucket = buckets.setdefault(label, {"rx": 0, "tx": 0})
                 bucket["rx"] += rx
                 bucket["tx"] += tx

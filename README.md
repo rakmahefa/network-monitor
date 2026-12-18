@@ -60,9 +60,13 @@ temporaire puis `os.replace`).
 | `ssid.json` | trafic mesuré par Wi-Fi (SSID), par jour et par période |
 | `traffic.json` | magasin de trafic unifié : cellules (app, réseau, interface) par heure et par jour, 90 jours |
 
-Le contrat `traffic.json` (kind `traffic-store`) est défini et testé côté
-compagnon et côté Rust ; le démon ne l'écrit pas encore et l'interface ne
-l'affiche pas encore.
+Le démon écrit `traffic.json` (kind `traffic-store`) : les octets mesurés par
+interface sont classés par réseau (SSID, « Hors Wi-Fi », « SSID masqué ») et
+par interface ; les octets attribués aux applications (sockets TCP) portent le
+SSID de la connexion en cours, ou « Hors Wi-Fi » sans Wi-Fi. Le reste des
+octets d'interface va dans « Non attribué », pour que le total d'un réseau
+reste celui de l'interface. Archive : heures et jours, 90 jours, sauvegarde
+toutes les 30 s et à l'arrêt. L'interface ne le lit pas encore.
 
 L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
 configuration.
@@ -171,6 +175,10 @@ Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,
   l'interface et le SSID. `ssid.json` additionne les octets réellement mesurés
   sur l'interface Wi-Fi : le trafic Ethernet va dans « Hors Wi-Fi » et un Wi-Fi
   sans SSID lisible dans « SSID masqué ». Le suivi commence à l'activation.
+- **App × SSID :** les octets par application viennent des sockets TCP et sont
+  rangés sous le SSID connecté au moment du relevé, ou « Hors Wi-Fi » sans
+  Wi-Fi. Le détail par interface d'une application n'est pas mesuré : les
+  octets d'interface qui restent vont dans « Non attribué ».
 - **Changement d'heure :** les heures sont locales. À l'automne, l'heure
   répétée est fusionnée ; au printemps, l'heure sautée est absente.
 - Le pare-feu est en lecture seule.

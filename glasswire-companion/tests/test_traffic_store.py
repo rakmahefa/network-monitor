@@ -130,5 +130,117 @@ class TrafficStoreContractTests(unittest.TestCase):
             traffic_store.read(Path(self.tmp.name) / "absent.json")
 
 
+class TrafficTrackerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "traffic.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_apps_and_unattributed_interface_bytes(self):
+        tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        doc = tracker.record(
+            {"wlan0": (100.0, 10.0), "eth0": (50.0, 5.0)},
+            elapsed=2.0,
+            ssid="Maison 5G",
+            ssid_interface="wlan0",
+            wireless=["wlan0"],
+            apps={("firefox", "Maison 5G", "wlan0"): (120, 20)},
+            moment=epoch(2026, 12, 18, 14),
+        )
+        cells = doc["hours"]["2026-12-18T14"]
+        self.assertEqual(
+            cells,
+            [
+                {"app": "Non attribué", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 100, "tx": 10},
+                {"app": "Non attribué", "network": "Maison 5G", "iface": "wlan0", "rx": 80, "tx": 0},
+                {"app": "firefox", "network": "Maison 5G", "iface": "wlan0", "rx": 120, "tx": 20},
+            ],
+        )
+        # Le total d'un réseau reste celui de son interface.
+        wlan_rx = sum(cell["rx"] for cell in cells if cell["network"] == "Maison 5G")
+        self.assertEqual(wlan_rx, 200)
+        self.assertEqual(doc["days"]["2026-12-18"], cells)
+        self.assertEqual(doc["kind"], "traffic-store")
+
+    def test_hidden_ssid_excess_apps_and_reload(self):
+        tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        doc = tracker.record(
+            {"wlan1": (5.0, 0.0)},
+            elapsed=1.0,
+            wireless=["wlan1"],
+            moment=epoch(2026, 12, 18, 9),
+        )
+        self.assertEqual(
+            doc["hours"]["2026-12-18T09"],
+            [
+                {"app": "Non attribué", "network": "SSID masqué", "iface": "wlan1", "rx": 5, "tx": 0}
+            ],
+        )
+
+        # Plus d'octets par application que sur l'interface : pas de résidu négatif.
+        doc = tracker.record(
+            {"wlan0": (1.0, 0.0)},
+            elapsed=1.0,
+            ssid="Maison",
+            ssid_interface="wlan0",
+            wireless=["wlan0"],
+            apps={("firefox", "Maison", "wlan0"): (50, 0)},
+            moment=epoch(2026, 12, 18, 10),
+        )
+        cells = doc["hours"]["2026-12-18T10"]
+        self.assertEqual(len(cells), 1)
+        self.assertEqual(cells[0]["app"], "firefox")
+        self.assertEqual(cells[0]["rx"], 50)
+
+        # Rechargement : les nouvelles mesures s'ajoutent aux anciennes.
+        reloaded = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        doc = reloaded.record(
+            {"wlan0": (2.0, 0.0)},
+            elapsed=1.0,
+            ssid="Maison",
+            ssid_interface="wlan0",
+            wireless=["wlan0"],
+            moment=epoch(2026, 12, 18, 10),
+        )
+        cells = doc["hours"]["2026-12-18T10"]
+        self.assertEqual(cells[0], {"app": "Non attribué", "network": "Maison", "iface": "wlan0", "rx": 2, "tx": 0})
+        self.assertEqual(cells[1], {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 50, "tx": 0})
+        self.assertIn("2026-12-18T09", doc["hours"])
+
+    def test_saves_after_interval_and_prunes(self):
+        tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=3600.0)
+        doc = tracker.record(
+            {"eth0": (10.0, 0.0)},
+            elapsed=1.0,
+            moment=epoch(2026, 12, 18, 8),
+            force=True,
+        )
+        self.assertIn("2026-12-18T08", doc["hours"])
+        # Fenêtre suivante avant le délai : pas d'écriture immédiate.
+        self.assertIsNone(
+            tracker.record(
+                {"eth0": (10.0, 0.0)}, elapsed=1.0, moment=epoch(2026, 12, 18, 8)
+            )
+        )
+        written = traffic_store.read(self.path)
+        self.assertEqual(written["hours"]["2026-12-18T08"][0]["rx"], 10)
+
+        # Les clés de plus de 90 jours sont retirées.
+        old = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        old.hours = {"2026-09-19T23": [{"app": "a", "network": "n", "iface": "i", "rx": 1, "tx": 0}]}
+        old.days = {"2026-09-19": [{"app": "a", "network": "n", "iface": "i", "rx": 1, "tx": 0}]}
+        old._loaded = True
+        fresh = old.record(
+            {"eth0": (1.0, 0.0)},
+            elapsed=1.0,
+            moment=epoch(2026, 12, 18, 8),
+            force=True,
+        )
+        self.assertEqual(list(fresh["hours"].keys()), ["2026-12-18T08"])
+        self.assertEqual(list(fresh["days"].keys()), ["2026-12-18"])
+
+
 if __name__ == "__main__":
     unittest.main()
