@@ -164,6 +164,24 @@ class TrafficTrackerTests(unittest.TestCase):
         self.assertEqual(doc["days"]["2026-12-18"], cells)
         self.assertEqual(doc["kind"], "traffic-store")
 
+    def test_app_budget_is_not_subtracted_from_another_ethernet_interface(self):
+        tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        doc = tracker.record(
+            {"eth0": (50.0, 0.0), "eth1": (50.0, 0.0)},
+            elapsed=1.0,
+            apps={("firefox", "Hors Wi-Fi", "eth0"): (100, 0)},
+            moment=epoch(2026, 12, 18, 14),
+        )
+        cells = doc["hours"]["2026-12-18T14"]
+        self.assertIn(
+            {"app": "Non attribué", "network": "Hors Wi-Fi", "iface": "eth1", "rx": 50, "tx": 0},
+            cells,
+        )
+        self.assertIn(
+            {"app": "firefox", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 100, "tx": 0},
+            cells,
+        )
+
     def test_hidden_ssid_excess_apps_and_reload(self):
         tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
         doc = tracker.record(

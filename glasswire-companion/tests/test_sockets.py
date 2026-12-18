@@ -8,10 +8,25 @@ class SocketAddressTests(unittest.TestCase):
         self.assertEqual(sockets.peer_address("192.168.1.10:443"), "192.168.1.10")
         self.assertEqual(sockets.peer_address("[2001:db8::1]:443"), "2001:db8::1")
         self.assertEqual(sockets.peer_address("[fe80::1]%wlan0:22"), "fe80::1")
+        self.assertEqual(sockets.socket_address("[fe80::1%wlan0]:22"), "fe80::1%wlan0")
         self.assertEqual(sockets.peer_address("::1:80"), "::1")
         self.assertEqual(sockets.peer_address("*:*"), "")
         self.assertEqual(sockets.peer_address("0.0.0.0:*"), "")
         self.assertEqual(sockets.peer_address(""), "")
+
+    def test_parse_ss_keeps_the_local_socket_address(self):
+        output = """ESTAB 0 0 192.168.1.20:40000 203.0.113.10:443 users:(\"firefox\",pid=1,fd=3) ino:10
+ cubic wscale:7,7 bytes_sent:20 bytes_received:120
+ESTAB 0 0 10.0.0.20:40001 203.0.113.11:443 users:(\"firefox\",pid=1,fd=4) ino:11
+ cubic wscale:7,7 bytes_sent:4 bytes_received:80
+"""
+        self.assertEqual(
+            sockets.parse_ss(output),
+            [
+                (10, 120, 20, "192.168.1.20", "203.0.113.10"),
+                (11, 80, 4, "10.0.0.20", "203.0.113.11"),
+            ],
+        )
 
     def test_by_ip_sums_without_previous(self):
         rows = [

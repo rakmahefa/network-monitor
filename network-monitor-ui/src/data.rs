@@ -189,6 +189,8 @@ pub struct AppUse {
     pub tx: u64,
     /// Icône réelle du thème d'icônes, sous forme d'URI `data:`.
     pub icon: Option<String>,
+    /// Débit reçu + envoyé de la mesure live, affiché uniquement dans l'Aperçu.
+    pub live_bps: Option<f64>,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -229,6 +231,15 @@ pub struct LiveIface {
     pub ssid: String,
 }
 
+#[derive(Clone, Default, PartialEq)]
+pub struct LiveAppRate {
+    pub name: String,
+    pub network: String,
+    pub iface: String,
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+}
+
 /// Débits reçus/envoyés lus dans `live-rate.json`.
 #[derive(Clone, Default, PartialEq)]
 pub struct LiveRate {
@@ -241,6 +252,9 @@ pub struct LiveRate {
     /// Âge de la mesure en secondes, `None` si absente.
     pub age_s: Option<u64>,
     pub interfaces: Vec<LiveIface>,
+    pub apps: Vec<LiveAppRate>,
+    /// Vrai si le démon a publié le champ `apps` du contrat étendu.
+    pub apps_available: bool,
     pub ssid: String,
     /// Message explicite quand le démon n'a rien écrit.
     pub error: String,
@@ -328,6 +342,12 @@ pub struct Snapshot {
     pub ssid_networks: Vec<String>,
     /// Erreur de lecture de `traffic.json` (vide si tout va bien).
     pub ssid_error: String,
+    /// Huit tranches de 3 h du SSID choisi pour aujourd'hui.
+    pub ssid_today: Vec<Bucket>,
+    /// Applications du SSID choisi aujourd'hui.
+    pub ssid_today_apps: Vec<AppUse>,
+    /// Applications de la tranche de 3 h choisie dans la vue du jour.
+    pub ssid_today_slice_apps: Vec<AppUse>,
     /// Série par jour du réseau choisi : 7 derniers jours, du plus ancien au plus récent.
     pub ssid_week: Vec<Bucket>,
     /// Série par jour du réseau choisi : 30 derniers jours.
@@ -796,7 +816,7 @@ fn read_totals(today: &str) -> Totals {
             if rx + tx > 0 {
                 totals.rx += rx;
                 totals.tx += tx;
-                totals.apps.push(AppUse { name: name.clone(), rx, tx, icon: None });
+                totals.apps.push(AppUse { name: name.clone(), rx, tx, icon: None, live_bps: None });
             }
         }
     }
@@ -1003,6 +1023,27 @@ fn primary_interface(day: Option<&Value>) -> String {
     "réseau".to_string()
 }
 
+fn parse_live_apps(value: &Value) -> Vec<LiveAppRate> {
+    value["apps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry["app"].as_str()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(LiveAppRate {
+                name: name.to_string(),
+                network: entry["network"].as_str().unwrap_or("").to_string(),
+                iface: entry["iface"].as_str().unwrap_or("").to_string(),
+                rx_bps: entry["rx_bps"].as_f64().unwrap_or(0.0).max(0.0),
+                tx_bps: entry["tx_bps"].as_f64().unwrap_or(0.0).max(0.0),
+            })
+        })
+        .collect()
+}
+
 /// Débits en direct écrits par le démon ; l'âge est calculé ici, pas par le démon.
 fn read_live() -> LiveRate {
     let path = crate::companion::state_dir().join("live-rate.json");
@@ -1014,6 +1055,8 @@ fn read_live() -> LiveRate {
         rx_bps: value["rx_bps"].as_f64().unwrap_or(0.0),
         tx_bps: value["tx_bps"].as_f64().unwrap_or(0.0),
         epoch: value["epoch"].as_f64().unwrap_or(0.0),
+        apps: parse_live_apps(&value),
+        apps_available: value["apps"].is_array(),
         ..Default::default()
     };
     if let Some(ts) = value["ts"].as_str() {
@@ -1136,7 +1179,7 @@ fn slice_for(hours: &AppHours, day: &str, start: usize) -> (Vec<AppUse>, usize, 
     let tx_total = map.values().map(|value| value.1).sum();
     let mut apps: Vec<AppUse> = map
         .into_iter()
-        .map(|(name, (rx, tx))| AppUse { name, rx, tx, icon: None })
+        .map(|(name, (rx, tx))| AppUse { name, rx, tx, icon: None, live_bps: None })
         .collect();
     apps.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
     apps.truncate(24);
@@ -1213,13 +1256,65 @@ fn ssid_period(
     let mut apps: Vec<AppUse> = store
         .app_totals(network, &earliest, &latest)
         .into_iter()
-        .map(|(name, rx, tx)| AppUse { name, rx, tx, icon: None })
+        .map(|(name, rx, tx)| AppUse { name, rx, tx, icon: None, live_bps: None })
         .collect();
     apps.truncate(24);
     for app in &mut apps {
         app.icon = icons::data_uri(&app.name);
     }
     (series, apps)
+}
+
+/// Série horaire de la journée : huit barres de 3 h et les applications associées.
+fn ssid_today_period(
+    store: &traffic_store::TrafficStore,
+    network: &str,
+    today: &str,
+    selected_bin: Option<usize>,
+) -> (Vec<Bucket>, Vec<AppUse>, Vec<AppUse>) {
+    let mut series = Vec::with_capacity(8);
+    for index in 0..8 {
+        let start_hour = index * 3;
+        let end_hour = start_hour + 2;
+        let start = format!("{today}T{start_hour:02}");
+        let end = format!("{today}T{end_hour:02}");
+        let totals = store.totals_by_hour_range(network, &start, &end);
+        series.push(Bucket {
+            label: format!("{start_hour}h"),
+            rx: totals.values().map(|value| value.0).sum(),
+            tx: totals.values().map(|value| value.1).sum(),
+        });
+    }
+
+    let to_apps = |items: Vec<(String, u64, u64)>| {
+        let mut apps: Vec<AppUse> = items
+            .into_iter()
+            .map(|(name, rx, tx)| AppUse { name, rx, tx, icon: None, live_bps: None })
+            .collect();
+        apps.truncate(24);
+        for app in &mut apps {
+            app.icon = icons::data_uri(&app.name);
+        }
+        apps
+    };
+    let today_apps = to_apps(store.app_totals_by_hour_range(
+        network,
+        &format!("{today}T00"),
+        &format!("{today}T23"),
+    ));
+    let slice_apps = selected_bin
+        .filter(|index| *index < 8)
+        .map(|index| {
+            let start_hour = index * 3;
+            let end_hour = start_hour + 2;
+            to_apps(store.app_totals_by_hour_range(
+                network,
+                &format!("{today}T{start_hour:02}"),
+                &format!("{today}T{end_hour:02}"),
+            ))
+        })
+        .unwrap_or_default();
+    (series, today_apps, slice_apps)
 }
 
 fn collect(view: &View) -> Snapshot {
@@ -1353,7 +1448,7 @@ fn collect(view: &View) -> Snapshot {
     let mut apps_period: Vec<AppUse> = aggregate
         .apps
         .into_iter()
-        .map(|(name, (rx, tx))| AppUse { name, rx, tx, icon: None })
+        .map(|(name, (rx, tx))| AppUse { name, rx, tx, icon: None, live_bps: None })
         .collect();
     keep_tracked(&mut apps_period, &tracking);
     apps_period.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
@@ -1385,9 +1480,16 @@ fn collect(view: &View) -> Snapshot {
         .filter(|name| all_networks.iter().any(|item| item == name));
     let ssid_selected = selected_ssid.is_some();
     let ssid_name = selected_ssid.clone().unwrap_or_default();
+    let (mut ssid_today, mut ssid_today_apps, mut ssid_today_slice_apps) =
+        (Vec::new(), Vec::new(), Vec::new());
     let (mut ssid_week, mut ssid_week_apps) = (Vec::new(), Vec::new());
     let (mut ssid_month, mut ssid_month_apps) = (Vec::new(), Vec::new());
     if let Some(name) = selected_ssid.as_deref() {
+        let (series, apps, slice_apps) =
+            ssid_today_period(&traffic_store, name, &today_str, view.selected_bin);
+        ssid_today = series;
+        ssid_today_apps = apps;
+        ssid_today_slice_apps = slice_apps;
         let (series, apps) = ssid_period(&traffic_store, name, &today_str, 7);
         ssid_week = series;
         ssid_week_apps = apps;
@@ -1506,6 +1608,9 @@ fn collect(view: &View) -> Snapshot {
         ssid_name,
         ssid_networks: all_networks,
         ssid_error: traffic_store.error.clone(),
+        ssid_today,
+        ssid_today_apps,
+        ssid_today_slice_apps,
         ssid_week,
         ssid_month,
         ssid_week_apps,
@@ -1788,6 +1893,37 @@ mod tests {
     }
 
     #[test]
+    fn ssid_today_uses_three_hour_bars_and_filters_app_detail() {
+        let store = traffic_store::from_json(&json!({
+            "hours": {
+                "2026-12-18T00": [
+                    {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 100, "tx": 10},
+                    {"app": "bun", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 999, "tx": 0}
+                ],
+                "2026-12-18T02": [
+                    {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 200, "tx": 20}
+                ],
+                "2026-12-18T03": [
+                    {"app": "bun", "network": "Maison", "iface": "wlan0", "rx": 50, "tx": 5}
+                ]
+            }
+        }));
+        let (series, apps, selected) =
+            ssid_today_period(&store, "Maison", "2026-12-18", Some(0));
+        assert_eq!(series.len(), 8);
+        assert_eq!(series[0].label, "0h");
+        assert_eq!((series[0].rx, series[0].tx), (300, 30));
+        assert_eq!(series[1].label, "3h");
+        assert_eq!((series[1].rx, series[1].tx), (50, 5));
+        assert_eq!(series[7].label, "21h");
+        assert_eq!(series[7].rx + series[7].tx, 0);
+        assert_eq!(apps.iter().map(|app| app.name.as_str()).collect::<Vec<_>>(), vec!["firefox", "bun"]);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].name, "firefox");
+        assert_eq!((selected[0].rx, selected[0].tx), (300, 30));
+    }
+
+    #[test]
     fn cache_reuses_fresh_value_and_marks_stale_reuse() {
         let now = Instant::now();
         let ttl = Duration::from_secs(10);
@@ -1858,6 +1994,23 @@ mod tests {
     }
 
     #[test]
+    fn parses_live_application_rates_with_network_dimensions() {
+        let apps = parse_live_apps(&json!({
+            "apps": [
+                {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx_bps": 2048.0, "tx_bps": 512.0},
+                {"app": "firefox", "network": "Hors Wi-Fi", "iface": "eth0", "rx_bps": 256.0, "tx_bps": 0.0},
+                {"app": "", "network": "Maison", "iface": "wlan0", "rx_bps": 1.0, "tx_bps": 0.0}
+            ]
+        }));
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].name, "firefox");
+        assert_eq!(apps[0].network, "Maison");
+        assert_eq!(apps[0].iface, "wlan0");
+        assert_eq!((apps[0].rx_bps, apps[0].tx_bps), (2048.0, 512.0));
+        assert_eq!(apps[1].network, "Hors Wi-Fi");
+    }
+
+    #[test]
     fn events_are_parsed_as_json_not_by_substring() {
         let compact = r#"{"ts":"2026-12-14T10:05:00+03:00","type":"new_app","app":"x","bytes":1500}"#;
         let event = parse_event(compact).unwrap();
@@ -1882,8 +2035,8 @@ mod tests {
     #[test]
     fn excluded_apps_are_removed_from_lists() {
         let mut apps = vec![
-            AppUse { name: "codex".to_string(), rx: 10, tx: 5, icon: None },
-            AppUse { name: "steam".to_string(), rx: 20, tx: 2, icon: None },
+            AppUse { name: "codex".to_string(), rx: 10, tx: 5, icon: None, live_bps: None },
+            AppUse { name: "steam".to_string(), rx: 20, tx: 2, icon: None, live_bps: None },
         ];
         let tracking = tracking::Tracking {
             excluded: vec!["steam".to_string()],

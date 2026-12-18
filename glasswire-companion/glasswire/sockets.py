@@ -5,16 +5,18 @@ Même mesure que l'interface Rust : les compteurs cumulés du noyau
 processus propriétaire par `/proc/<pid>/fd`. Ici la lecture passe par `ss`
 (paquet iproute2, déjà présent pour `ip`), toujours sans privilèges.
 
-L'adresse distante de chaque socket est conservée : elle permet d'agréger les
-octets par IP dans `ip-hours.json`. Ce sont des octets TCP observés, pas tout le
-trafic : l'UDP/QUIC, les connexions plus courtes qu'un relevé et les processus
-invisibles manquent.
+Les adresses locale et distante sont conservées : l'adresse locale permet de
+retrouver l'interface réseau de la socket, et l'adresse distante sert à agréger
+les octets par IP dans `ip-hours.json`. Ce sont des octets TCP observés, pas
+tout le trafic : l'UDP/QUIC, les connexions plus courtes qu'un relevé et les
+processus invisibles manquent.
 
 Limites : TCP seulement — l'UDP n'a pas de compteur par socket, donc le QUIC
 n'est pas attribué — et une connexion plus courte qu'un relevé disparaît.
 """
 
 import os
+import ipaddress
 import re
 import subprocess
 
@@ -22,8 +24,8 @@ INFO = re.compile(r"bytes_sent:(\d+).*bytes_received:(\d+)")
 INODE = re.compile(r"ino:(\d+)")
 
 
-def peer_address(text):
-    """Adresse seule d'un champ `ss` (« 1.2.3.4:443 », « [::1]:80 », « *:* »)."""
+def socket_address(text):
+    """Adresse d'un champ `ss`, en conservant la zone IPv6 si elle existe."""
     text = (text or "").strip()
     if not text:
         return ""
@@ -34,20 +36,60 @@ def peer_address(text):
         host = text.rsplit(":", 1)[0]
     else:
         host = text.rsplit(":", 1)[0]
-    host = host.split("%", 1)[0]
     if host in ("", "*", "0.0.0.0", "::", "[::]"):
         return ""
     return host
 
 
+def peer_address(text):
+    """Adresse distante seule d'un champ `ss`, sans zone IPv6."""
+    return socket_address(text).split("%", 1)[0]
+
+
 def _loopback(address):
     """Vrai pour 127.0.0.0/8 et ::1 (adresse seule, sans le port)."""
-    host = peer_address(address)
-    return host.startswith("127.") or host == "::1"
+    host = (address or "").split("%", 1)[0]
+    try:
+        parsed = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            parsed = ipaddress.ip_address(socket_address(address).split("%", 1)[0])
+        except ValueError:
+            return False
+    return parsed.is_loopback
+
+
+def parse_ss(output):
+    """Analyse `ss -tinpH -e` en `(inode, reçu, envoyé, local, distant)`."""
+    found = []
+    current = None
+    for line in (output or "").splitlines():
+        if line.startswith(("\t", " ")):
+            if current is None:
+                continue
+            match = INFO.search(line)
+            if match:
+                inode, local, peer = current
+                found.append((inode, int(match.group(2)), int(match.group(1)), local, peer))
+                current = None
+            continue
+        current = None
+        fields = line.split()
+        if len(fields) < 5:
+            continue
+        inode = INODE.search(line)
+        if not inode:
+            continue
+        local = socket_address(fields[3])
+        peer = peer_address(fields[4])
+        if not peer or _loopback(local) or _loopback(peer):
+            continue
+        current = (int(inode.group(1)), local, peer)
+    return found
 
 
 def read():
-    """[(inode, octets_reçus, octets_envoyés, adresse_distante)] des sockets TCP."""
+    """[(inode, reçu, envoyé, adresse locale, adresse distante)] des sockets TCP."""
     try:
         result = subprocess.run(
             ["ss", "-tinpH", "-e"],
@@ -61,30 +103,7 @@ def read():
     if result.returncode != 0:
         return []
 
-    found = []
-    current = None
-    for line in result.stdout.splitlines():
-        if line.startswith(("\t", " ")):
-            if current is None:
-                continue
-            match = INFO.search(line)
-            if match:
-                inode, peer = current
-                found.append((inode, int(match.group(2)), int(match.group(1)), peer))
-                current = None
-            continue
-        current = None
-        fields = line.split()
-        if len(fields) < 5:
-            continue
-        inode = INODE.search(line)
-        if not inode:
-            continue
-        peer = peer_address(fields[4])
-        if not peer or _loopback(fields[3]) or _loopback(fields[4]):
-            continue
-        current = (int(inode.group(1)), peer)
-    return found
+    return parse_ss(result.stdout)
 
 
 def by_ip(rows, previous=None):
@@ -96,10 +115,12 @@ def by_ip(rows, previous=None):
     """
     before = {}
     if previous:
-        for inode, rx, tx, _ip in previous:
+        for row in previous:
+            inode, rx, tx, _ip = row[0], row[1], row[2], row[-1]
             before[inode] = (rx, tx)
     totals = {}
-    for inode, rx, tx, ip in rows:
+    for row in rows:
+        inode, rx, tx, ip = row[0], row[1], row[2], row[-1]
         if not ip:
             continue
         if previous:

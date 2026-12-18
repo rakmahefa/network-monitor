@@ -144,6 +144,61 @@ impl TrafficStore {
         });
         list
     }
+
+    /// Totaux (rx, tx) par heure, bornés aux clés incluses.
+    pub fn totals_by_hour_range(
+        &self,
+        network: &str,
+        start: &str,
+        end: &str,
+    ) -> BTreeMap<String, (u64, u64)> {
+        let mut out: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for bucket in &self.hours {
+            if bucket.key.as_str() < start || bucket.key.as_str() > end {
+                continue;
+            }
+            for fact in &bucket.facts {
+                if fact.network != network {
+                    continue;
+                }
+                let slot = out.entry(bucket.key.clone()).or_insert((0, 0));
+                slot.0 += fact.rx;
+                slot.1 += fact.tx;
+            }
+        }
+        out
+    }
+
+    /// Totaux par application sur une plage horaire, du plus utilisé au moins utilisé.
+    pub fn app_totals_by_hour_range(
+        &self,
+        network: &str,
+        start: &str,
+        end: &str,
+    ) -> Vec<(String, u64, u64)> {
+        let mut merged: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        for bucket in &self.hours {
+            if bucket.key.as_str() < start || bucket.key.as_str() > end {
+                continue;
+            }
+            for fact in &bucket.facts {
+                if fact.network != network {
+                    continue;
+                }
+                let slot = merged.entry(fact.app.clone()).or_insert((0, 0));
+                slot.0 += fact.rx;
+                slot.1 += fact.tx;
+            }
+        }
+        let mut list: Vec<(String, u64, u64)> =
+            merged.into_iter().map(|(name, (rx, tx))| (name, rx, tx)).collect();
+        list.sort_by(|a, b| {
+            (b.1 + b.2)
+                .cmp(&(a.1 + a.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        list
+    }
 }
 
 /// Lit le contrat `traffic.json` (écrit par le compagnon).
@@ -373,6 +428,35 @@ mod tests {
             ]
         );
         assert!(store.app_totals("Absent", "2026-12-12", "2026-12-18").is_empty());
+    }
+
+    #[test]
+    fn summaries_by_network_hour_and_app() {
+        let doc = json!({
+            "hours": {
+                "2026-12-18T08": [
+                    {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 100, "tx": 10},
+                    {"app": "firefox", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 900, "tx": 0}
+                ],
+                "2026-12-18T09": [
+                    {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 200, "tx": 20},
+                    {"app": "bun", "network": "Maison", "iface": "wlan0", "rx": 30, "tx": 0}
+                ],
+                "2026-12-18T12": [
+                    {"app": "outside", "network": "Maison", "iface": "wlan0", "rx": 500, "tx": 0}
+                ]
+            }
+        });
+        let store = from_json(&doc);
+        let totals = store.totals_by_hour_range("Maison", "2026-12-18T08", "2026-12-18T09");
+        assert_eq!(totals, BTreeMap::from([
+            ("2026-12-18T08".to_string(), (100, 10)),
+            ("2026-12-18T09".to_string(), (230, 20)),
+        ]));
+        assert_eq!(
+            store.app_totals_by_hour_range("Maison", "2026-12-18T08", "2026-12-18T09"),
+            vec![("firefox".to_string(), 300, 30), ("bun".to_string(), 30, 0)]
+        );
     }
 
     #[test]

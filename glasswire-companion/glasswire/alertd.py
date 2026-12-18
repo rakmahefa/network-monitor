@@ -19,6 +19,31 @@ SEED_GRACE_SECONDS = 25.0
 SSID_SECONDS = 10.0
 
 
+def app_cells_by_interface(apps, ssid="", ssid_interface="", wireless=(), include_unknown=False):
+    """Associe les octets d'une application à l'interface de sa socket TCP."""
+    cells = {}
+    for key, pair in (apps or {}).items():
+        try:
+            name, interface = key
+            rx, tx = int(pair[0]), int(pair[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not name or rx < 0 or tx < 0 or rx + tx == 0:
+            continue
+        if interface:
+            network = ssid_traffic.label_for(
+                interface, ssid=ssid, ssid_interface=ssid_interface, wireless=wireless
+            )
+        elif include_unknown:
+            network = ""
+        else:
+            continue
+        slot = cells.setdefault((name, network, interface), [0, 0])
+        slot[0] += rx
+        slot[1] += tx
+    return {key: (value[0], value[1]) for key, value in cells.items()}
+
+
 def notification_env():
     """Environnement avec le bus de session, même lancé depuis systemd --user."""
     env = os.environ.copy()
@@ -67,9 +92,10 @@ class SocketTrafficReader(threading.Thread):
 
     daemon = True
 
-    def __init__(self, on_window):
+    def __init__(self, on_window, interface_for_local=None):
         super().__init__(name="socket-reader")
         self.on_window = on_window
+        self.interface_for_local = interface_for_local or (lambda _address: "")
         self._stop = threading.Event()
 
     def stop(self):
@@ -79,13 +105,22 @@ class SocketTrafficReader(threading.Thread):
         own_start = sockets.start_ticks(os.getpid()) or 0
         starts = {}
         last = {}
+        last_sample = time.monotonic()
         while not self._stop.is_set():
             started = time.monotonic()
             totals = sockets.read()
             owners = sockets.owners()
             window = {}
+            by_interface = {}
             by_address = {}
-            for inode, inbound, outbound, address in totals:
+            for row in totals:
+                if len(row) >= 5:
+                    inode, inbound, outbound, local, address = row[:5]
+                elif len(row) == 4:
+                    inode, inbound, outbound, address = row
+                    local = ""
+                else:
+                    continue
                 owner = owners.get(inode)
                 if owner is None:
                     continue
@@ -108,16 +143,27 @@ class SocketTrafficReader(threading.Thread):
                 slot = window.setdefault(owner[1], [0, 0])
                 slot[0] += delta[0]
                 slot[1] += delta[1]
+                interface = self.interface_for_local(local) if local else ""
+                app_slot = by_interface.setdefault((owner[1], interface), [0, 0])
+                app_slot[0] += delta[0]
+                app_slot[1] += delta[1]
                 if address:
                     peer = by_address.setdefault(address, [0, 0])
                     peer[0] += delta[0]
                     peer[1] += delta[1]
-            last = {inode: (rx, tx) for inode, rx, tx, _ip in totals}
+            last = {row[0]: (row[1], row[2]) for row in totals if len(row) >= 3}
+            sampled_at = time.monotonic()
+            sample_elapsed = max(sampled_at - last_sample, 0.0)
+            last_sample = sampled_at
             if window:
                 self.on_window(
                     {name: (value[0], value[1]) for name, value in window.items()},
                     {address: (value[0], value[1]) for address, value in by_address.items()},
+                    {key: (value[0], value[1]) for key, value in by_interface.items()},
+                    sample_elapsed,
                 )
+            else:
+                self.on_window({}, {}, {}, sample_elapsed)
             elapsed = time.monotonic() - started
             self._stop.wait(max(SAMPLE_SECONDS - elapsed, 0.2))
 
@@ -150,10 +196,13 @@ class AlertDaemon:
         self._ssid = lan.current_ssid()
         self._ssid_at = time.monotonic()
         self._wireless = lan.wireless_interfaces()
+        self._address_interfaces = lan.interface_addresses()
         self._ssid_recorder = live.SsidRecorder()
         self._ssid_tracker = ssid_traffic.SsidTracker()
         # Octets par application en attente de la prochaine fenêtre du démon.
         self._app_pending = {}
+        self._app_live_pending = {}
+        self._app_live_elapsed = 0.0
         self._traffic_tracker = traffic_store.TrafficTracker()
 
     def _file_mtime(self):
@@ -185,28 +234,48 @@ class AlertDaemon:
         self._quota_at = time.monotonic()
 
     # --- collecte -----------------------------------------------------
-    def _app_network(self):
-        """Réseau attribué aux octets par application : le Wi-Fi connecté, sinon hors Wi-Fi."""
-        ssid, ssid_interface = self._ssid
-        if ssid:
-            return ssid, ssid_interface
-        return ssid_traffic.HORS_WIFI, ""
+    def _interface_for_local(self, address):
+        return lan.interface_for_address(address, self._address_interfaces)
 
-    def on_window(self, window, by_address=None):
+    def on_window(self, window, by_address=None, app_by_interface=None, sample_elapsed=0.0):
         """Enregistre le trafic de la fenêtre, puis cherche les nouvelles apps."""
-        network, iface = self._app_network()
+        ssid, ssid_interface = self._ssid
+        live_cells = app_cells_by_interface(
+            app_by_interface,
+            ssid=ssid,
+            ssid_interface=ssid_interface,
+            wireless=self._wireless,
+            include_unknown=True,
+        )
+        attributed_cells = app_cells_by_interface(
+            app_by_interface,
+            ssid=ssid,
+            ssid_interface=ssid_interface,
+            wireless=self._wireless,
+        )
+        with self._lock:
+            self._app_live_elapsed += max(float(sample_elapsed), 0.0)
+            for key, (inbound, outbound) in live_cells.items():
+                if key[0] in self._excluded:
+                    continue
+                slot = self._app_live_pending.setdefault(key, [0, 0])
+                slot[0] += inbound
+                slot[1] += outbound
+            for (name, network, iface), (inbound, outbound) in attributed_cells.items():
+                if name in self._excluded:
+                    continue
+                slot = self._app_pending.setdefault((name, network, iface), [0, 0])
+                slot[0] += inbound
+                slot[1] += outbound
+
         for name, (inbound, outbound) in window.items():
             if name in self._excluded:
                 continue
             self._store.add(name, inbound, outbound)
-            if inbound + outbound:
-                with self._lock:
-                    slot = self._app_pending.setdefault((name, network, iface), [0, 0])
-                    slot[0] += inbound
-                    slot[1] += outbound
         for address, (inbound, outbound) in (by_address or {}).items():
             self._store.add_ip(address, inbound, outbound)
-        self._store.save()
+        if window or by_address:
+            self._store.save()
         if not self.alerts.get("notify_new_apps", True):
             return
         with self._lock:
@@ -223,6 +292,7 @@ class AlertDaemon:
         if now - self._ssid_at >= SSID_SECONDS:
             self._ssid = lan.current_ssid()
             self._wireless = lan.wireless_interfaces()
+            self._address_interfaces = lan.interface_addresses()
             self._ssid_at = now
         return self._ssid
 
@@ -235,10 +305,23 @@ class AlertDaemon:
         # Les débits en direct sont publiés même si les alertes sont coupées.
         rx, tx, dt = self.sampler.sample()
         ssid, ssid_interface = self._current_ssid()
+        with self._lock:
+            app_live_pending, self._app_live_pending = self._app_live_pending, {}
+            app_live_elapsed, self._app_live_elapsed = self._app_live_elapsed, 0.0
+        app_live_rates = {}
+        if app_live_elapsed > 0:
+            app_live_rates = {
+                key: (inbound / app_live_elapsed, outbound / app_live_elapsed)
+                for key, (inbound, outbound) in app_live_pending.items()
+            }
+        live.publish_rates(
+            self.sampler.rates,
+            dt,
+            ssid=ssid,
+            ssid_interface=ssid_interface,
+            apps=app_live_rates,
+        )
         if dt:
-            live.publish_rates(
-                self.sampler.rates, dt, ssid=ssid, ssid_interface=ssid_interface
-            )
             self._ssid_recorder.record(
                 self.sampler.rates, ssid=ssid, ssid_interface=ssid_interface
             )
@@ -339,7 +422,7 @@ class AlertDaemon:
             print(f"{now_iso()}  {message}", flush=True)
 
     def run(self, duration=None):
-        reader = SocketTrafficReader(self.on_window)
+        reader = SocketTrafficReader(self.on_window, self._interface_for_local)
         reader.start()
         self._log("démon d'alertes démarré")
         started = time.monotonic()

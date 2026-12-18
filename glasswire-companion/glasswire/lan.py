@@ -40,6 +40,54 @@ def wireless_interfaces():
     return sorted(names)
 
 
+def parse_interface_addresses(output):
+    """Mappe les adresses IP locales vers leur interface.
+
+    Une adresse présente sur plusieurs interfaces est marquée ambiguë (`None`)
+    pour éviter d'attribuer une socket au mauvais réseau.
+    """
+    addresses = {}
+    for line in (output or "").splitlines():
+        fields = line.split()
+        if len(fields) < 4 or fields[2] not in ("inet", "inet6"):
+            continue
+        interface = fields[1].split("@", 1)[0]
+        try:
+            address = ipaddress.ip_interface(fields[3]).ip.compressed
+        except ValueError:
+            continue
+        previous = addresses.get(address)
+        if previous is None and address in addresses:
+            continue
+        addresses[address] = interface if previous is None else (interface if previous == interface else None)
+    return addresses
+
+
+def interface_for_address(address, addresses):
+    """Résout l'interface d'une adresse locale ; renvoie vide si ambiguë/inconnue."""
+    text = (address or "").strip()
+    if "%" in text:
+        host, scope = text.split("%", 1)
+        if scope:
+            return scope.split("/", 1)[0]
+        text = host
+    try:
+        host = ipaddress.ip_address(text).compressed
+    except ValueError:
+        return ""
+    interface = addresses.get(host)
+    return interface if isinstance(interface, str) else ""
+
+
+def interface_addresses():
+    """Adresses configurées, interrogées sans privilèges."""
+    try:
+        output = _run([IP_NEIGH, "-o", "addr", "show"])
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return parse_interface_addresses(output)
+
+
 def _nmcli_connected_wifi():
     """(ssid, interface) d'après NetworkManager, ou ("", "")."""
     iface = ""

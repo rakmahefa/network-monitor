@@ -14,8 +14,9 @@ Il a deux parties :
 Cinq destinations :
 
 - **Aperçu** — graphique en huit tranches de 3 h, anneau du volume, colonnes
-  ↓ / ↑, liste des applications, filtre par SSID avec graphique journalier et
-  détail par application sur 7 ou 30 jours ;
+  ↓ / ↑, débit TCP actuel en Ko/s à droite de chaque application, filtre par
+  SSID avec vue « Aujourd'hui » en tranches de 3 h et vues journalières sur
+  7 ou 30 jours ;
 - **Applications** — liste sur 1, 7 ou 30 jours et détail par application ;
 - **Appareils** — nom, IP, MAC, interface, état, SSID observé et recherche ;
   boutons Rafraîchir et Sonder le réseau, état de progression et erreurs ;
@@ -55,7 +56,7 @@ temporaire puis `os.replace`).
 | `app-days.json` | archive par jour, 30 jours |
 | `app-hours.json` | octets par application et par heure locale, 30 jours |
 | `ip-hours.json` | octets TCP observés par adresse distante et par heure |
-| `live-rate.json` | débits par interface, horodatés |
+| `live-rate.json` | débits par interface et par application/réseau/interface, horodatés |
 | `ssid-samples.json` | débits observés avec l'interface et le SSID |
 | `devices.json` | appareils du réseau local et SSID observé |
 | `ssid.json` | trafic mesuré par Wi-Fi (SSID), par jour et par période |
@@ -63,12 +64,14 @@ temporaire puis `os.replace`).
 
 Le démon écrit `traffic.json` (kind `traffic-store`) : les octets mesurés par
 interface sont classés par réseau (SSID, « Hors Wi-Fi », « SSID masqué ») et
-par interface ; les octets attribués aux applications (sockets TCP) portent le
-SSID de la connexion en cours, ou « Hors Wi-Fi » sans Wi-Fi. Le reste des
-octets d'interface va dans « Non attribué », pour que le total d'un réseau
-reste celui de l'interface. Archive : heures et jours, 90 jours, sauvegarde
-toutes les 30 s et à l'arrêt. Dans l'Aperçu, l'interface affiche pour chaque
-SSID les totaux journaliers et le détail par application sur 7 ou 30 jours.
+par interface. Pour les applications, l'adresse locale de chaque socket TCP
+détermine d'abord son interface ; le SSID n'est utilisé que si cette interface
+est le Wi-Fi correspondant. Une interface introuvable n'est pas devinée ni
+rangée sous le SSID. Le reste des octets de chaque interface va dans
+« Non attribué ». Archive : heures et jours, 90 jours, sauvegarde toutes les
+30 s et à l'arrêt. Dans l'Aperçu, « Aujourd'hui » regroupe les heures en
+tranches de 3 h ; les vues 7 et 30 jours affichent une barre par jour, avec
+le détail par application.
 
 L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
 configuration.
@@ -170,17 +173,18 @@ Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,
 - **Tranches de 3 h :** le donut et les totaux viennent de vnstat ; la liste
   d'applications vient des heures réellement mesurées. La couverture affichée
   (« X h mesurées sur 3 ») ne cache pas les heures manquantes.
-- **Mois :** les données d'applications par mois ne sont pas collectées. La
-  page le dit au lieu de répartir un total quotidien.
+- **Mois vnstat :** les données d'applications par mois ne sont pas collectées.
+  La vue SSID 30 jours vient du magasin unifié par jour.
 - **SSID :** le SSID courant est lu toutes les 10 s et jamais réattribué à
   l'historique vnstat. `ssid-samples.json` garde les variations avec
   l'interface et le SSID. `ssid.json` additionne les octets réellement mesurés
   sur l'interface Wi-Fi : le trafic Ethernet va dans « Hors Wi-Fi » et un Wi-Fi
   sans SSID lisible dans « SSID masqué ». Le suivi commence à l'activation.
 - **App × SSID :** les octets par application viennent des sockets TCP et sont
-  rangés sous le SSID connecté au moment du relevé, ou « Hors Wi-Fi » sans
-  Wi-Fi. Le détail par interface d'une application n'est pas mesuré : les
-  octets d'interface qui restent vont dans « Non attribué ».
+  rangés selon l'interface de leur adresse locale, puis sous le SSID de cette
+  interface Wi-Fi. Ethernet reste « Hors Wi-Fi ». L'interface d'une socket
+  inconnue n'est pas attribuée à un SSID ; les octets d'interface non associés
+  à une application vont dans « Non attribué ».
 - **Changement d'heure :** les heures sont locales. À l'automne, l'heure
   répétée est fusionnée ; au printemps, l'heure sautée est absente.
 - Le pare-feu est en lecture seule.

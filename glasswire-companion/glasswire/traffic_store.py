@@ -196,10 +196,11 @@ class TrafficTracker:
     """Accumule les cellules (app, réseau, interface) et écrit `traffic.json`.
 
     Chaque fenêtre mesurée apporte :
-    - les octets par application (sockets TCP), déjà rangés sous un réseau ;
+    - les octets par application (sockets TCP), rangés d'après l'interface
+      source de chaque socket ;
     - les octets par interface, rangés sous le réseau de l'interface ;
-    - le reste des octets d'interface sous « Non attribué », pour que le total
-      d'un réseau reste celui de son interface.
+    - le reste de chaque interface sous « Non attribué », après déduction des
+      applications de cette même interface.
     """
 
     def __init__(self, path=None, save_seconds=SAVE_SECONDS):
@@ -247,7 +248,7 @@ class TrafficTracker:
                 continue
             if rx < 0 or tx < 0 or rx + tx == 0:
                 continue
-            slot = app_total.setdefault(network, [0, 0])
+            slot = app_total.setdefault((network, iface), [0, 0])
             slot[0] += rx
             slot[1] += tx
             add_entry(self.hours, self.days, app, network, iface, rx, tx, moment=moment)
@@ -270,14 +271,10 @@ class TrafficTracker:
                 )
                 groups.setdefault(network, []).append([name, rx, tx])
         for network, entries in groups.items():
-            budget = list(app_total.get(network, [0, 0]))
-            # Retire d'abord sur l'interface qui porte le plus d'octets.
-            for index in (1, 2):
-                for entry in sorted(entries, key=lambda item: -item[index]):
-                    take = min(entry[index], budget[index - 1])
-                    entry[index] -= take
-                    budget[index - 1] -= take
             for name, rx, tx in entries:
+                budget = list(app_total.get((network, name), [0, 0]))
+                rx -= min(rx, budget[0])
+                tx -= min(tx, budget[1])
                 if rx + tx:
                     add_entry(
                         self.hours,

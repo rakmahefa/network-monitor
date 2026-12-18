@@ -8,7 +8,7 @@ voit jamais un document à moitié écrit.
 
 Version 1 :
   - `devices.json`      : appareils du réseau local et SSID observé ;
-  - `live-rate.json`    : débits reçus/envoyés et heure de la mesure ;
+  - `live-rate.json`    : débits par interface et par application/réseau/interface ;
   - `app-hours.json`    : octets par application et par heure locale ;
   - `ip-hours.json`     : octets TCP observés par adresse distante et par heure ;
   - `ssid-samples.json` : débits observés avec l'interface et le SSID ;

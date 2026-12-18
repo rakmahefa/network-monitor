@@ -97,6 +97,32 @@ fn scale_for(apps: &[data::AppUse], other: u64) -> u64 {
         .max(1)
 }
 
+fn attach_live_rates(
+    mut apps: Vec<data::AppUse>,
+    live: &data::LiveRate,
+    network: Option<&str>,
+) -> Vec<data::AppUse> {
+    let fresh = live.error.is_empty()
+        && live.apps_available
+        && live.age_s.is_some_and(|age| age <= 8);
+    if !fresh {
+        return apps;
+    }
+    for app in &mut apps {
+        app.live_bps = Some(
+            live.apps
+                .iter()
+                .filter(|rate| {
+                    rate.name == app.name
+                        && network.is_none_or(|selected| rate.network == selected)
+                })
+                .map(|rate| rate.rx_bps + rate.tx_bps)
+                .sum(),
+        );
+    }
+    apps
+}
+
 /// État d'un appareil (table de voisinage du noyau) en français.
 fn device_state_label(state: &str) -> &str {
     match state {
@@ -153,12 +179,17 @@ fn AppList(
                     tx_part * 100.0,
                     (1.0 - tx_part) * 100.0
                 );
+                let rate_tip = app
+                    .live_bps
+                    .map(|rate| format!(" · débit actuel {}", fmt_rate(rate)))
+                    .unwrap_or_default();
                 let app_tip = format!(
-                    "{} · reçu {} · envoyé {} · {:.0} % du plus gros usage",
+                    "{} · reçu {} · envoyé {} · {:.0} % du plus gros usage{}",
                     app.name,
                     fmt_bytes(app.rx),
                     fmt_bytes(app.tx),
-                    share * 100.0
+                    share * 100.0,
+                    rate_tip
                 );
                 let pick = app.name.clone();
                 let tip_name = app.name.clone();
@@ -175,9 +206,14 @@ fn AppList(
                         div { class: "appmain",
                             div { class: "appline",
                                 span { class: "appname", "title": "{app.name}", "{app.name}" }
-                                span { class: "appval",
-                                    "title": "Reçu {fmt_bytes(app.rx)} · envoyé {fmt_bytes(app.tx)}",
-                                    "{fmt_bytes(energy)}"
+                                div { class: "appmetrics",
+                                    span { class: "appval",
+                                        "title": "Reçu {fmt_bytes(app.rx)} · envoyé {fmt_bytes(app.tx)}",
+                                        "{fmt_bytes(energy)}"
+                                    }
+                                    if let Some(rate) = app.live_bps {
+                                        span { class: "apprate", "title": "Débit actuel reçu + envoyé", "{fmt_rate(rate)}" }
+                                    }
                                 }
                             }
                             div { class: "track", "title": "{track_tip}",
@@ -307,6 +343,8 @@ fn App() -> Element {
     let mut snap = use_signal(|| Arc::new(Snapshot::default()));
     let mut mode = use_signal(|| "Jour".to_string());
     let mut iface_menu = use_signal(|| false);
+    let mut ssid_chart_period = use_signal(|| "week".to_string());
+    let mut ssid_period_menu = use_signal(|| false);
     let mut search_open = use_signal(|| false);
     let mut query = use_signal(String::new);
     let mut show_rx = use_signal(|| true);
@@ -459,35 +497,50 @@ fn App() -> Element {
     });
 
     let snapshot = snap();
-    let month_mode = mode() == "Mois";
     let ssid_on = snapshot.ssid_selected;
+    let ssid_chart_mode = ssid_chart_period();
+    let month_mode = if ssid_on { ssid_chart_mode == "month" } else { mode() == "Mois" };
+    let ssid_today_on = ssid_on && ssid_chart_mode == "today";
     // Tranche de 3 h choisie : les chiffres affichés suivent cette tranche.
-    let slice_on = !ssid_on && !month_mode && selected_bin().is_some();
+    let slice_on = selected_bin().is_some() && ((!ssid_on && !month_mode) || ssid_today_on);
     // Échelle des barres : la plus grosse application ou « Autre ».
     let top_app = scale_for(&snapshot.apps, snapshot.other_total());
 
     let buckets = if ssid_on {
-        if month_mode { snapshot.ssid_month.clone() } else { snapshot.ssid_week.clone() }
+        match ssid_chart_mode.as_str() {
+            "today" => snapshot.ssid_today.clone(),
+            "month" => snapshot.ssid_month.clone(),
+            _ => snapshot.ssid_week.clone(),
+        }
     } else if month_mode {
         snapshot.months.clone()
     } else {
         snapshot.bins.clone()
     };
-    let ssid_period_label = if month_mode { "30 derniers jours" } else { "7 derniers jours" };
-    let (shown_rx, shown_tx) = if ssid_on {
+    let ssid_period_label = match ssid_chart_mode.as_str() {
+        "today" => "Aujourd'hui · tranches de 3 h",
+        "month" => "30 derniers jours",
+        _ => "7 derniers jours",
+    };
+    let (shown_rx, shown_tx) = if slice_on {
+        if ssid_on {
+            selected_bin()
+                .and_then(|index| buckets.get(index))
+                .map(|bucket| (bucket.rx, bucket.tx))
+                .unwrap_or_default()
+        } else {
+            (snapshot.slice_rx, snapshot.slice_tx)
+        }
+    } else if ssid_on {
         (
             buckets.iter().map(|bucket| bucket.rx).sum::<u64>(),
             buckets.iter().map(|bucket| bucket.tx).sum::<u64>(),
         )
-    } else if slice_on {
-        (snapshot.slice_rx, snapshot.slice_tx)
     } else {
         (snapshot.period_rx, snapshot.period_tx)
     };
-    let total = if ssid_on {
+    let total = if ssid_on || slice_on {
         shown_rx + shown_tx
-    } else if slice_on {
-        snapshot.slice_rx + snapshot.slice_tx
     } else {
         snapshot.period_total()
     };
@@ -546,6 +599,11 @@ fn App() -> Element {
         .take(if needle.is_empty() { 6 } else { 24 })
         .cloned()
         .collect();
+    let visible = attach_live_rates(
+        visible,
+        &snapshot.live,
+        ssid_on.then_some(snapshot.ssid_name.as_str()),
+    );
     // Liste complète pour la page Applications (période choisie, 24 au plus).
     let all_apps: Vec<data::AppUse> = snapshot
         .apps_period
@@ -555,7 +613,14 @@ fn App() -> Element {
         .cloned()
         .collect();
 
-    let scope_label = if ssid_on {
+    let scope_label = if ssid_on && slice_on {
+        let start = selected_bin().unwrap_or(0) * 3;
+        format!(
+            "SSID « {} » · tranche {start:02}:00 → {:02}:00",
+            snapshot.ssid_name,
+            (start + 3) % 24
+        )
+    } else if ssid_on {
         format!("SSID « {} » · {ssid_period_label}", snapshot.ssid_name)
     } else if month_mode {
         "mois affichés".to_string()
@@ -759,12 +824,22 @@ fn App() -> Element {
         snapshot.iface.clone()
     };
     let mode_button_label = if ssid_on {
-        (if month_mode { "30 jours" } else { "7 jours" }).to_string()
+        match ssid_chart_mode.as_str() {
+            "today" => "Aujourd'hui".to_string(),
+            "month" => "30 jours".to_string(),
+            _ => "7 jours".to_string(),
+        }
     } else {
         mode()
     };
     let ssid_apps_now: Vec<data::AppUse> = if ssid_on {
-        let source = if month_mode {
+        let source = if ssid_today_on {
+            if slice_on {
+                &snapshot.ssid_today_slice_apps
+            } else {
+                &snapshot.ssid_today_apps
+            }
+        } else if month_mode {
             &snapshot.ssid_month_apps
         } else {
             &snapshot.ssid_week_apps
@@ -777,7 +852,18 @@ fn App() -> Element {
     } else {
         Vec::new()
     };
+    let ssid_apps_now = attach_live_rates(
+        ssid_apps_now,
+        &snapshot.live,
+        ssid_on.then_some(snapshot.ssid_name.as_str()),
+    );
     let ssid_apps_top = scale_for(&ssid_apps_now, 0);
+    let ssid_detail_scope = if ssid_today_on && slice_on {
+        let start = selected_bin().unwrap_or(0) * 3;
+        format!("tranche {start:02}:00 → {:02}:00", (start + 3) % 24)
+    } else {
+        ssid_period_label.to_string()
+    };
     let ssid_apps_empty = if needle.is_empty() {
         "Aucune application mesurée pour ce SSID sur la période.".to_string()
     } else {
@@ -1440,15 +1526,43 @@ fn App() -> Element {
             if current_tab == "apercu" {
             // Sélecteurs
             div { class: "controls",
-                button { class: "select", "title": if ssid_on { "Période du graphique : 7 ou 30 jours" } else { "Période du graphique : jour ou mois" }, onclick: move |_| {
-                    let next = if mode() == "Jour" { "Mois" } else { "Jour" };
-                    mode.set(next.to_string());
-                    // Une barre choisie dans l'autre mode n'a plus de sens.
-                    selected_bin.set(None);
-                },
-                    "{mode_button_label}"
-                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
-                        polygon { points: "6,9 18,9 12,16" }
+                div { class: "periodpick",
+                    button { class: "select", "title": if ssid_on { "Période SSID : aujourd'hui, 7 ou 30 jours" } else { "Période du graphique : jour ou mois" }, onclick: move |_| {
+                        if ssid_on {
+                            let open = ssid_period_menu();
+                            ssid_period_menu.set(!open);
+                        } else {
+                            let next = if mode() == "Jour" { "Mois" } else { "Jour" };
+                            mode.set(next.to_string());
+                            selected_bin.set(None);
+                        }
+                    },
+                        "{mode_button_label}"
+                        svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
+                            polygon { points: "6,9 18,9 12,16" }
+                        }
+                    }
+                    if ssid_on && ssid_period_menu() {
+                        div { class: "menu",
+                            for (key, label) in [
+                                ("today", "Aujourd'hui · tranches de 3 h"),
+                                ("week", "7 jours"),
+                                ("month", "30 jours")
+                            ] {
+                                {
+                                    let key = key.to_string();
+                                    let label = label.to_string();
+                                    rsx! {
+                                        button { class: "menuitem", onclick: move |_| {
+                                            ssid_chart_period.set(key.clone());
+                                            ssid_period_menu.set(false);
+                                            selected_bin.set(None);
+                                            data::refresh_now();
+                                        }, "{label}" }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 div { class: "ifacepick",
@@ -1472,6 +1586,7 @@ fn App() -> Element {
                                 selected_bin.set(None);
                                 data::refresh_now();
                                 iface_menu.set(false);
+                                ssid_period_menu.set(false);
                             },
                                 "Toutes les interfaces"
                             }
@@ -1489,6 +1604,7 @@ fn App() -> Element {
                                             selected_bin.set(None);
                                             data::refresh_now();
                                             iface_menu.set(false);
+                                            ssid_period_menu.set(false);
                                         },
                                             "{name}"
                                         }
@@ -1511,6 +1627,7 @@ fn App() -> Element {
                                                 selected_bin.set(None);
                                                 data::refresh_now();
                                                 iface_menu.set(false);
+                                                ssid_period_menu.set(false);
                                             },
                                                 "{name}"
                                             }
@@ -1814,7 +1931,7 @@ fn App() -> Element {
                     if !snapshot.ssid_error.is_empty() {
                         div { class: "datanote error", "Magasin de trafic indisponible : {snapshot.ssid_error}" }
                     }
-                    div { class: "secthead", "Détail par application · SSID « {snapshot.ssid_name} » · {ssid_period_label}" }
+                    div { class: "secthead", "Détail par application · SSID « {snapshot.ssid_name} » · {ssid_detail_scope}" }
                     AppList { apps: ssid_apps_now.clone(), top: ssid_apps_top, empty: ssid_apps_empty.clone(),
                         on_open: move |_| {} }
                     div { class: "note",
@@ -1829,6 +1946,7 @@ fn App() -> Element {
                             .filter(|app| needle.is_empty() || app.name.to_lowercase().contains(&needle))
                             .cloned()
                             .collect();
+                        let slice_view = attach_live_rates(slice_view, &snapshot.live, None);
                         let slice_top = scale_for(&slice_view, 0);
                         rsx! {
                             AppList { apps: slice_view, top: slice_top,
@@ -2341,7 +2459,8 @@ body { background: #fff; color: var(--ink);
 .searchinput:focus { border-color: var(--cyan); }
 .clear { background: none; border: 0; font-size: 22px; line-height: 1; color: var(--muted);
   cursor: pointer; padding: 0 4px; font-family: inherit; }
-.ifacepick { position: relative; }
+.ifacepick, .periodpick { position: relative; }
+.periodpick .menu { left: 0; right: auto; }
 .menu { position: absolute; right: 0; top: 130%; z-index: 5; min-width: 190px;
   background: #fff; border: 1px solid #e2eef6; border-radius: 10px;
   box-shadow: 0 8px 22px rgba(84,110,122,.16); padding: 4px;
@@ -2455,7 +2574,9 @@ body { background: #fff; color: var(--ink);
 .appline { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .appname { font-size: 16px; color: var(--ink); overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
+.appmetrics { display: flex; align-items: baseline; gap: 10px; flex: none; }
 .appval { font-size: 16px; color: #78909c; flex: none; }
+.apprate { min-width: 64px; text-align: right; font-size: 12px; color: #0288d1; flex: none; }
 .track { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .fill { height: 100%; display: flex; min-width: 6px; }
 .fillrx { background: var(--cyan); height: 100%; }

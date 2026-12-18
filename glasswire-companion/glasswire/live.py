@@ -1,8 +1,9 @@
 """Débits en direct et échantillons Wi-Fi par SSID.
 
 `live-rate.json` est réécrit à chaque fenêtre du démon (WINDOW_SECONDS = 2 s),
-même sans trafic : il sert aussi de battement de cœur. L'interface le lit et
-marque la valeur périmée si l'horodatage est trop ancien.
+même sans trafic : il sert aussi de battement de cœur. Il contient les débits
+par interface et, pour les sockets TCP observées, par application/réseau/interface.
+L'interface le lit et marque la valeur périmée si l'horodatage est trop ancien.
 
 `ssid-samples.json` enregistre les variations de compteurs avec l'interface et
 le SSID observé. Les échantillons sont gardés en mémoire et écrits au plus une
@@ -24,8 +25,10 @@ KEEP_SAMPLES = 240
 SSID_SAVE_SECONDS = 30.0
 
 
-def publish_rates(rates, elapsed=0.0, ssid="", ssid_interface="", path=None, moment=None):
-    """Écrit les débits par interface. `rates` : {iface: (rx_octets_s, tx_octets_s)}."""
+def publish_rates(
+    rates, elapsed=0.0, ssid="", ssid_interface="", apps=None, path=None, moment=None
+):
+    """Écrit les débits par interface et application, en octets/seconde."""
     interfaces = {}
     rx_total = 0.0
     tx_total = 0.0
@@ -37,6 +40,24 @@ def publish_rates(rates, elapsed=0.0, ssid="", ssid_interface="", path=None, mom
         }
         rx_total += float(rx)
         tx_total += float(tx)
+    app_rates = []
+    for key, pair in sorted((apps or {}).items()):
+        try:
+            name, network, interface = key
+            rx, tx = float(pair[0]), float(pair[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not name or rx < 0 or tx < 0:
+            continue
+        app_rates.append(
+            {
+                "app": str(name),
+                "network": str(network),
+                "iface": str(interface),
+                "rx_bps": round(rx, 1),
+                "tx_bps": round(tx, 1),
+            }
+        )
     doc = {
         "version": contract.VERSION,
         "kind": LIVE_KIND,
@@ -46,6 +67,7 @@ def publish_rates(rates, elapsed=0.0, ssid="", ssid_interface="", path=None, mom
         "rx_bps": round(rx_total, 1),
         "tx_bps": round(tx_total, 1),
         "interfaces": interfaces,
+        "apps": app_rates,
     }
     contract.atomic_write(path or LIVE_FILE, doc)
     return doc
