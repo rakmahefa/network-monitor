@@ -26,8 +26,11 @@ Cinq destinations :
 Le pare-feu, les interfaces et les informations système sont dans
 **Diagnostics**, ouvert depuis **Réglages** (roue dentée en haut à droite).
 
-Le bouton **Activité** montre les débits reçus/envoyés réels, l'heure de la
-dernière mesure et un état périmé si le démon ne répond plus.
+Le bouton **Activité**, en haut à droite, bascule le graphique de l'Aperçu
+entre les tranches de 3 h et le trafic en direct des 5 dernières minutes
+(reçu et envoyé en Ko/s ou Mo/s). L'interface garde ces échantillons en
+mémoire ; ils repartent à zéro à l'ouverture. Le bouton signale aussi un débit
+périmé si le démon ne répond plus.
 
 ## Comment ça marche
 

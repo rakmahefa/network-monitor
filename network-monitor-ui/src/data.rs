@@ -236,6 +236,8 @@ pub struct LiveRate {
     pub tx_bps: f64,
     /// Heure locale de la dernière mesure (HH:MM:SS).
     pub measured: String,
+    /// Horodatage de la dernière mesure (secondes epoch), 0 si absent.
+    pub epoch: f64,
     /// Âge de la mesure en secondes, `None` si absente.
     pub age_s: Option<u64>,
     pub interfaces: Vec<LiveIface>,
@@ -993,6 +995,7 @@ fn read_live() -> LiveRate {
     let mut view = LiveRate {
         rx_bps: value["rx_bps"].as_f64().unwrap_or(0.0),
         tx_bps: value["tx_bps"].as_f64().unwrap_or(0.0),
+        epoch: value["epoch"].as_f64().unwrap_or(0.0),
         ..Default::default()
     };
     if let Some(ts) = value["ts"].as_str() {

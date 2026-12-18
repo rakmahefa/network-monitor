@@ -20,6 +20,24 @@ const CYAN: &str = "#29b6f6";
 const GREEN: &str = "#b5e61d";
 const INK: &str = "#546e7a";
 const MUTED: &str = "#90a4ae";
+const LIVE_WINDOW_S: f64 = 300.0;
+const LIVE_W: f64 = 540.0;
+const LIVE_H: f64 = 204.0;
+
+/// Point du graphe en direct, gardé par l'interface (5 dernières minutes).
+#[derive(Clone, PartialEq)]
+struct LiveSample {
+    epoch: f64,
+    rx_bps: f64,
+    tx_bps: f64,
+}
+
+fn now_epoch() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|age| age.as_secs_f64())
+        .unwrap_or(0.0)
+}
 
 fn main() {
     dioxus::LaunchBuilder::new()
@@ -302,7 +320,8 @@ fn App() -> Element {
     let mut tab = use_signal(|| {
         std::env::var("NETWORK_MONITOR_TAB").unwrap_or_else(|_| "apercu".to_string())
     });
-    let mut live_open = use_signal(|| false);
+    let mut live_chart = use_signal(|| false);
+    let live_samples = use_signal(Vec::<LiveSample>::new);
     let mut devices_query = use_signal(String::new);
     let mut devices_msg = use_signal(String::new);
     let mut devices_busy = use_signal(|| false);
@@ -358,6 +377,32 @@ fn App() -> Element {
                 };
                 tokio::time::sleep(delay).await;
             }
+        }
+    });
+
+    // Échantillons du débit en direct pour le graphe des 5 dernières minutes.
+    let live_src = snap;
+    let mut live_sink = live_samples;
+    use_future(move || async move {
+        loop {
+            let live = live_src.peek().live.clone();
+            let fresh = live.error.is_empty()
+                && live.epoch > 0.0
+                && live.age_s.map(|age| age <= 8).unwrap_or(false);
+            if fresh {
+                let mut list = live_sink.peek().clone();
+                if list.last().map(|item| item.epoch) != Some(live.epoch) {
+                    list.push(LiveSample {
+                        epoch: live.epoch,
+                        rx_bps: live.rx_bps,
+                        tx_bps: live.tx_bps,
+                    });
+                    let cutoff = live.epoch - LIVE_WINDOW_S;
+                    list.retain(|item| item.epoch >= cutoff);
+                    live_sink.set(list);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
 
@@ -535,6 +580,65 @@ fn App() -> Element {
     } else {
         snapshot.live.error.clone()
     };
+
+    // Graphe du trafic en direct : points des 5 dernières minutes.
+    let live_chart_on = live_chart();
+    let live_clock = now_epoch();
+    let live_start = live_clock - LIVE_WINDOW_S;
+    let mut live_points: Vec<LiveSample> = live_samples()
+        .into_iter()
+        .filter(|item| item.epoch >= live_start)
+        .collect();
+    live_points.sort_by(|a, b| a.epoch.partial_cmp(&b.epoch).unwrap_or(std::cmp::Ordering::Equal));
+    let live_max = live_points
+        .iter()
+        .map(|item| item.rx_bps.max(item.tx_bps))
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
+    let live_latest = live_points.last().cloned();
+    let live_ready = live_ok && live_points.len() >= 2;
+    let live_note = if !snapshot.live.error.is_empty() {
+        format!("Débits indisponibles : {}", snapshot.live.error)
+    } else if live_stale {
+        format!(
+            "Débit périmé : dernière mesure à {} il y a {} s (démon glasswire-alertd muet).",
+            snapshot.live.measured,
+            snapshot.live.age_s.unwrap_or(0)
+        )
+    } else if live_points.len() < 2 {
+        "En attente de mesures…".to_string()
+    } else {
+        format!(
+            "Mesuré à {} · il y a {} s · compteurs /proc/net/dev, boucle locale exclue",
+            snapshot.live.measured,
+            snapshot.live.age_s.unwrap_or(0)
+        )
+    };
+    let live_button_tip = if live_chart_on {
+        "Revenir au graphique par tranches de 3 h".to_string()
+    } else {
+        format!("{live_tip} · afficher le trafic en direct (5 dernières minutes)")
+    };
+    let x_of = |epoch: f64| 4.0 + ((epoch - live_start) / LIVE_WINDOW_S).clamp(0.0, 1.0) * (LIVE_W - 8.0);
+    let y_of = |value: f64| 4.0 + (1.0 - (value / live_max).clamp(0.0, 1.0)) * (LIVE_H - 8.0);
+    let path_of = |pick: fn(&LiveSample) -> f64| -> String {
+        live_points
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let x = x_of(item.epoch);
+                let y = y_of(pick(item));
+                if index == 0 {
+                    format!("M {x:.1} {y:.1}")
+                } else {
+                    format!("L {x:.1} {y:.1}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let rx_path = path_of(|item| item.rx_bps);
+    let tx_path = path_of(|item| item.tx_bps);
 
     // Onglet affiché dans la barre du bas.
     let current_tab = tab();
@@ -1102,9 +1206,15 @@ fn App() -> Element {
                 }
                 div { class: "title", "title": "Network Monitor — trafic réseau", "Network Monitor" }
                 div { class: "topactions",
-                    button { class: if live_ok { "pill live" } else { "pill live stale" },
-                        aria_label: "Activité", "title": "{live_tip}",
-                        onclick: move |_| { let open = live_open(); live_open.set(!open); },
+                    button { class: if live_chart_on { "pill live on" } else if live_ok { "pill live" } else { "pill live stale" },
+                        aria_label: "Activité", "title": "{live_button_tip}",
+                        onclick: move |_| {
+                            let next = !live_chart();
+                            live_chart.set(next);
+                            if next {
+                                selected_bin.set(None);
+                            }
+                        },
                         span { class: if live_ok { "livedot" } else { "livedot off" } }
                         span { class: "livelabel", "{live_text}" }
                     }
@@ -1115,42 +1225,6 @@ fn App() -> Element {
                             stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round",
                             circle { cx: "12", cy: "12", r: "3.2" }
                             path { d: "M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" }
-                        }
-                    }
-                }
-            }
-
-            if live_open() {
-                div { class: "livepanel",
-                    if !snapshot.live.error.is_empty() {
-                        div { class: "liveline error", "Débits indisponibles : {snapshot.live.error}" }
-                        div { class: "livehint",
-                            "Lancez le démon : systemctl --user status glasswire-alertd"
-                        }
-                    } else {
-                        div { class: "liveline",
-                            span { class: "rx", "↓ {fmt_rate(snapshot.live.rx_bps)} reçus" }
-                            span { class: "tx", "↑ {fmt_rate(snapshot.live.tx_bps)} envoyés" }
-                        }
-                        div { class: "livehint",
-                            if live_stale {
-                                "Mesure périmée : dernière valeur à {snapshot.live.measured}, il y a {snapshot.live.age_s.unwrap_or(0)} s. Le démon ne répond plus."
-                            } else {
-                                "Mesuré à {snapshot.live.measured} · il y a {snapshot.live.age_s.unwrap_or(0)} s · compteurs /proc/net/dev, boucle locale exclue"
-                            }
-                        }
-                        for iface in snapshot.live.interfaces.iter() {
-                            div { class: "liveiface",
-                                span { class: "nm", "{iface.name}" }
-                                span { class: "rx", "↓ {fmt_rate(iface.rx_bps)}" }
-                                span { class: "tx", "↑ {fmt_rate(iface.tx_bps)}" }
-                                if !iface.ssid.is_empty() {
-                                    span { class: "ssid", "{iface.ssid}" }
-                                }
-                            }
-                        }
-                        if !snapshot.live.ssid.is_empty() {
-                            div { class: "livehint", "Wi-Fi observé : SSID « {snapshot.live.ssid} ». L'historique vnstat n'est pas réattribué à ce SSID." }
                         }
                     }
                 }
@@ -1243,86 +1317,129 @@ fn App() -> Element {
 
             // Graphique
             div { class: "chartcard",
-                div { class: "datebar",
-                    span { class: "spacer" }
-                    button { class: "arrow", aria_label: "Jour précédent", "title": "Jour précédent",
-                        disabled: !can_go_back,
-                        onclick: move |_| {
-                            view_prev.lock().unwrap().day_offset += 1;
-                            data::refresh_now();
-                            selected_bin.set(None);
-                        },
-                        svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
-                            stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
-                            polyline { points: "15,5 8,12 15,19" }
+                if live_chart_on {
+                    div { class: "datebar",
+                        span { class: "spacer" }
+                        span { class: "date", "title": "Débit total, toutes interfaces, boucle locale exclue", "Trafic en direct · 5 dernières minutes" }
+                        span { class: "spacer" }
+                    }
+                    if live_ready {
+                        div { class: "livebox",
+                            div { class: "livehead",
+                                if let Some(last) = live_latest {
+                                    span { class: "rx", "↓ {fmt_rate(last.rx_bps)}" }
+                                    span { class: "tx", "↑ {fmt_rate(last.tx_bps)}" }
+                                }
+                                span { class: "livepeak", "pic {fmt_rate(live_max)}" }
+                            }
+                            svg { view_box: "0 0 540 204", class: "liveplot",
+                                line { x1: "4", y1: "{y_of(live_max):.1}", x2: "536", y2: "{y_of(live_max):.1}",
+                                    stroke: "#e3eff6", stroke_width: "1" }
+                                line { x1: "4", y1: "{y_of(live_max / 2.0):.1}", x2: "536", y2: "{y_of(live_max / 2.0):.1}",
+                                    stroke: "#e3eff6", stroke_width: "1" }
+                                line { x1: "4", y1: "{y_of(0.0):.1}", x2: "536", y2: "{y_of(0.0):.1}",
+                                    stroke: "#dceef7", stroke_width: "1" }
+                                if rx_on {
+                                    path { d: "{rx_path}", fill: "none", stroke: CYAN,
+                                        stroke_width: "2.2", stroke_linejoin: "round", stroke_linecap: "round" }
+                                }
+                                if tx_on {
+                                    path { d: "{tx_path}", fill: "none", stroke: GREEN,
+                                        stroke_width: "2.2", stroke_linejoin: "round", stroke_linecap: "round" }
+                                }
+                            }
+                            div { class: "livehint livefoot", "{live_note}" }
+                        }
+                    } else {
+                        div { class: "liveempty", "{live_note}" }
+                    }
+                    div { class: "xlabels",
+                        for label in ["−4 min", "−3 min", "−2 min", "−1 min", "maintenant"] {
+                            span { "{label}" }
                         }
                     }
-                    span { class: "date", "title": "Jour affiché dans le graphique", "{snapshot.date_label}" }
-                    if can_go_next {
-                        button { class: "arrow", aria_label: "Jour suivant", "title": "Jour suivant",
+                } else {
+                    div { class: "datebar",
+                        span { class: "spacer" }
+                        button { class: "arrow", aria_label: "Jour précédent", "title": "Jour précédent",
+                            disabled: !can_go_back,
                             onclick: move |_| {
-                                let mut guard = view_next.lock().unwrap();
-                                guard.day_offset = (guard.day_offset - 1).max(0);
-                                drop(guard);
+                                view_prev.lock().unwrap().day_offset += 1;
                                 data::refresh_now();
                                 selected_bin.set(None);
                             },
                             svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                                 stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
-                                polyline { points: "9,5 16,12 9,19" }
+                                polyline { points: "15,5 8,12 15,19" }
+                            }
+                        }
+                        span { class: "date", "title": "Jour affiché dans le graphique", "{snapshot.date_label}" }
+                        if can_go_next {
+                            button { class: "arrow", aria_label: "Jour suivant", "title": "Jour suivant",
+                                onclick: move |_| {
+                                    let mut guard = view_next.lock().unwrap();
+                                    guard.day_offset = (guard.day_offset - 1).max(0);
+                                    drop(guard);
+                                    data::refresh_now();
+                                    selected_bin.set(None);
+                                },
+                                svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                                    stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
+                                    polyline { points: "9,5 16,12 9,19" }
+                                }
                             }
                         }
                     }
-                }
-                div { class: "chart",
-                    div { class: "ymax", "title": "Pic de la période : {fmt_bytes(max)}",
-                        if vnstat_missing { "—" } else { "{fmt_bytes(max)}" }
-                    }
-                    div { class: "bars",
-                        for (index, bucket) in buckets.iter().enumerate() {
-                            {
-                                let energy = energy_of(bucket);
-                                let height = if energy == 0 {
-                                    2.0
-                                } else {
-                                    ((energy as f64 / max as f64) * CHART_H).max(6.0)
-                                };
-                                let tx_height = if energy > 0 && tx_on {
-                                    height * bucket.tx as f64 / energy as f64
-                                } else {
-                                    0.0
-                                };
-                                let rx_height = height - tx_height;
-                                let row = format!(
-                                    "{} · reçu {} · envoyé {}",
-                                    bucket.label,
-                                    fmt_bytes(bucket.rx),
-                                    fmt_bytes(bucket.tx)
-                                );
-                                rsx! {
-                                    button { class: if Some(index) == selected_bin() { "bar on" } else { "bar" },
-                                        "title": "{row}",
-                                        onclick: move |_| {
-                                            let current = selected_bin();
-                                            let next = if current == Some(index) { None } else { Some(index) };
-                                            selected_bin.set(next);
-                                        },
-                                        if Some(index) == peak && energy > 0 {
-                                            div { class: "marker", "title": "Pic de la période" }
-                                        }
-                                        div { class: "stack",
-                                            div { class: "rx", style: "height: {rx_height:.1}px" }
-                                            div { class: "tx", style: "height: {tx_height:.1}px" }
+                    div { class: "chart",
+                        div { class: "ymax", "title": "Pic de la période : {fmt_bytes(max)}",
+                            if vnstat_missing { "—" } else { "{fmt_bytes(max)}" }
+                        }
+                        div { class: "bars",
+                            for (index, bucket) in buckets.iter().enumerate() {
+                                {
+                                    let energy = energy_of(bucket);
+                                    let height = if energy == 0 {
+                                        2.0
+                                    } else {
+                                        ((energy as f64 / max as f64) * CHART_H).max(6.0)
+                                    };
+                                    let tx_height = if energy > 0 && tx_on {
+                                        height * bucket.tx as f64 / energy as f64
+                                    } else {
+                                        0.0
+                                    };
+                                    let rx_height = height - tx_height;
+                                    let row = format!(
+                                        "{} · reçu {} · envoyé {}",
+                                        bucket.label,
+                                        fmt_bytes(bucket.rx),
+                                        fmt_bytes(bucket.tx)
+                                    );
+                                    rsx! {
+                                        button { class: if Some(index) == selected_bin() { "bar on" } else { "bar" },
+                                            "title": "{row}",
+                                            onclick: move |_| {
+                                                let current = selected_bin();
+                                                let next = if current == Some(index) { None } else { Some(index) };
+                                                selected_bin.set(next);
+                                            },
+                                            if Some(index) == peak && energy > 0 {
+                                                div { class: "marker", "title": "Pic de la période" }
+                                            }
+                                            div { class: "stack",
+                                                div { class: "rx", style: "height: {rx_height:.1}px" }
+                                                div { class: "tx", style: "height: {tx_height:.1}px" }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                div { class: "xlabels",
-                    for label in x_labels.iter() {
-                        span { "{label}" }
+                    div { class: "xlabels",
+                        for label in x_labels.iter() {
+                            span { "{label}" }
+                        }
                     }
                 }
                 div { class: "legend",
@@ -1353,24 +1470,26 @@ fn App() -> Element {
                 }
             }
 
-            if let Some((bin_title, bin_rx, bin_tx, bin_total, bin_share)) = bin_pick {
-                div { class: "bininfo",
-                    div { class: "binhead",
-                        span { class: "bintitle", "{bin_title}" }
-                        button { class: "binclose", "title": "Fermer le détail",
-                            onclick: move |_| selected_bin.set(None),
-                            "×"
+            if !live_chart_on {
+                if let Some((bin_title, bin_rx, bin_tx, bin_total, bin_share)) = bin_pick {
+                    div { class: "bininfo",
+                        div { class: "binhead",
+                            span { class: "bintitle", "{bin_title}" }
+                            button { class: "binclose", "title": "Fermer le détail",
+                                onclick: move |_| selected_bin.set(None),
+                                "×"
+                            }
                         }
-                    }
-                    div { class: "binvals",
-                        span { class: "rx", "Reçu {fmt_bytes(bin_rx)}" }
-                        span { class: "tx", "Envoyé {fmt_bytes(bin_tx)}" }
-                        span { "Total {fmt_bytes(bin_total)}" }
-                        span { class: "share", "{bin_share}" }
-                    }
-                    if month_mode {
-                        div { class: "livehint",
-                            "Données par application indisponibles pour un mois : la collecte horaire ne couvre que les 30 derniers jours."
+                        div { class: "binvals",
+                            span { class: "rx", "Reçu {fmt_bytes(bin_rx)}" }
+                            span { class: "tx", "Envoyé {fmt_bytes(bin_tx)}" }
+                            span { "Total {fmt_bytes(bin_total)}" }
+                            span { class: "share", "{bin_share}" }
+                        }
+                        if month_mode {
+                            div { class: "livehint",
+                                "Données par application indisponibles pour un mois : la collecte horaire ne couvre que les 30 derniers jours."
+                            }
                         }
                     }
                 }
@@ -2164,19 +2283,20 @@ body { background: #fff; color: var(--ink);
 .pill.live { gap: 6px; padding: 5px 10px; font-size: 12px; color: var(--ink); }
 .pill.live:hover { border-color: var(--cyan); }
 .pill.live.stale { color: #a1887f; border-color: #ffe0b2; background: #fffaf2; }
+.pill.live.on { color: #0277bd; border-color: var(--cyan); background: #eef7fc; }
 .livedot { width: 8px; height: 8px; border-radius: 50%; background: #43a047; flex: none; }
 .livedot.off { background: #ffb74d; }
 .livelabel { font-size: 12px; white-space: nowrap; }
-.livepanel { display: flex; flex-direction: column; gap: 4px; padding: 9px 16px 11px;
-  background: var(--panel); border-bottom: 1px solid #e2eef6; font-size: 12px; color: #607d8b; }
-.liveline { display: flex; gap: 16px; font-size: 13px; }
-.liveline.error { color: #b71c1c; }
-.liveline .rx, .liveiface .rx { color: var(--rx); }
-.liveline .tx, .liveiface .tx { color: var(--tx); }
 .livehint { color: var(--muted); line-height: 1.45; }
-.liveiface { display: flex; gap: 12px; align-items: baseline; color: var(--ink); }
-.liveiface .nm { min-width: 82px; font-weight: 600; }
-.liveiface .ssid { color: #0288d1; }
+.livebox { padding: 2px 4px 0; }
+.livehead { display: flex; align-items: baseline; gap: 14px; padding: 0 4px 2px; font-size: 13px; }
+.livehead .rx { color: var(--rx); }
+.livehead .tx { color: var(--tx); }
+.livehead .livepeak { margin-left: auto; font-size: 11px; color: var(--muted); }
+.liveplot { display: block; width: 100%; height: auto; }
+.liveempty { height: 208px; display: flex; align-items: center; justify-content: center;
+  padding: 0 18px; text-align: center; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.livefoot { padding: 6px 4px 0; font-size: 11px; }
 .scope { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 2px 6px 4px;
   font-size: 11px; color: var(--muted); }
 .scopepart.apps { color: #78909c; }
