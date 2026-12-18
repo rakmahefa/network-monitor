@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import lan, live, prefs, sockets
+from . import lan, live, prefs, sockets, ssid_traffic
 from .netstats import RateSampler
 from .store import Store
 from .util import fmt_bytes, fmt_rate, now_iso
@@ -16,6 +16,7 @@ from .util import fmt_bytes, fmt_rate, now_iso
 WINDOW_SECONDS = 2.0
 SAMPLE_SECONDS = 1.0
 SEED_GRACE_SECONDS = 25.0
+SSID_SECONDS = 10.0
 
 
 def notification_env():
@@ -146,7 +147,9 @@ class AlertDaemon:
         self._above_samples = 0
         self._ssid = ("", "")
         self._ssid_at = 0.0
+        self._wireless = lan.wireless_interfaces()
         self._ssid_recorder = live.SsidRecorder()
+        self._ssid_tracker = ssid_traffic.SsidTracker()
 
     def _file_mtime(self):
         try:
@@ -197,10 +200,11 @@ class AlertDaemon:
                     self._pending[name] = self._pending.get(name, 0) + total
 
     def _current_ssid(self):
-        """SSID observé, relu au plus une fois par minute."""
+        """SSID observé, relu au plus une fois toutes les 10 s."""
         now = time.monotonic()
-        if now - self._ssid_at >= 60.0:
+        if now - self._ssid_at >= SSID_SECONDS:
             self._ssid = lan.current_ssid()
+            self._wireless = lan.wireless_interfaces()
             self._ssid_at = now
         return self._ssid
 
@@ -219,6 +223,14 @@ class AlertDaemon:
             )
             self._ssid_recorder.record(
                 self.sampler.rates, ssid=ssid, ssid_interface=ssid_interface
+            )
+            self._ssid_tracker.record(
+                self.sampler.rates,
+                dt,
+                ssid=ssid,
+                ssid_interface=ssid_interface,
+                wireless=self._wireless,
+                moment=time.time(),
             )
 
         if not self.alerts.get("enabled", True):
@@ -312,6 +324,7 @@ class AlertDaemon:
         finally:
             reader.stop()
             self._ssid_recorder.flush()
+            self._ssid_tracker.flush()
             self._store.flush()
             prefs.publish_quota(self.config)
             self._log("démon d'alertes arrêté")

@@ -18,6 +18,8 @@ Cinq destinations :
 - **Applications** — liste sur 1, 7 ou 30 jours et détail par application ;
 - **Appareils** — nom, IP, MAC, interface, état, SSID observé et recherche ;
   boutons Rafraîchir et Sonder le réseau, état de progression et erreurs ;
+  carte « Trafic par Wi-Fi » ouvrant la consommation par SSID (aujourd'hui,
+  7 jours, 30 jours) ;
 - **Historique** — totaux du jour, d'hier, du mois et de 12 mois, jours et mois
   vnstat ;
 - **Alertes** — événements, état du service, réglages, test de notification et
@@ -55,6 +57,7 @@ temporaire puis `os.replace`).
 | `live-rate.json` | débits par interface, horodatés |
 | `ssid-samples.json` | débits observés avec l'interface et le SSID |
 | `devices.json` | appareils du réseau local et SSID observé |
+| `ssid.json` | trafic mesuré par Wi-Fi (SSID), par jour et par période |
 
 L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
 configuration.
@@ -106,6 +109,7 @@ glasswire-companion history      # historique vnstat dans le terminal
 glasswire-companion devices      # appareils du réseau local (--scan pour balayer)
 glasswire-companion devices --json --write   # met à jour devices.json
 glasswire-companion alerts --state           # réglages, service et événements
+glasswire-companion ssid         # trafic mesuré par Wi-Fi (SSID)
 glasswire-companion app          # alias : ouvre network-monitor, sinon message
 ```
 
@@ -157,8 +161,11 @@ Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,
   (« X h mesurées sur 3 ») ne cache pas les heures manquantes.
 - **Mois :** les données d'applications par mois ne sont pas collectées. La
   page le dit au lieu de répartir un total quotidien.
-- **SSID :** le SSID courant est observé, jamais réattribué à l'historique
-  vnstat. `ssid-samples.json` garde les variations avec l'interface et le SSID.
+- **SSID :** le SSID courant est lu toutes les 10 s et jamais réattribué à
+  l'historique vnstat. `ssid-samples.json` garde les variations avec
+  l'interface et le SSID. `ssid.json` additionne les octets réellement mesurés
+  sur l'interface Wi-Fi : le trafic Ethernet va dans « Hors Wi-Fi » et un Wi-Fi
+  sans SSID lisible dans « SSID masqué ». Le suivi commence à l'activation.
 - **Changement d'heure :** les heures sont locales. À l'automne, l'heure
   répétée est fusionnée ; au printemps, l'heure sautée est absente.
 - Le pare-feu est en lecture seule.

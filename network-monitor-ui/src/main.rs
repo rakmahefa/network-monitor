@@ -12,6 +12,7 @@ mod data;
 mod devices;
 mod icons;
 mod quota;
+mod ssid;
 mod tracking;
 use data::{bucket_share, buckets_total, fmt_bytes, fmt_rate, Snapshot};
 
@@ -344,6 +345,9 @@ fn App() -> Element {
     let mut quota_msg = use_signal(String::new);
     let mut quota_busy = use_signal(|| false);
     let mut quota_ok = use_signal(|| true);
+    // Page « Trafic par Wi-Fi » : période affichée (day, week, month).
+    let mut ssid_open = use_signal(|| false);
+    let mut ssid_period = use_signal(|| "day".to_string());
     let view_bin = view.clone();
 
     // Une seule source de vérité : le signal `selected_bin` pilote la vue.
@@ -849,6 +853,33 @@ fn App() -> Element {
     );
     let quota_edit = quota_form();
     let quota_unit_now = quota_unit();
+    // Trafic par Wi-Fi : carte de l'onglet Appareils et page de détail.
+    let wifi = &snapshot.ssid_traffic;
+    let wifi_period_key = ssid_period();
+    let wifi_period = wifi.period(&wifi_period_key);
+    let wifi_top = wifi_period
+        .ssids
+        .iter()
+        .map(|item| item.rx + item.tx)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let wifi_card_sub = if !wifi.error.is_empty() {
+        "Indisponible".to_string()
+    } else if wifi.current.ssid.is_empty() {
+        if wifi.day.total() > 0 {
+            format!("Aucun Wi-Fi observé · aujourd'hui {}", fmt_bytes(wifi.day.total()))
+        } else {
+            "Aucun Wi-Fi observé".to_string()
+        }
+    } else {
+        format!(
+            "SSID « {} » sur {} · aujourd'hui {}",
+            wifi.current.ssid,
+            wifi.current.interface,
+            fmt_bytes(wifi.day.total())
+        )
+    };
     let snap_for_track = snapshot.clone();
     let snap_for_quota = snapshot.clone();
     let max_day = snapshot
@@ -920,6 +951,96 @@ fn App() -> Element {
                     }
                     div { class: "detailnote",
                         Info { tip: format!("Chiffres mesurés en local pour « {detail_scope} ». Le noyau ne donne que l'instant présent : chaque jour mesuré est enregistré dans app-days.json et gardé 30 jours. Le graphique, lui, couvre le jour affiché.") }
+                    }
+                }
+            }
+
+            // Page « Trafic par Wi-Fi » : consommation mesurée par SSID.
+            if ssid_open() {
+                div { class: "quickpage",
+                    div { class: "detailbar",
+                        button { class: "arrow", "title": "Retour aux appareils",
+                            onclick: move |_| ssid_open.set(false),
+                            svg { view_box: "0 0 24 24", width: "20", height: "20", fill: "none",
+                                stroke: "currentColor", stroke_width: "1.8", stroke_linecap: "round",
+                                polyline { points: "15,5 8,12 15,19" }
+                            }
+                        }
+                        span { class: "detailtitle", "Trafic par Wi-Fi" }
+                        Info { tip: "Octets mesurés par le démon et attribués au SSID observé toutes les 10 s. Le trafic des autres interfaces va dans « Hors Wi-Fi ». L'historique vnstat n'est jamais réattribué. Les données commencent à l'activation du suivi.".to_string() }
+                    }
+                    div { class: "ssidbody",
+                        if !wifi.error.is_empty() {
+                            div { class: "datanote error", "Trafic par Wi-Fi indisponible : {wifi.error}" }
+                        }
+                        if !wifi.current.ssid.is_empty() {
+                            div { class: "kvgrid",
+                                div { class: "kvrow",
+                                    span { class: "kk", "Connecté à" }
+                                    span { "SSID « {wifi.current.ssid} » sur {wifi.current.interface}" }
+                                }
+                                if !wifi.current.since.is_empty() {
+                                    div { class: "kvrow", span { class: "kk", "Depuis" } span { "{wifi.current.since}" } }
+                                }
+                                div { class: "kvrow",
+                                    span { class: "kk", "Session" }
+                                    span { "↓ {fmt_bytes(wifi.current.rx)} · ↑ {fmt_bytes(wifi.current.tx)}" }
+                                }
+                            }
+                        } else {
+                            div { class: "ssidline", "Aucun Wi-Fi connecté ou SSID illisible." }
+                        }
+                        div { class: "secthead", "Consommation" }
+                        div { class: "perchips",
+                            for (key, label) in [("day", "Aujourd'hui"), ("week", "7 jours"), ("month", "30 jours")] {
+                                button { class: if wifi_period_key == key { "chip on" } else { "chip" },
+                                    "title": "Afficher {label}",
+                                    onclick: move |_| ssid_period.set(key.to_string()),
+                                    "{label}"
+                                }
+                            }
+                        }
+                        div { class: "kvgrid",
+                            div { class: "kvrow",
+                                span { class: "kk", "Total {wifi_period.label}" }
+                                span { "↓ {fmt_bytes(wifi_period.rx)} · ↑ {fmt_bytes(wifi_period.tx)}" }
+                            }
+                        }
+                        if wifi_period.ssids.is_empty() {
+                            div { class: "empty", "Aucun trafic Wi-Fi mesuré pour cette période." }
+                        }
+                        for item in wifi_period.ssids.iter() {
+                            {
+                                let energy = item.rx + item.tx;
+                                let share = (energy as f64 / wifi_top as f64).clamp(0.04, 1.0);
+                                let tx_part = if energy > 0 { item.tx as f64 / energy as f64 } else { 0.0 };
+                                let period_total = wifi_period.total();
+                                let pct = if period_total > 0 { energy as f64 * 100.0 / period_total as f64 } else { 0.0 };
+                                rsx! {
+                                    div { class: "ssidrow",
+                                        div { class: "ssidmain",
+                                            div { class: "appline",
+                                                span { class: "appname", "title": "{item.name}", "{item.name}" }
+                                                span { class: "appval",
+                                                    "title": "Reçu {fmt_bytes(item.rx)} · envoyé {fmt_bytes(item.tx)}",
+                                                    "{fmt_bytes(energy)}"
+                                                }
+                                            }
+                                            div { class: "track",
+                                                div { class: "fill", style: "width: {share * 100.0:.1}%",
+                                                    div { class: "fillrx", style: "width: {(1.0 - tx_part) * 100.0:.1}%" }
+                                                    div { class: "filltx", style: "width: {tx_part * 100.0:.1}%" }
+                                                }
+                                            }
+                                            div { class: "ssidsub", "↓ {fmt_bytes(item.rx)} · ↑ {fmt_bytes(item.tx)} · {pct:.0} %" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "notice",
+                            "Seul le trafic Wi-Fi est attribué à un SSID. Le trafic Ethernet et VPN est classé « Hors Wi-Fi ». Un Wi-Fi sans SSID lisible est classé « SSID masqué ». Les chiffres ne couvrent que la période où le démon tourne."
+                        }
                     }
                 }
             }
@@ -1692,12 +1813,21 @@ fn App() -> Element {
                     if !snapshot.devices.error.is_empty() {
                         div { class: "datanote error", "Appareils indisponibles : {snapshot.devices.error}" }
                     }
-                    div { class: "ssidline",
-                        if snapshot.devices.ssid.is_empty() {
-                            "Aucun SSID Wi-Fi observé (nmcli ou iw indisponible, ou pas de Wi-Fi connecté)."
-                        } else {
-                            "Wi-Fi observé : SSID « {snapshot.devices.ssid} » sur {snapshot.devices.ssid_interface}. Les octets vnstat ne sont pas réattribués à ce SSID."
+                    button { class: "ssidcard", "title": "Voir le trafic mesuré par Wi-Fi (SSID)",
+                        onclick: move |_| ssid_open.set(true),
+                        span { class: "qicon",
+                            svg { view_box: "0 0 24 24", width: "16", height: "16", fill: "none",
+                                stroke: "currentColor", stroke_width: "2", stroke_linecap: "round",
+                                path { d: "M5 12.5a10 10 0 0 1 14 0" }
+                                path { d: "M8.5 16a5 5 0 0 1 7 0" }
+                                circle { cx: "12", cy: "19", r: "1" }
+                            }
                         }
+                        div { class: "qtext",
+                            span { class: "qtitle", "Trafic par Wi-Fi" }
+                            span { class: "qsub", "{wifi_card_sub}" }
+                        }
+                        span { class: "qchev", "›" }
                     }
                     if device_rows.is_empty() {
                         div { class: "empty",
@@ -2322,6 +2452,14 @@ body { background: #fff; color: var(--ink);
 .devobs { font-size: 11px; color: #78909c; }
 .ssidline { margin: 2px 16px 8px; padding: 8px 11px; background: var(--soft); border-radius: 9px;
   font-size: 11px; line-height: 1.45; color: #78909c; }
+.ssidcard { display: flex; align-items: center; gap: 10px; width: calc(100% - 32px);
+  margin: 2px 16px 10px; padding: 10px 12px; background: #fff; border: 1px solid #e2eef6;
+  border-radius: 12px; font-family: inherit; text-align: left; cursor: pointer; }
+.ssidcard:hover { border-color: var(--cyan); }
+.ssidbody { flex: 1; overflow-y: auto; padding-bottom: 14px; }
+.ssidrow { padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.ssidmain { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ssidsub { font-size: 11px; color: #78909c; }
 .summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
   background: var(--line); margin: 2px 16px 8px; border-radius: 10px; overflow: hidden; }
 .sumcell { display: flex; flex-direction: column; gap: 3px; background: #fff; padding: 9px 10px; }

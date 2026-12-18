@@ -4,7 +4,7 @@
 //! seul collecteur et écrit les totaux par application dans
 //! `$XDG_STATE_HOME/glasswire-companion/app-totals.json`. Ici on lit ce fichier
 //! et l'archive des jours passés `app-days.json`, et on ajoute vnstat.
-use crate::{alerts, devices, icons, quota, tracking};
+use crate::{alerts, devices, icons, quota, ssid, tracking};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -318,6 +318,8 @@ pub struct Snapshot {
     pub tracking: tracking::Tracking,
     /// Volume de données et consommation (contrat `quota.json`).
     pub quota: quota::Quota,
+    /// Trafic par Wi-Fi (contrat `ssid.json`).
+    pub ssid_traffic: ssid::SsidView,
     /// État du service d'alertes, lu hors du fil UI.
     pub service: ServiceState,
     /// Journaux d'alertes récents, toutes dates confondues.
@@ -1260,6 +1262,7 @@ fn collect(view: &View) -> Snapshot {
     let live = read_live();
     let tracking = tracking::read();
     let quota_state = quota::read();
+    let ssid_traffic = ssid::read();
     // Le démon réécrit live-rate.json à chaque fenêtre (2 s), même sans trafic :
     // il sert de battement de cœur. Un fichier de totaux ancien avec un
     // battement frais veut dire « aucun trafic », pas « démon arrêté ».
@@ -1429,6 +1432,7 @@ fn collect(view: &View) -> Snapshot {
         alert_settings,
         tracking,
         quota: quota_state,
+        ssid_traffic,
         service,
         recent_alerts: recent,
         live,

@@ -2,7 +2,7 @@
 
 La fenêtre PySide a été retirée : Network Monitor (Dioxus) est l'interface
 principale. Le compagnon garde la collecte, le démon d'alertes et les commandes
-utiles (`alertd`, `history`, `devices`, `alerts`, `tracking`, `quota`).
+utiles (`alertd`, `history`, `devices`, `alerts`, `tracking`, `quota`, `ssid`).
 """
 
 import os
@@ -18,7 +18,7 @@ def open_ui(rest=None):
     print(
         "La fenêtre Graphique du compagnon (PySide) n'est plus fournie.\n"
         "Lancez l'interface principale : network-monitor\n"
-        "Autres commandes : glasswire-companion alertd | history | devices | alerts | tracking | quota",
+        "Autres commandes : glasswire-companion alertd | history | devices | alerts | tracking | quota | ssid",
         file=sys.stderr,
     )
     return 1
@@ -49,6 +49,10 @@ def main(argv=None):
         from .prefs import main as run
 
         return run(command, rest)
+    if command == "ssid":
+        from .ssid_traffic import main as run
+
+        return run(rest)
     return open_ui(rest)
 
 
