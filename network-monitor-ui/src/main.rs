@@ -13,6 +13,9 @@ mod devices;
 mod icons;
 mod quota;
 mod ssid;
+// Contrat du magasin de trafic unifié : défini et testé, pas encore affiché.
+#[allow(dead_code)]
+mod traffic_store;
 mod tracking;
 use data::{bucket_share, buckets_total, fmt_bytes, fmt_rate, Snapshot};
 

@@ -42,8 +42,8 @@ compteurs d'interface avec `/proc/net/dev`.
 
 Les fichiers d'échange sont dans
 `${XDG_STATE_HOME:-~/.local/state}/glasswire-companion/`. Les contrats partagés
-(`devices`, `live-rate`, `app-hours`, `ip-hours` et `ssid-samples`) portent
-`version: 1` et un `kind`. Les fichiers internes au Store n'ont pas de `kind` :
+(`devices`, `live-rate`, `app-hours`, `ip-hours`, `ssid-samples`, `ssid` et
+`traffic-store`) portent `version: 1` et un `kind`. Les fichiers internes au Store n'ont pas de `kind` :
 `app-days.json` est en version 1 et `app-totals.json` utilise son propre schéma
 version 2. Le compagnon valide les fichiers et les remplace d'un bloc (fichier
 temporaire puis `os.replace`).
@@ -58,6 +58,11 @@ temporaire puis `os.replace`).
 | `ssid-samples.json` | débits observés avec l'interface et le SSID |
 | `devices.json` | appareils du réseau local et SSID observé |
 | `ssid.json` | trafic mesuré par Wi-Fi (SSID), par jour et par période |
+| `traffic.json` | magasin de trafic unifié : cellules (app, réseau, interface) par heure et par jour, 90 jours |
+
+Le contrat `traffic.json` (kind `traffic-store`) est défini et testé côté
+compagnon et côté Rust ; le démon ne l'écrit pas encore et l'interface ne
+l'affiche pas encore.
 
 L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
 configuration.

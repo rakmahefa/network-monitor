@@ -14,7 +14,9 @@ Version 1 :
   - `ssid-samples.json` : débits observés avec l'interface et le SSID ;
   - `tracking.json`     : applications connues et celles masquées ;
   - `quota.json`        : volume virtuel consommé et restant sur la période ;
-  - `ssid.json`         : trafic mesuré par Wi-Fi (SSID), par jour et période.
+  - `ssid.json`         : trafic mesuré par Wi-Fi (SSID), par jour et période ;
+  - `traffic.json`      : magasin de trafic unifié, cellules (app, réseau, interface)
+                          par heure et par jour.
 
 Les fichiers internes au Store n'ont pas de `kind` : `app-days.json` est en
 version 1 et `app-totals.json` utilise `TOTALS_VERSION` (version 2).
