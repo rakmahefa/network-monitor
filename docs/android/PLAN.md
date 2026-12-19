@@ -244,3 +244,97 @@ déduction des octets déjà attribués à cette interface.
    les contrats Android.
 4. Le build et les tests desktop restent verts.
 5. Aucun outil Android n'est requis sur la machine de développement locale.
+
+## 9. Follow-up — attribution par application fiable (buckets `NetworkStatsManager`)
+
+### 9.1 Contexte
+
+La liste Applications ne montre que Network Monitor dans deux cas :
+
+- l'accès aux données d'utilisation n'est pas accordé : le repli
+  `TrafficStats` ne renvoie que le compteur de l'UID appelant depuis
+  Android 7 (les autres UID sont `UNSUPPORTED`) ;
+- l'accès est accordé mais la requête porte sur une fenêtre de 5 s : les
+  buckets `NetworkStats` durent de l'ordre de deux heures, donc aucun bucket
+  complet n'est retourné et le repli silencieux ramène à `TrafficStats`.
+
+Le correctif ne doit pas consister à forcer du temps réel par application :
+Android ne fournit pas cette granularité via `NetworkStatsManager`.
+
+### 9.2 Décision d'architecture
+
+Séparer les usages :
+
+| Usage | Source | Fraîcheur |
+| --- | --- | --- |
+| Débit total et graphique temps réel | compteurs d'interface | ~1 s |
+| Débit de Network Monitor elle-même | `TrafficStats` (UID appelant) | ~1 s |
+| Octets par application | `queryDetails` + buckets horodatés | à la clôture d'un bucket |
+| Temps réel par application | hors périmètre (VPN optionnel ultérieur) | — |
+
+Règles :
+
+- utiliser `queryDetails` (et non `querySummary`) pour conserver les
+  timestamps `start`/`end` des buckets ;
+- recalculer les données du jour à partir des buckets absolus (idempotent),
+  au lieu d'accumuler des deltas ;
+- ne pas coder la durée des buckets en dur : lire les timestamps ;
+- ne jamais afficher les octets d'un bucket comme un débit instantané ;
+- ne pas mélanger, dans une même journée, les totaux issus de
+  `NetworkStats` et ceux issus du repli `TrafficStats` ;
+- limiter cette itération à l'attribution globale par application.
+  `NetworkStats` ne fournit pas le SSID : les vues par SSID des applications
+  continuent d'utiliser le modèle temps réel existant et restent limitées ;
+  une timeline SSID pourra faire l'objet d'un suivi séparé.
+
+### 9.3 Étapes
+
+- [ ] **Étape 1 — socle `AppBuckets`** : ajouter le modèle de buckets
+  (`uid`, `startMs`, `endMs`, `rx`, `tx`), la requête `queryDetails` pour
+  Wi-Fi et mobile (`subscriberId = null` sur API ≥ 29, une seule requête par
+  type de réseau) et l'attribution aux heures par recouvrement proportionnel.
+- [ ] **Étape 2 — branchement du collecteur** : remplacer le chemin
+  `querySummary`/deltas par les buckets ; recalculer et remplacer les
+  entrées du jour et de la veille dans `totalsApps`, `appHours` et
+  `appDays` ; conserver `TrafficStats` temps réel pour `live.apps` et
+  `traffic.json` ; exposer `apps_source`, `apps_updated_at` et
+  `apps_bucket_seconds` dans le snapshot ; journaliser le nombre de buckets
+  et d'UID.
+- [ ] **Étape 3 — fraîcheur et thread** : rafraîchir les buckets sur un
+  thread de travail avec un cache, au plus toutes les 60 s à 5 min, sans
+  bloquer `buildSnapshot()` ; geler les données par application si l'accès
+  est révoqué en cours de journée (état périmé, pas de repli mélangé).
+- [ ] **Étape 4 — UI et documentation** : libellé de granularité dans
+  l'écran Applications, retrait des débits « o/s » par application issus des
+  buckets, état vide avec accès aux réglages, état périmé ; mettre à jour
+  `COLLECTE.md` et `README.md`.
+- [ ] **Étape 5 — validation** : critères ci-dessous, vérification avec
+  Réglages → Utilisation des données, `adb shell appops get
+  com.networkmonitor.app GET_USAGE_STATS`, journal `networkstats:`, tests
+  Rust et build CI.
+
+### 9.4 Critères d'acceptation
+
+1. Accès accordé : après clôture d'un bucket, la liste contient toutes les
+   applications ayant du trafic, avec des totaux cohérents avec Réglages →
+   Utilisation des données.
+2. Accès refusé : la liste se limite explicitement à Network Monitor avec le
+   bandeau d'explication, sans crash.
+3. Accès révoqué : les données par application sont figées et signalées,
+   sans double comptage.
+4. Redémarrage de l'application : les totaux du jour restent identiques.
+5. Mobile : pas de double comptage `subscriberId`/`null` ; une seule requête
+   par type de réseau.
+6. Aucun pic de débit par application à la clôture d'un bucket ; l'interface
+   ne bloque pas pendant la requête.
+7. Le graphique total temps réel reste fluide et inchangé.
+8. Documentation à jour et CI verte.
+
+### 9.5 Hors périmètre de cette itération
+
+- temps réel par application via `VpnService` (opt-in ultérieur, coût
+  batterie, notification persistante, conflit avec les autres VPN) ;
+- root/eBPF ;
+- reconstruction complète des 30 derniers jours depuis `NetworkStats`
+  (l'archive locale reste la référence) ;
+- attribution par SSID des octets par application (suivi dédié).
