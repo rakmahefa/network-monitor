@@ -1,0 +1,303 @@
+package com.networkmonitor.android
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.TreeMap
+
+data class TrafficFact(
+    val app: String,
+    val network: String,
+    val iface: String,
+    val rx: Long,
+    val tx: Long,
+) {
+    val total: Long get() = rx + tx
+}
+
+class TrafficBucket(val key: String, val facts: List<TrafficFact>) {
+    fun totalRx(): Long = facts.sumOf { it.rx }
+    fun totalTx(): Long = facts.sumOf { it.tx }
+    fun total(): Long = totalRx() + totalTx()
+}
+
+/** Magasin unifié en lecture, nettoyé et trié comme le compagnon Python. */
+class TrafficStore(
+    val hours: List<TrafficBucket> = emptyList(),
+    val days: List<TrafficBucket> = emptyList(),
+    val error: String = "",
+) {
+    fun hour(key: String): TrafficBucket? = hours.firstOrNull { it.key == key }
+    fun day(key: String): TrafficBucket? = days.firstOrNull { it.key == key }
+
+    fun networkLabels(): List<String> {
+        val totals = HashMap<String, Long>()
+        for (bucket in days) {
+            for (fact in bucket.facts) {
+                totals[fact.network] = (totals[fact.network] ?: 0L) + fact.total
+            }
+        }
+        return totals.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
+            .map { it.key }
+    }
+
+    fun wifiSsidLabels(): List<String> =
+        networkLabels().filter { it != NET_OFF_WIFI && it != NET_WIFI_HIDDEN && it != NET_MOBILE }
+
+    fun totalsByDay(network: String, start: String, end: String): Map<String, Pair<Long, Long>> {
+        val out = TreeMap<String, Pair<Long, Long>>()
+        for (bucket in days) {
+            if (bucket.key < start || bucket.key > end) continue
+            for (fact in bucket.facts) {
+                if (fact.network != network) continue
+                val previous = out[bucket.key] ?: Pair(0L, 0L)
+                out[bucket.key] = Pair(previous.first + fact.rx, previous.second + fact.tx)
+            }
+        }
+        return out
+    }
+
+    fun appTotals(network: String, start: String, end: String): List<Triple<String, Long, Long>> {
+        val merged = HashMap<String, Pair<Long, Long>>()
+        for (bucket in days) {
+            if (bucket.key < start || bucket.key > end) continue
+            for (fact in bucket.facts) {
+                if (fact.network != network) continue
+                val previous = merged[fact.app] ?: Pair(0L, 0L)
+                merged[fact.app] = Pair(previous.first + fact.rx, previous.second + fact.tx)
+            }
+        }
+        return merged.entries
+            .map { Triple(it.key, it.value.first, it.value.second) }
+            .sortedWith(compareByDescending<Triple<String, Long, Long>> { it.second + it.third }
+                .thenBy { it.first })
+    }
+
+    fun totalsByHourRange(network: String, start: String, end: String): Map<String, Pair<Long, Long>> {
+        val out = TreeMap<String, Pair<Long, Long>>()
+        for (bucket in hours) {
+            if (bucket.key < start || bucket.key > end) continue
+            for (fact in bucket.facts) {
+                if (fact.network != network) continue
+                val previous = out[bucket.key] ?: Pair(0L, 0L)
+                out[bucket.key] = Pair(previous.first + fact.rx, previous.second + fact.tx)
+            }
+        }
+        return out
+    }
+
+    fun appTotalsByHourRange(network: String, start: String, end: String): List<Triple<String, Long, Long>> {
+        val merged = HashMap<String, Pair<Long, Long>>()
+        for (bucket in hours) {
+            if (bucket.key < start || bucket.key > end) continue
+            for (fact in bucket.facts) {
+                if (fact.network != network) continue
+                val previous = merged[fact.app] ?: Pair(0L, 0L)
+                merged[fact.app] = Pair(previous.first + fact.rx, previous.second + fact.tx)
+            }
+        }
+        return merged.entries
+            .map { Triple(it.key, it.value.first, it.value.second) }
+            .sortedWith(compareByDescending<Triple<String, Long, Long>> { it.second + it.third }
+                .thenBy { it.first })
+    }
+
+    companion object {
+        const val KIND = "traffic-store"
+        const val APP_OTHER = "Non attribué"
+        const val NET_OFF_WIFI = "Hors Wi-Fi"
+        const val NET_WIFI_HIDDEN = "SSID masqué"
+        const val NET_MOBILE = "Données mobiles"
+        const val KEEP_DAYS = 90
+
+        private fun digits(bytes: String, start: Int, end: Int): Boolean {
+            for (index in start until end) {
+                if (!bytes[index].isDigit()) return false
+            }
+            return true
+        }
+
+        private fun number(bytes: String, start: Int, end: Int): Int =
+            bytes.substring(start, end).toIntOrNull() ?: -1
+
+        fun validDayBytes(bytes: String): Boolean {
+            if (bytes.length != 10) return false
+            if (!digits(bytes, 0, 4)) return false
+            if (bytes[4] != '-') return false
+            if (!digits(bytes, 5, 7)) return false
+            if (bytes[7] != '-') return false
+            if (!digits(bytes, 8, 10)) return false
+            val month = number(bytes, 5, 7)
+            val day = number(bytes, 8, 10)
+            return month in 1..12 && day in 1..31
+        }
+
+        fun validDayKey(key: String): Boolean = validDayBytes(key)
+
+        fun validHourKey(key: String): Boolean {
+            if (key.length != 13) return false
+            if (!validDayBytes(key.substring(0, 10))) return false
+            if (key[10] != 'T') return false
+            if (!digits(key, 11, 13)) return false
+            return number(key, 11, 13) in 0..23
+        }
+
+        private fun parseFact(value: JSONObject): TrafficFact? {
+            val appRaw = value.raw("app")
+            val networkRaw = value.raw("network")
+            if (appRaw !is String || networkRaw !is String) return null
+            val app = appRaw.trim()
+            val network = networkRaw.trim()
+            if (app.isEmpty() || network.isEmpty()) return null
+            val ifaceRaw = value.raw("iface")
+            val iface = if (ifaceRaw is String) ifaceRaw.trim() else ""
+            val rx = value.strictU64("rx", 0L) ?: return null
+            val tx = value.strictU64("tx", 0L) ?: return null
+            if (rx + tx == 0L) return null
+            return TrafficFact(app, network, iface, rx, tx)
+        }
+
+        fun cleanEntries(raw: JSONArray?): List<TrafficFact> {
+            if (raw == null) return emptyList()
+            val merged = HashMap<Triple<String, String, String>, TrafficFact>()
+            for (index in 0 until raw.length()) {
+                val item = raw.opt(index)
+                if (item !is JSONObject) continue
+                val fact = parseFact(item) ?: continue
+                val key = Triple(fact.app, fact.network, fact.iface)
+                val existing = merged[key]
+                merged[key] = if (existing == null) {
+                    fact
+                } else {
+                    TrafficFact(fact.app, fact.network, fact.iface, existing.rx + fact.rx, existing.tx + fact.tx)
+                }
+            }
+            return merged.values.sortedWith(
+                compareBy<TrafficFact> { it.app }.thenBy { it.network }.thenBy { it.iface }
+            )
+        }
+
+        fun cleanBuckets(raw: JSONObject?, hour: Boolean): List<TrafficBucket> {
+            if (raw == null) return emptyList()
+            val out = ArrayList<TrafficBucket>()
+            for (key in raw.keysList()) {
+                if (!(if (hour) validHourKey(key) else validDayKey(key))) continue
+                val entries = raw.arr(key)
+                val facts = cleanEntries(entries)
+                if (facts.isNotEmpty()) out.add(TrafficBucket(key, facts))
+            }
+            out.sortBy { it.key }
+            return out
+        }
+
+        fun parse(doc: JSONObject): TrafficStore {
+            for (field in listOf("hours", "days")) {
+                if (doc.has(field) && doc.raw(field) !is JSONObject) {
+                    return TrafficStore(error = "traffic.json : « $field » n'est pas un objet")
+                }
+            }
+            val hours = cleanBuckets(doc.obj("hours"), true)
+            val days = cleanBuckets(doc.obj("days"), false)
+            return TrafficStore(hours, days, "")
+        }
+
+        fun read(store: ContractStore): TrafficStore {
+            return when (val loaded = store.readContract(store.trafficFile, KIND)) {
+                is ReadResult.Err -> TrafficStore(error = loaded.message)
+                is ReadResult.Ok -> parse(loaded.value)
+            }
+        }
+    }
+}
+
+class TrafficModel {
+    val hours = TreeMap<String, TreeMap<Triple<String, String, String>, TrafficFact>>()
+    val days = TreeMap<String, TreeMap<Triple<String, String, String>, TrafficFact>>()
+
+    fun load(from: TrafficStore) {
+        hours.clear()
+        days.clear()
+        for (bucket in from.hours) {
+            val target = TreeMap<Triple<String, String, String>, TrafficFact>()
+            for (fact in bucket.facts) target[Triple(fact.app, fact.network, fact.iface)] = fact
+            hours[bucket.key] = target
+        }
+        for (bucket in from.days) {
+            val target = TreeMap<Triple<String, String, String>, TrafficFact>()
+            for (fact in bucket.facts) target[Triple(fact.app, fact.network, fact.iface)] = fact
+            days[bucket.key] = target
+        }
+    }
+
+    fun add(app: String, network: String, iface: String, rx: Long, tx: Long, momentMs: Long) {
+        if (rx < 0 || tx < 0 || rx + tx == 0L) return
+        val cleanApp = app.trim().ifEmpty { TrafficStore.APP_OTHER }
+        val cleanNetwork = network.trim().ifEmpty { TrafficStore.NET_OFF_WIFI }
+        val cleanIface = iface.trim()
+        val dayKey = CalendarUtil.localDay(momentMs)
+        val hourKey = CalendarUtil.hourKey(dayKey, CalendarUtil.localHour(momentMs))
+        val key = Triple(cleanApp, cleanNetwork, cleanIface)
+        for ((bucketKey, target) in listOf(Pair(hourKey, hours), Pair(dayKey, days))) {
+            val bucket = target.getOrPut(bucketKey) { TreeMap() }
+            val existing = bucket[key]
+            bucket[key] = if (existing == null) {
+                TrafficFact(cleanApp, cleanNetwork, cleanIface, rx, tx)
+            } else {
+                TrafficFact(cleanApp, cleanNetwork, cleanIface, existing.rx + rx, existing.tx + tx)
+            }
+        }
+    }
+
+    fun prune(today: String) {
+        val base = CalendarUtil.parseDay(today) ?: return
+        val cutoff = CalendarUtil.formatDay(base - (TrafficStore.KEEP_DAYS - 1).toLong())
+        val oldHours = hours.keys.filter { it.length >= 10 && it.substring(0, 10) < cutoff }
+        for (key in oldHours) hours.remove(key)
+        val oldDays = days.keys.filter { it < cutoff }
+        for (key in oldDays) days.remove(key)
+    }
+
+    fun toStore(): TrafficStore {
+        val hourBuckets = hours.entries.map { (key, cells) ->
+            TrafficBucket(key, cells.values.sortedWith(
+                compareBy<TrafficFact> { it.app }.thenBy { it.network }.thenBy { it.iface }
+            ))
+        }.sortedBy { it.key }
+        val dayBuckets = days.entries.map { (key, cells) ->
+            TrafficBucket(key, cells.values.sortedWith(
+                compareBy<TrafficFact> { it.app }.thenBy { it.network }.thenBy { it.iface }
+            ))
+        }.sortedBy { it.key }
+        return TrafficStore(hourBuckets, dayBuckets, "")
+    }
+
+    fun bucketToJson(cells: TreeMap<Triple<String, String, String>, TrafficFact>): JSONArray {
+        val array = JSONArray()
+        for (fact in cells.values.sortedWith(
+            compareBy<TrafficFact> { it.app }.thenBy { it.network }.thenBy { it.iface }
+        )) {
+            array.put(JSONObject()
+                .put("app", fact.app)
+                .put("network", fact.network)
+                .put("iface", fact.iface)
+                .put("rx", fact.rx)
+                .put("tx", fact.tx))
+        }
+        return array
+    }
+
+    fun toJsonObject(today: String): JSONObject {
+        prune(today)
+        val hoursJson = JSONObject()
+        for ((key, cells) in hours) hoursJson.put(key, bucketToJson(cells))
+        val daysJson = JSONObject()
+        for ((key, cells) in days) daysJson.put(key, bucketToJson(cells))
+        return JSONObject()
+            .put("version", 1)
+            .put("kind", TrafficStore.KIND)
+            .put("ts", Formatters.nowIso())
+            .put("retention_days", TrafficStore.KEEP_DAYS)
+            .put("hours", hoursJson)
+            .put("days", daysJson)
+    }
+}

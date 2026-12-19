@@ -5,12 +5,14 @@
 //! enregistre ses réglages via `glasswire-companion quota --save`.
 
 use crate::companion;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
 pub const DEFAULT_BYTES: u64 = 107_374_182_400; // 100 Go
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Quota {
     pub enabled: bool,
     pub bytes: u64,

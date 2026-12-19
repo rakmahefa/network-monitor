@@ -1,0 +1,104 @@
+# Intégration continue Android
+
+Le portage Android est compilé uniquement dans GitHub Actions. La machine de
+développement locale n'installe ni SDK Android, ni NDK, ni Gradle.
+
+## Job `android`
+
+Le job est ajouté dans `.github/workflows/ci.yml`, sur `ubuntu-24.04`.
+
+### Outils
+
+| Outil | Version / source |
+| --- | --- |
+| JDK | Temurin 17 (`actions/setup-java@v4`) |
+| SDK Android | `android-actions/setup-android@v3` |
+| Plateforme | `platforms;android-34`, `build-tools;34.0.0`, `platform-tools` |
+| NDK | `ndk;28.2.13676358` (exporté via `ANDROID_NDK_HOME`) |
+| Rust | stable (`rustup toolchain install stable`, `rustup default stable`) |
+| Cibles Rust | `aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android` |
+| `cargo-ndk` | `cargo install cargo-ndk --locked` |
+| `dx` | binaire Dioxus CLI `v0.7.10` (`dx-x86_64-unknown-linux-gnu.tar.gz`) |
+
+Variables d'environnement utiles :
+
+```text
+ANDROID_HOME=/usr/local/lib/android/sdk
+ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
+ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
+ANDROID_NDK_ROOT=$ANDROID_NDK_HOME
+```
+
+### Étapes
+
+1. `actions/checkout@v4`
+2. Installation de Java 17.
+3. `actions/setup-android@v3`, puis `sdkmanager` pour platform-tools,
+   build-tools, platform 34 et NDK r28.
+4. Installation de Rust stable avec les quatre cibles Android.
+5. Cache Cargo via `Swatinem/rust-cache@v2` (workspace
+   `network-monitor-ui`).
+6. Installation de `cargo-ndk` et de `dx` v0.7.10.
+7. Construction de l'APK debug :
+
+```bash
+cd network-monitor-ui
+dx build --platform android
+```
+
+`dx` génère le projet Gradle Android, copie le module `android/` dans
+`plugins/networkmonitorplugin`, ajoute la dépendance Gradle et invoque
+`assembleDebug`. Le build utilise `--no-default-features --features mobile`
+pour la feature Cargo `mobile`.
+
+8. Publication de l'artefact :
+
+```yaml
+- uses: actions/upload-artifact@v4
+  with:
+    name: network-monitor-android-apk
+    path: network-monitor-ui/target/dx/**/android/app/build/outputs/apk/debug/*.apk
+    retention-days: 7
+```
+
+### Prérequis dans le dépôt
+
+- `network-monitor-ui/Cargo.toml` déclare `default = ["desktop"]`,
+  `desktop = ["dioxus/desktop"]`, `mobile = ["dioxus/mobile"]` et ne force
+  pas la feature `desktop` sur la dépendance `dioxus`.
+- `network-monitor-ui/Cargo.lock` est à jour (`--locked` dans le job `rust`).
+- `network-monitor-ui/Dioxus.toml` est valide pour `dx v0.7.10`.
+- `android/build.gradle.kts` porte la ligne
+  `namespace = "com.networkmonitor.android"` (lue par la macro
+  `manganis::ffi` à la compilation Rust).
+- Le module Kotlin ne déclare aucune dépendance AndroidX supplémentaire et
+  compile avec `compileSdk = 34`, `minSdk = 24`, `targetSdk = 34` et Java 17.
+
+## Vérifications locales sans SDK Android
+
+```bash
+# Workflow YAML
+python3 - <<'PY'
+import yaml
+with open(".github/workflows/ci.yml", encoding="utf-8") as f:
+    yaml.safe_load(f)
+print("CI YAML valide")
+PY
+
+# Tests et lint de bureau inchangés
+cargo test --locked --manifest-path network-monitor-ui/Cargo.toml
+cargo clippy --locked --all-targets --manifest-path network-monitor-ui/Cargo.toml -- -D warnings
+
+# Pont Rust Android (si la cible Rust Android est disponible)
+cargo check --locked --target x86_64-linux-android \
+  --no-default-features --features mobile --manifest-path network-monitor-ui/Cargo.toml
+cargo clippy --locked --target x86_64-linux-android \
+  --no-default-features --features mobile --manifest-path network-monitor-ui/Cargo.toml -- -D warnings
+
+# Tests du compagnon Python
+cd glasswire-companion && python3 -m unittest discover -s tests
+```
+
+Le module Kotlin peut aussi être compilé de contrôle avec `kotlinc` 2.0.20
+contre `android-34` (sans Gradle) ; l'assemblage de l'APK avec Gradle et le
+NDK r28 reste fait dans la CI, ce qui est l'objectif du job `android`.

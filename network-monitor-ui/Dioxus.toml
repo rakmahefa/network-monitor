@@ -1,0 +1,27 @@
+[application]
+name = "Network Monitor"
+
+[bundle]
+identifier = "com.networkmonitor.app"
+version = "0.1.0"
+publisher = "Network Monitor"
+short_description = "Moniteur réseau façon GlassWire"
+category = "Utility"
+
+[android]
+identifier = "com.networkmonitor.app"
+compile_sdk = 34
+target_sdk = 34
+min_sdk = 24
+
+[android.permissions]
+"android.permission.INTERNET" = { description = "Lire les informations réseau et joindre les hôtes locaux." }
+"android.permission.ACCESS_NETWORK_STATE" = { description = "Observer l'état des interfaces et le réseau actif." }
+"android.permission.ACCESS_WIFI_STATE" = { description = "Lire le réseau Wi-Fi actif et son SSID." }
+"android.permission.CHANGE_WIFI_STATE" = { description = "Autoriser la lecture des informations Wi-Fi selon la version d'Android." }
+"android.permission.ACCESS_COARSE_LOCATION" = { description = "Identifier le SSID du Wi-Fi actif sans suivre la position." }
+"android.permission.ACCESS_FINE_LOCATION" = { description = "Lire le SSID du Wi-Fi actif sur Android 8.1 et versions suivantes." }
+"android.permission.NEARBY_WIFI_DEVICES" = { description = "Lire le Wi-Fi actif sur Android 13 et versions suivantes." }
+"android.permission.PACKAGE_USAGE_STATS" = { description = "Accéder en lecture aux statistiques d'utilisation réseau (permission spéciale)." }
+"android.permission.POST_NOTIFICATIONS" = { description = "Afficher les alertes et la notification de test." }
+"android.permission.QUERY_ALL_PACKAGES" = { description = "Associer le trafic réseau aux applications installées et à leurs icônes." }

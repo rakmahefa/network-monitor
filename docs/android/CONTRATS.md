@@ -1,0 +1,408 @@
+# Contrats JSON Android
+
+Les contrats gardent les noms, versions, types et erreurs du compagnon
+Python. Le dossier racine est :
+
+```text
+context.filesDir/glasswire-companion/
+```
+
+## Format d'écriture
+
+- JSON UTF-8 indenté de 2 espaces, accents non échappés, saut de ligne final.
+- Fichier temporaire `<nom>.tmp` dans le même dossier, `fsync`, puis
+  remplacement atomique.
+- Les lecteurs tolèrent les champs inconnus ; les champs absents prennent une
+  valeur par défaut documentée.
+
+## Contrats versionnés
+
+| Fichier | `kind` | Version | Contenu |
+| --- | --- | --- | --- |
+| `devices.json` | `devices` | 1 | appareils du réseau local |
+| `live-rate.json` | `live-rate` | 1 | débits par interface et par application |
+| `app-hours.json` | `app-hours` | 1 | octets par application et par heure |
+| `ip-hours.json` | `ip-hours` | 1 | octets par IP distante et par heure |
+| `ssid-samples.json` | `ssid-samples` | 1 | échantillons de débit et SSID |
+| `tracking.json` | `tracking` | 1 | applications connues/exclues |
+| `quota.json` | `quota` | 1 | volume virtuel et consommation |
+| `ssid.json` | `ssid-traffic` | 1 | trafic mesuré par Wi-Fi |
+| `traffic.json` | `traffic-store` | 1 | magasin de trafic unifié |
+
+Fichiers internes sans `kind` :
+
+- `app-totals.json` : schéma version 2 ;
+- `app-days.json` : version 1 ;
+- `config.json` : configuration sans enveloppe de contrat ;
+- `known_apps.json` : dictionnaire des applications connues ;
+- `events.jsonl` : une ligne JSON par événement.
+
+## Vérification à la lecture
+
+Un contrat versionné est refusé si :
+
+- le fichier n'existe pas ou n'est pas lisible ;
+- le texte n'est pas un objet JSON valide ;
+- `version` n'est pas l'entier attendu ;
+- `kind` n'est pas la chaîne attendue.
+
+Les erreurs Rust visibles dans l'interface gardent les formulations de
+`companion::read_contract` :
+
+```text
+{chemin} illisible : {erreur}
+{chemin} invalide : {erreur}
+{chemin} : version {valeur:?}, attendu {version}
+{chemin} : type {valeur:?}, attendu {kind}
+```
+
+Le pont Kotlin renvoie les mêmes messages quand il relaie une erreur de
+lecture.
+
+## Configuration (`config.json`)
+
+Valeurs par défaut, fusion récursive avec le fichier existant :
+
+```json
+{
+  "alerts": {
+    "enabled": true,
+    "spike_mb_per_s": 3.0,
+    "spike_samples": 2,
+    "cooldown_s": 300,
+    "notify_new_apps": true,
+    "min_app_bytes": 4096,
+    "ignore_interfaces": ["lo"]
+  },
+  "devices": {
+    "refresh_s": 30
+  },
+  "tracking": {
+    "excluded_apps": []
+  },
+  "quota": {
+    "enabled": false,
+    "bytes": 107374182400,
+    "period": "month",
+    "start": "",
+    "end": "",
+    "interface": ""
+  }
+}
+```
+
+Un fichier absent, illisible ou corrompu retombe silencieusement sur les
+valeurs par défaut.
+
+## Alertes
+
+### Validation des réglages
+
+Bornes :
+
+| Clé | Minimum | Maximum |
+| --- | --- | --- |
+| `spike_mb_per_s` | `0.1` | `1000.0` |
+| `spike_samples` | `1` | `30` |
+| `cooldown_s` | `60` | `86400` |
+| `min_app_bytes` | `1` | `10485760` |
+
+Messages :
+
+```text
+{clé} manquant
+{clé} n'est pas un nombre
+{clé} hors bornes ({min} à {max})
+```
+
+`spike_mb_per_s` est arrondi à deux décimales. `enabled` et
+`notify_new_apps` sont des booléens.
+
+### Résultat de `alerts --save`
+
+```json
+{ "ok": true, "errors": [], "saved": { }, "service": { } }
+```
+
+En cas d'échec de redémarrage :
+
+```json
+{
+  "ok": false,
+  "errors": ["redémarrage impossible : ..."],
+  "saved": { },
+  "previous": { },
+  "service": { }
+}
+```
+
+Sur Android, le « redémarrage » réinitialise simplement l'état du collecteur
+local et réussit ; la configuration est écrite avant.
+
+### Service
+
+Sur Linux, `service_state()` interroge `systemctl --user`. Sur Android, le
+collecteur est embarqué dans l'application :
+
+```json
+{ "active": "actif", "enabled": "activé", "ok": true, "error": "" }
+```
+
+Les champs `active` et `enabled` restent des chaînes affichables.
+
+### Notification de test
+
+```json
+{ "ok": true, "error": "" }
+```
+
+Android crée un canal de notification et poste une notification
+« Network Monitor — Les notifications fonctionnent. ». Si la permission
+`POST_NOTIFICATIONS` manque (Android 13+), l'action renvoie :
+
+```json
+{ "ok": false, "error": "permission de notification refusée" }
+```
+
+### Vidage du journal
+
+`alerts --clear` remplace `events.jsonl` par un fichier vide de façon
+atomique :
+
+```json
+{ "ok": true, "error": "" }
+```
+
+### Événements affichés
+
+Chaque ligne valide de `events.jsonl` produit un événement :
+
+- `spike` : libellé « Pic de trafic », détail
+  `↓ {octets}/s · ↑ {octets}/s` et, dans les événements récents,
+  ` (seuil {threshold} Mo/s)` ;
+- `new_app` : libellé « Nouvelle application », détail
+  `{application} · {octets}`.
+
+Les événements du jour affiché sont ordonnés du plus récent au plus ancien.
+Les événements récents sont limités à 80 et datés au format `JJ/HH:MM`.
+
+## Applis suivies (`tracking.json`)
+
+```json
+{
+  "version": 1,
+  "kind": "tracking",
+  "ts": "2026-12-19T10:00:00+01:00",
+  "apps": [
+    { "name": "Firefox", "first_seen": "", "tracked": true }
+  ],
+  "excluded": [],
+  "total": 1,
+  "tracked": 1,
+  "hidden": 0
+}
+```
+
+Validation de `{"excluded_apps": [...]}` :
+
+- `excluded_apps doit être une liste` ;
+- `excluded_apps contient un nom vide`.
+
+Les noms sont coupés des espaces, dédoublonnés, triés par
+`casefold`, et enregistrés dans `config.json` puis `tracking.json`.
+
+## Volume de données (`quota.json`)
+
+Bornes : `MIN_BYTES = 1048576`, `MAX_BYTES = 50 * 1024^4`.
+Périodes : `day`, `week`, `month`, `custom`.
+
+```json
+{
+  "version": 1,
+  "kind": "quota",
+  "ts": "...",
+  "enabled": false,
+  "bytes": 107374182400,
+  "consumed": 0,
+  "remaining": 107374182400,
+  "over": 0,
+  "period": "month",
+  "start": "2026-12-01",
+  "end": "2026-12-31",
+  "label": "mois jusqu'au 31/12/2026",
+  "days_total": 31,
+  "days_left": 19,
+  "daily_allowance": 0,
+  "interface": "",
+  "error": ""
+}
+```
+
+Erreurs de validation :
+
+```text
+enabled manquant
+bytes hors bornes (1048576 à 54975581388800)
+period inconnu (day, week, month, custom)
+start doit être une date AAAA-MM-JJ
+end doit être une date AAAA-MM-JJ
+end doit être après start
+interface doit être un nom
+```
+
+Bornes de période :
+
+- `day` : aujourd'hui, libellé `aujourd'hui` ;
+- `week` : lundi à dimanche, libellé `semaine jusqu'au JJ/MM/AAAA` ;
+- `month` : premier au dernier jour du mois, libellé
+  `mois jusqu'au JJ/MM/AAAA` ;
+- `custom` : dates fournies, libellé `jusqu'au JJ/MM/AAAA`.
+
+La consommation Android additionne les jours du magasin `traffic.json` dans
+la fenêtre, filtrés par interface si elle est renseignée.
+
+## Trafic par Wi-Fi (`ssid.json`)
+
+```json
+{
+  "version": 1,
+  "kind": "ssid-traffic",
+  "ts": "...",
+  "current": {
+    "ssid": "",
+    "interface": "",
+    "since": "",
+    "rx": 0,
+    "tx": 0
+  },
+  "days": {
+    "2026-12-18": {
+      "Maison": { "rx": 100, "tx": 20 },
+      "Hors Wi-Fi": { "rx": 10, "tx": 2 }
+    }
+  },
+  "periods": {
+    "day":   { "label": "aujourd'hui",       "start": "...", "end": "...", "rx": 0, "tx": 0, "ssids": [] },
+    "week":  { "label": "7 derniers jours",  "start": "...", "end": "...", "rx": 0, "tx": 0, "ssids": [] },
+    "month": { "label": "30 derniers jours", "start": "...", "end": "...", "rx": 0, "tx": 0, "ssids": [] }
+  }
+}
+```
+
+Libellés réservés : `Hors Wi-Fi`, `SSID masqué`, `Données mobiles`.
+Les listes `ssids` sont triées par octets décroissants puis par nom.
+
+## Magasin de trafic (`traffic.json`)
+
+```json
+{
+  "version": 1,
+  "kind": "traffic-store",
+  "ts": "...",
+  "retention_days": 90,
+  "hours": {
+    "2026-12-18T14": [
+      { "app": "Firefox", "network": "Maison", "iface": "wlan0", "rx": 10, "tx": 2 }
+    ]
+  },
+  "days": {
+    "2026-12-18": [
+      { "app": "Firefox", "network": "Maison", "iface": "wlan0", "rx": 100, "tx": 20 }
+    ]
+  }
+}
+```
+
+Constantes :
+
+- `APP_OTHER = "Non attribué"` ;
+- `NET_OFF_WIFI = "Hors Wi-Fi"` ;
+- `NET_WIFI_HIDDEN = "SSID masqué"` ;
+- `NET_MOBILE = "Données mobiles"` ;
+- conservation : 90 jours.
+
+Règles de nettoyage :
+
+- clés d'heure `AAAA-MM-JJTHH` avec mois 01–12, jour 01–31, heure 00–23 ;
+- clés de jour `AAAA-MM-JJ` avec mois 01–12, jour 01–31 ;
+- cellules fusionnées par `(app, network, iface)` ;
+- champs `app`/`network` vides, valeurs négatives ou non entières, cellules
+  nulles ignorées ;
+- fait nul ignoré, cellules triées par `(app, network, iface)` ;
+- `hours`/`days` non objet → erreur
+  `traffic.json : « hours » n'est pas un objet` (idem `days`).
+
+Agrégats disponibles :
+
+- `networkLabels()` : réseaux triés par octets décroissants puis nom ;
+- `wifiSsidLabels()` : mêmes libellés sans les trois libellés réservés ;
+- totaux par jour / plage horaire pour un réseau ;
+- totaux par application sur une plage.
+
+## Appareils (`devices.json`)
+
+```json
+{
+  "version": 1,
+  "kind": "devices",
+  "updated_at": "...",
+  "updated_epoch": 0,
+  "count": 1,
+  "ssid": "Maison",
+  "ssid_interface": "wlan0",
+  "devices": [
+    {
+      "name": "Passerelle",
+      "ip": "192.168.1.1",
+      "mac": "aa:bb:cc:dd:ee:ff",
+      "interface": "wlan0",
+      "state": "REACHABLE",
+      "role": "Passerelle",
+      "ssid": "Maison"
+    }
+  ]
+}
+```
+
+Erreurs de forme :
+
+- `devices.json : « devices » n'est pas une liste` ;
+- `devices.json : un appareil n'a pas d'adresse IP`.
+
+## Débits en direct (`live-rate.json`)
+
+Champs utilisés par l'interface :
+
+- `ts`, `epoch`, `rx_bps`, `tx_bps` ;
+- `interfaces` : `{ "wlan0": { "rx_bps": 0, "tx_bps": 0, "ssid": "..." } }` ;
+- `apps` : tableau de `{ "app", "network", "iface", "rx_bps", "tx_bps" }`.
+
+L'âge est calculé côté Rust à partir de `epoch` ; un âge supérieur à 8 s
+rend l'activité périmée, et un âge supérieur à 15 s signale un battement
+manquant.
+
+## Octets par application et par heure (`app-hours.json`)
+
+```json
+{
+  "version": 1,
+  "kind": "app-hours",
+  "days": {
+    "2026-12-18": {
+      "14": { "Firefox": { "rx": 10, "tx": 2 } }
+    }
+  }
+}
+```
+
+Utilisé pour la liste d'applications d'une tranche de 3 h et pour la
+couverture (`X h mesurées sur 3`).
+
+## Snapshot
+
+Le snapshot Kotlin reprend exactement les champs de `data::Snapshot` en
+`snake_case` : interface, jours, mois, applications, alertes, appareils,
+réglages, suivi, quota, SSID, service, direct, tranche, IP, totaux et système.
+Les sections `devices`, `alert_settings`, `tracking`, `quota` et
+`ssid_traffic` embarquent les contrats ci-dessus (sans leur enveloppe si le
+champ Rust correspondant n'en a pas besoin).

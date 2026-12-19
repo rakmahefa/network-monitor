@@ -1,12 +1,21 @@
 //! Interface façon GlassWire, en Dioxus + Rust.
 
+// Sur Android, la collecte et les actions passent par le module Kotlin ; le
+// code de bureau reste compilé pour partager les types et l'interface, mais
+// plusieurs de ses fonctions ne sont pas appelées sur mobile.
+#![cfg_attr(target_os = "android", allow(dead_code))]
+
+#[cfg(not(target_os = "android"))]
 use dioxus::desktop::tao::dpi::LogicalSize;
+#[cfg(not(target_os = "android"))]
 use dioxus::desktop::{Config, WindowBuilder};
 use dioxus::prelude::*;
 use std::sync::Arc;
 use std::time::Duration;
 
 mod alerts;
+#[cfg(target_os = "android")]
+mod android;
 mod companion;
 mod data;
 mod devices;
@@ -42,18 +51,26 @@ fn now_epoch() -> f64 {
 }
 
 fn main() {
-    dioxus::LaunchBuilder::new()
-        .with_cfg(
-            Config::new()
-                .with_menu(None)
-                .with_window(
-                WindowBuilder::new()
-                    .with_title("Network Monitor")
-                    .with_inner_size(LogicalSize::new(560.0, 920.0))
-                    .with_min_inner_size(LogicalSize::new(480.0, 640.0)),
-            ),
-        )
-        .launch(App);
+    #[cfg(target_os = "android")]
+    {
+        dioxus::LaunchBuilder::new().launch(App);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        dioxus::LaunchBuilder::new()
+            .with_cfg(
+                Config::new()
+                    .with_menu(None)
+                    .with_window(
+                        WindowBuilder::new()
+                            .with_title("Network Monitor")
+                            .with_inner_size(LogicalSize::new(560.0, 920.0))
+                            .with_min_inner_size(LogicalSize::new(480.0, 640.0)),
+                    ),
+            )
+            .launch(App);
+    }
 }
 
 fn split_amount(text: &str) -> (String, String) {

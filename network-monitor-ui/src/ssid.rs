@@ -4,16 +4,19 @@
 //! observé. Ici on lit seulement l'état publié.
 
 use crate::companion;
+use serde::Deserialize;
 use serde_json::Value;
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct SsidUse {
     pub name: String,
     pub rx: u64,
     pub tx: u64,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct SsidPeriod {
     pub label: String,
     pub start: String,
@@ -23,7 +26,8 @@ pub struct SsidPeriod {
     pub ssids: Vec<SsidUse>,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct CurrentSsid {
     pub ssid: String,
     pub interface: String,
@@ -32,7 +36,8 @@ pub struct CurrentSsid {
     pub tx: u64,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct SsidView {
     pub current: CurrentSsid,
     pub day: SsidPeriod,

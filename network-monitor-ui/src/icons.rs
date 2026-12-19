@@ -3,6 +3,21 @@
 //! Résultat : une URI `data:` prête pour `<img src>` (aucun accès fichier
 //! depuis la page web, donc pas de souci de protocole).
 
+/// Sur Android, les icônes sont déjà fournies par Kotlin dans le snapshot.
+#[cfg(target_os = "android")]
+mod android {
+    pub fn warm() {}
+
+    pub fn data_uri(_process: &str) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use android::{data_uri, warm};
+
+#[cfg(not(target_os = "android"))]
+mod desktop {
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -324,3 +339,7 @@ pub fn data_uri(process: &str) -> Option<String> {
     cache.lock().unwrap().insert(process.to_string(), found.clone());
     found
 }
+}
+
+#[cfg(not(target_os = "android"))]
+pub use desktop::{data_uri, warm};

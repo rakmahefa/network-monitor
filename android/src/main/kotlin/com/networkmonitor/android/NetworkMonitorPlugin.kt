@@ -1,0 +1,102 @@
+package com.networkmonitor.android
+
+import android.app.Activity
+import org.json.JSONObject
+
+/**
+ * Point d'entrée JNI du module Android.
+ *
+ * Les noms de méthodes correspondent exactement à ceux générés par
+ * `#[manganis::ffi("../android")] extern "Kotlin"` : `snapshotJson`,
+ * `readSettingsJson`, `executeActionJson`, `readIconJson`.
+ */
+class NetworkMonitorPlugin(activity: Activity) {
+    private val context = activity.applicationContext
+    private val store = ContractStore(context)
+    private val collector = AndroidCollector(context, store)
+
+    @Synchronized
+    fun snapshotJson(viewJson: String): String {
+        return try {
+            val view = parseView(viewJson)
+            collector.collect(view)
+        } catch (error: Throwable) {
+            val fallback = ViewState()
+            try {
+                collector.collect(fallback)
+            } catch (inner: Throwable) {
+                JSONObject()
+                    .put("data_problem", "collecte Android indisponible : ${inner.message ?: inner.javaClass.simpleName}")
+                    .put("apps_stale", true)
+                    .toString()
+            }
+        }
+    }
+
+    @Synchronized
+    fun readSettingsJson(): String {
+        return try {
+            Alerts.readSettingsJson(store).toString()
+        } catch (error: Throwable) {
+            JSONObject().put("error", "config.json invalide : ${error.message}").toString()
+        }
+    }
+
+    @Synchronized
+    fun executeActionJson(argsJson: String): String {
+        val result = try {
+            AndroidActions.execute(context, store, argsJson)
+        } catch (error: Throwable) {
+            JSONObject()
+                .put("ok", false)
+                .put("message", error.message ?: error.javaClass.simpleName)
+                .put("errors", jsonArrayOfStrings(listOf(error.message ?: error.javaClass.simpleName)))
+        }
+        return try {
+            val ok = result.bool("ok", false)
+            result.put("ok", ok)
+            result.put("message", AndroidActions.message(result, ok))
+            result.toString()
+        } catch (_: Throwable) {
+            JSONObject()
+                .put("ok", false)
+                .put("message", "échec de l'action")
+                .toString()
+        }
+    }
+
+    @Synchronized
+    fun readIconJson(name: String): String {
+        return try {
+            collector.readIcon(name)
+        } catch (_: Throwable) {
+            JSONObject().put("icon", "").toString()
+        }
+    }
+
+    private fun parseView(viewJson: String): ViewState {
+        val text = viewJson.trim()
+        if (text.isEmpty()) return ViewState()
+        val obj = try {
+            JSONObject(text)
+        } catch (_: Throwable) {
+            return ViewState()
+        }
+        val selectedBin = when (val raw = obj.raw("selected_bin")) {
+            null -> null
+            is Number -> raw.toInt()
+            is String -> raw.toIntOrNull()
+            else -> null
+        }?.takeIf { it in 0..7 }
+        val iface = obj.str("iface").trim().ifEmpty { null }
+        val ssid = obj.str("ssid").trim().ifEmpty { null }
+        return ViewState(
+            dayOffset = obj.i64("day_offset", 0L),
+            iface = iface,
+            ssid = ssid,
+            appsPeriod = obj.i64("apps_period", 1L),
+            selectedBin = selectedBin,
+            page = obj.str("page"),
+        )
+    }
+}

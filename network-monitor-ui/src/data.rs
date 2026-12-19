@@ -5,6 +5,7 @@
 //! `$XDG_STATE_HOME/glasswire-companion/app-totals.json`. Ici on lit ce fichier
 //! et l'archive des jours passés `app-days.json`, et on ajoute vnstat.
 use crate::{alerts, devices, icons, quota, ssid, tracking, traffic_store};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -175,14 +176,16 @@ const MONTHS: [&str; 12] = [
     "juillet", "août", "septembre", "octobre", "novembre", "décembre",
 ];
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Bucket {
     pub label: String,
     pub rx: u64,
     pub tx: u64,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct AppUse {
     pub name: String,
     pub rx: u64,
@@ -193,7 +196,8 @@ pub struct AppUse {
     pub live_bps: Option<f64>,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct DayUse {
     pub day: String,
     pub label: String,
@@ -202,7 +206,8 @@ pub struct DayUse {
 }
 
 /// Une ligne de `events.jsonl`, mise en forme pour la page Alertes.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Alert {
     pub time: String,
     pub kind: String,
@@ -210,20 +215,23 @@ pub struct Alert {
 }
 
 /// Une interface réseau et son état, lus dans `ip -o link`.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Link {
     pub name: String,
     pub state: String,
 }
 
 /// Pare-feu du système, lu sans privilèges (lecture seule).
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Firewall {
     pub manager: String,
     pub state: String,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct LiveIface {
     pub name: String,
     pub rx_bps: f64,
@@ -231,7 +239,8 @@ pub struct LiveIface {
     pub ssid: String,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct LiveAppRate {
     pub name: String,
     pub network: String,
@@ -241,7 +250,8 @@ pub struct LiveAppRate {
 }
 
 /// Débits reçus/envoyés lus dans `live-rate.json`.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct LiveRate {
     pub rx_bps: f64,
     pub tx_bps: f64,
@@ -260,14 +270,16 @@ pub struct LiveRate {
     pub error: String,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct ServiceState {
     pub active: String,
     pub enabled: String,
     pub error: String,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Snapshot {
     pub iface: String,
     /// Vrai quand l'utilisateur a choisi une interface précise.
@@ -1317,6 +1329,13 @@ fn ssid_today_period(
     (series, today_apps, slice_apps)
 }
 
+/// Sur Android, la collecte et l'agrégation sont faites par le module Kotlin.
+#[cfg(target_os = "android")]
+fn collect(view: &View) -> Snapshot {
+    crate::android::snapshot(view)
+}
+
+#[cfg(not(target_os = "android"))]
 fn collect(view: &View) -> Snapshot {
     // Une seule lecture par période et par cycle, puis cache court.
     let hours_fetch = vnstat("h");

@@ -4,10 +4,14 @@
 //! Cette page ne modifie jamais `config.json` elle-même.
 
 use crate::companion;
+use serde::Deserialize;
+#[cfg(any(not(target_os = "android"), test))]
 use serde_json::Value;
+#[cfg(not(target_os = "android"))]
 use std::path::PathBuf;
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub enabled: bool,
     pub spike_mb_per_s: f64,
@@ -30,6 +34,7 @@ impl Default for Settings {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn config_path() -> PathBuf {
     let base = std::env::var("XDG_CONFIG_HOME")
         .ok()
@@ -41,20 +46,28 @@ fn config_path() -> PathBuf {
 
 /// Réglages courants, lus dans `config.json` (rapide, sans commande).
 pub fn read_settings() -> Result<Settings, String> {
-    let path = config_path();
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("{} illisible : {error}", path.display()))?;
-    let value: Value =
-        serde_json::from_str(&text).map_err(|error| format!("config.json invalide : {error}"))?;
-    let alerts = &value["alerts"];
-    Ok(Settings {
-        enabled: alerts["enabled"].as_bool().unwrap_or(true),
-        spike_mb_per_s: alerts["spike_mb_per_s"].as_f64().unwrap_or(3.0),
-        spike_samples: alerts["spike_samples"].as_i64().unwrap_or(2),
-        cooldown_s: alerts["cooldown_s"].as_i64().unwrap_or(300),
-        notify_new_apps: alerts["notify_new_apps"].as_bool().unwrap_or(true),
-        min_app_bytes: alerts["min_app_bytes"].as_i64().unwrap_or(4096),
-    })
+    #[cfg(target_os = "android")]
+    {
+        crate::android::read_settings()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let path = config_path();
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{} illisible : {error}", path.display()))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| format!("config.json invalide : {error}"))?;
+        let alerts = &value["alerts"];
+        Ok(Settings {
+            enabled: alerts["enabled"].as_bool().unwrap_or(true),
+            spike_mb_per_s: alerts["spike_mb_per_s"].as_f64().unwrap_or(3.0),
+            spike_samples: alerts["spike_samples"].as_i64().unwrap_or(2),
+            cooldown_s: alerts["cooldown_s"].as_i64().unwrap_or(300),
+            notify_new_apps: alerts["notify_new_apps"].as_bool().unwrap_or(true),
+            min_app_bytes: alerts["min_app_bytes"].as_i64().unwrap_or(4096),
+        })
+    }
 }
 
 impl Settings {

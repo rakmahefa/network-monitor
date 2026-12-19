@@ -136,3 +136,77 @@ jobs:
           name: glasswire-companion
           path: glasswire-companion.tar.gz
           retention-days: 7
+
+  android:
+    name: Compilation Android (APK)
+    runs-on: ubuntu-24.04
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      NDK_VERSION: 28.2.13676358
+      DX_VERSION: 0.7.10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: SDK Android
+        uses: android-actions/setup-android@v3
+
+      - name: Paquets SDK et NDK r28
+        run: |
+          set -euo pipefail
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          ls -d "$ANDROID_HOME/ndk/${NDK_VERSION}"
+
+      - name: Rust et cibles Android
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            i686-linux-android \
+            x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: network-monitor-ui
+
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Dioxus CLI (dx)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            "https://github.com/DioxusLabs/dioxus/releases/download/v${DX_VERSION}/dx-x86_64-unknown-linux-gnu.tar.gz" \
+            -o /tmp/dx.tar.gz
+          tar -xzf /tmp/dx.tar.gz -C /tmp
+          install -m755 /tmp/dx /usr/local/bin/dx
+          dx --version
+
+      - name: Construction de l'APK debug
+        working-directory: network-monitor-ui
+        run: |
+          set -euo pipefail
+          dx build --platform android
+          find target/dx -path '*android/app/build/outputs/apk/debug/*.apk' -type f -print
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: network-monitor-android-apk
+          path: network-monitor-ui/target/dx/**/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7

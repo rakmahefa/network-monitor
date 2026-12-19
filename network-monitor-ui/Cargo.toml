@@ -9,8 +9,15 @@ license = "MIT"
 name = "network-monitor"
 path = "src/main.rs"
 
+[features]
+default = ["desktop"]
+desktop = ["dioxus/desktop"]
+mobile = ["dioxus/mobile"]
+
 [dependencies]
-dioxus = { version = "0.7", features = ["desktop"] }
+dioxus = "0.7"
+manganis = "0.7"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["time"] }
 

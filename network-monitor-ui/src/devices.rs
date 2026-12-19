@@ -1,9 +1,11 @@
 //! Appareils du réseau local, lus depuis `devices.json`.
 
 use crate::companion;
+use serde::Deserialize;
 use serde_json::Value;
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Device {
     pub name: String,
     pub ip: String,
@@ -14,7 +16,8 @@ pub struct Device {
     pub ssid: String,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct DevicesView {
     pub devices: Vec<Device>,
     pub count: usize,

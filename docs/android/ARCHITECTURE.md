@@ -1,0 +1,167 @@
+# Architecture Android
+
+## Vue d'ensemble
+
+Network Monitor conserve **une seule interface** : le binaire Rust Dioxus de
+`network-monitor-ui/`. Sur Android, il est construit avec la feature Cargo
+`mobile` (`--no-default-features --features mobile`) et lancé par
+`MainActivity` (WryActivity). La couche Rust reste responsable de :
+
+- l'affichage et les interactions ;
+- la boucle de rafraîchissement (`data::spawn`, toutes les 5 s) ;
+- le fil des actions (`companion::start_action`, `running_label`,
+  `take_report`) ;
+- les tests de bureau.
+
+La couche Kotlin située dans `android/` remplace le compagnon Python pour :
+
+- la collecte et l'agrégation des données locales ;
+- la lecture/écriture des contrats JSON ;
+- la validation et l'exécution des actions ;
+- les icônes d'applications.
+
+## Flux de données
+
+```text
+data::spawn (fil Rust, toutes les 5 s)
+  │
+  ├─ data::collect(view)
+  │     └─ [Android] android::snapshot(view)
+  │             └─ JNI NetworkMonitorPlugin.snapshotJson(viewJson)
+  │                     ├─ AndroidCollector.collect(view)
+  │                     │     ├─ échantillonne les compteurs
+  │                     │     ├─ met à jour les contrats dans filesDir
+  │                     │     └─ agrège le snapshot
+  │                     └─ retourne un JSON identique à data::Snapshot
+  │
+  ├─ companion::running_label()
+  └─ companion::take_report()
+        └─ [Android] NetworkMonitorPlugin.executeActionJson(argsJson)
+                ├─ alerts --save / --test / --clear
+                ├─ tracking --save
+                ├─ quota --save
+                └─ devices --write [--scan]
+```
+
+Le snapshot Kotlin est désérialisé dans `data::Snapshot` (dérive
+`serde::Deserialize`, `#[serde(default)]` sur les structures). Tous les champs
+déjà utilisés par l'interface sont fournis ; un champ manquant retombe sur sa
+valeur par défaut, jamais sur une panique.
+
+## Pont JNI
+
+Le module Rust `src/android.rs` (compilé seulement sur `target_os = "android"`)
+déclare le pont avec la macro Dioxus/Manganis :
+
+```rust
+#[manganis::ffi("../android")]
+extern "Kotlin" {
+    pub type NetworkMonitorPlugin;
+
+    pub fn snapshot_json(this: &NetworkMonitorPlugin, view_json: String) -> String;
+    pub fn read_settings_json(this: &NetworkMonitorPlugin) -> String;
+    pub fn execute_action_json(this: &NetworkMonitorPlugin, args_json: String) -> String;
+    pub fn read_icon_json(this: &NetworkMonitorPlugin, name: String) -> String;
+}
+```
+
+Correspondance JNI générée par la macro :
+
+| Méthode Rust | Méthode Kotlin | Signature JNI |
+| --- | --- | --- |
+| `snapshot_json` | `snapshotJson(String)` | `(Ljava/lang/String;)Ljava/lang/String;` |
+| `read_settings_json` | `readSettingsJson()` | `()Ljava/lang/String;` |
+| `execute_action_json` | `executeActionJson(String)` | `(Ljava/lang/String;)Ljava/lang/String;` |
+| `read_icon_json` | `readIconJson(String)` | `(Ljava/lang/String;)Ljava/lang/String;` |
+
+La macro lit le namespace dans `android/build.gradle.kts` (première ligne
+commençant par `namespace`) et l'utilise pour le nom JNI de la classe :
+`com/networkmonitor/android/NetworkMonitorPlugin`. La classe Kotlin doit donc
+porter exactement le paquet `com.networkmonitor.android` et le nom
+`NetworkMonitorPlugin`.
+
+Le constructeur Kotlin attendu par la macro est :
+
+```kotlin
+class NetworkMonitorPlugin(activity: Activity) {
+    // ...
+}
+```
+
+Le plugin est créé une fois côté Rust (`OnceLock<Result<NetworkMonitorPlugin,
+String>>`) puis réutilisé. Une méthode JNI renvoie une chaîne JSON ; en cas
+d'erreur interne, Kotlin renvoie un JSON valide avec un message d'erreur
+(`{"error":"..."}` ou un snapshot dégradé avec `data_problem`) plutôt que de
+lever une exception Java.
+
+## Rôle des modules Kotlin
+
+| Module | Responsabilité |
+| --- | --- |
+| `NetworkMonitorPlugin` | point d'entrée JNI, cache d'instance, sérialisation JSON des réponses |
+| `AndroidCollector` | échantillonnage Android, mise à jour des contrats, calcul du snapshot |
+| `ContractStore` | chemins sous `filesDir`, lecture vérifiée, écriture atomique, configuration, événements, applis connues |
+| `TrafficStore` | document `traffic-store`, nettoyage et agrégats par jour/heure |
+| `SsidTraffic` | document `ssid-traffic`, périodes et libellés Wi-Fi |
+| `Quota` | validation, bornes de période, calcul et sauvegarde du quota |
+| `Tracking` | document `tracking`, exclusions et sauvegarde |
+| `Alerts` | réglages, service local, test de notification, vidage des événements |
+| `Devices` | lecture des voisins réseau et document `devices.json` |
+| `Formatters` | octets/débits en unités binaires françaises |
+| `CalendarUtil.kt` | dates, fenêtres calendaires et libellés français |
+| `Icons` | icônes `PackageManager` en `data:` base64 |
+
+## Adaptations Rust
+
+Les modules Rust existants gardent leur comportement de bureau. Les branches
+Android sont ajoutées par `#[cfg(target_os = "android")]` :
+
+- `data::collect(view)` : appelle `android::snapshot(view)` sur Android ;
+- `alerts::read_settings()` : appelle `android::read_settings()` ;
+- `companion::run_blocking()` : appelle `android::execute_action()` et convertit
+  le résultat `{"ok": bool, "message": "..."}` en `ActionReport` ;
+- `icons::warm()` / `icons::data_uri()` : sans effet sur Android (les icônes
+  arrivent déjà dans le snapshot) ;
+- `main.rs` : `dioxus::LaunchBuilder::new().launch(App)` sur Android, et imports
+  `dioxus::desktop::{Config, WindowBuilder}` conditionnés au bureau ;
+- `Cargo.toml` :
+
+```toml
+[features]
+default = ["desktop"]
+desktop = ["dioxus/desktop"]
+mobile = ["dioxus/mobile"]
+
+[dependencies]
+dioxus = "0.7"
+manganis = "0.7"
+serde = { version = "1", features = ["derive"] }
+```
+
+Le build Android utilise `--no-default-features --features mobile` : la
+dépendance `dioxus` ne doit donc pas activer `desktop` en dur dans
+`[dependencies]`.
+
+## Stockage local
+
+```text
+context.filesDir/
+└── glasswire-companion/
+    ├── config.json
+    ├── known_apps.json
+    ├── events.jsonl
+    ├── app-totals.json
+    ├── app-days.json
+    ├── app-hours.json
+    ├── ip-hours.json
+    ├── live-rate.json
+    ├── devices.json
+    ├── ssid.json
+    ├── traffic.json
+    ├── tracking.json
+    └── quota.json
+```
+
+Toutes les écritures passent par un fichier temporaire `.tmp` du même dossier,
+suivi d'un `renameTo` atomique. Les lectures vérifient `version` et `kind`
+quand le contrat en porte un.

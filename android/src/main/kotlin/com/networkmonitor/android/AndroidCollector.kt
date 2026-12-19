@@ -1,0 +1,1288 @@
+package com.networkmonitor.android
+
+import android.content.Context
+import android.net.TrafficStats
+import android.os.Build
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TreeMap
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.round
+
+data class ViewState(
+    val dayOffset: Long = 0L,
+    val iface: String? = null,
+    val ssid: String? = null,
+    val appsPeriod: Long = 1L,
+    val selectedBin: Int? = null,
+    val page: String = "",
+)
+
+private data class Counters(
+    val rx: Long,
+    val tx: Long,
+)
+
+/** Collecte Android, contrats locaux et construction du snapshot `data::Snapshot`. */
+class AndroidCollector(context: Context, private val store: ContractStore) {
+    private val appContext = context.applicationContext
+    private val icons = Icons(appContext)
+
+    private var trafficModel: TrafficModel? = null
+    private var trafficError = ""
+    private var appHours: MutableMap<String, MutableMap<Int, MutableMap<String, Pair<Long, Long>>>>? = null
+    private var appDays: JSONObject? = null
+    private var knownApps: JSONObject? = null
+    private var knownChanged = false
+    private var seeded = false
+    private var seedDeadlineMs = 0L
+    private var lastCounters: Map<String, Pair<Long, Long>>? = null
+    private var lastUidCounters: Map<Int, Pair<Long, Long>>? = null
+    private var lastSampleElapsedMs = 0L
+    private var lastTrafficSaveMs = 0L
+    private var lastHoursSaveMs = 0L
+    private var lastQuotaSaveMs = 0L
+    private var lastSsidSaveMs = 0L
+    private var lastDevicesWriteMs = 0L
+
+    private var totalsLoaded = false
+    private var totalsDay = ""
+    private var totalsSince = ""
+    private var totalsApps = LinkedHashMap<String, Pair<Long, Long>>()
+    private var baseRx = -1L
+    private var baseTx = -1L
+    private var latestDeviceRx = 0L
+    private var latestDeviceTx = 0L
+
+    private var ssidLoaded = false
+    private var currentSsid = CurrentSsidState()
+
+    private var aboveSamples = 0
+    private var lastSpikeElapsedMs: Long? = null
+
+    @Synchronized
+    fun collect(view: ViewState): String {
+        return try {
+            buildSnapshot(view).toString()
+        } catch (error: Throwable) {
+            fallbackSnapshot(view, "collecte Android indisponible : ${error.message ?: error.javaClass.simpleName}").toString()
+        }
+    }
+
+    @Synchronized
+    fun readIcon(name: String): String = icons.readIconJson(name)
+
+    // ------------------------------------------------------------------ init
+
+    private fun ensureLoaded(today: String) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (knownApps == null) {
+            knownApps = store.loadKnownApps()
+            seeded = knownApps!!.length() > 0
+            seedDeadlineMs = nowElapsed + 25_000L
+        }
+        if (trafficModel == null) {
+            val loaded = TrafficStore.read(store)
+            trafficError = loaded.error
+            val model = TrafficModel()
+            model.load(loaded)
+            trafficModel = model
+        }
+        if (appHours == null) {
+            appHours = loadAppHours()
+        }
+        if (appDays == null) {
+            appDays = loadAppDays()
+            if (!store.appDaysFile.exists()) saveAppDays()
+        }
+        if (!totalsLoaded) {
+            loadTotals(today)
+        }
+        if (!ssidLoaded) {
+            currentSsid = SsidTraffic.readCurrent(store)
+            ssidLoaded = true
+        }
+        if (!store.appHoursFile.exists()) {
+            saveAppHours(today)
+        }
+        if (!store.ipHoursFile.exists()) {
+            try {
+                store.atomicWrite(
+                    store.ipHoursFile,
+                    JSONObject()
+                        .put("version", 1)
+                        .put("kind", "ip-hours")
+                        .put("days", JSONObject()),
+                )
+            } catch (_: Throwable) {
+            }
+        }
+        if (!store.trafficFile.exists()) {
+            try {
+                val model = trafficModel ?: TrafficModel()
+                store.atomicWrite(store.trafficFile, model.toJsonObject(today))
+                lastTrafficSaveMs = nowElapsed
+            } catch (_: Throwable) {
+            }
+        }
+        if (!store.trackingFile.exists()) {
+            try {
+                Tracking.publish(store, store.loadConfig(), today)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ app-totals
+
+    private fun loadTotals(today: String) {
+        totalsLoaded = true
+        totalsDay = today
+        totalsSince = CalendarUtil.localClock()
+        baseRx = -1L
+        baseTx = -1L
+        totalsApps = LinkedHashMap()
+        if (!store.appTotalsFile.exists()) return
+        val doc = try {
+            JSONObject(store.readText(store.appTotalsFile))
+        } catch (_: Throwable) {
+            return
+        }
+        val day = doc.str("day")
+        val apps = doc.obj("apps") ?: JSONObject()
+        if (day != today) {
+            archiveDay(day, apps)
+            return
+        }
+        val baseRxValue = doc.raw("base_rx")
+        val baseTxValue = doc.raw("base_tx")
+        if (baseRxValue != null && baseTxValue != null) {
+            baseRx = doc.i64("base_rx", -1L)
+            baseTx = doc.i64("base_tx", -1L)
+        }
+        totalsSince = doc.str("since")
+        for (name in apps.keysList()) {
+            val entry = apps.obj(name) ?: continue
+            val rx = entry.u64("rx")
+            val tx = entry.u64("tx")
+            if (rx + tx > 0) totalsApps[name] = Pair(rx, tx)
+        }
+    }
+
+    private fun saveTotals() {
+        val apps = JSONObject()
+        for ((name, value) in totalsApps.toSortedMap()) {
+            apps.put(name, JSONObject().put("rx", value.first).put("tx", value.second))
+        }
+        val doc = JSONObject()
+            .put("version", 2)
+            .put("day", totalsDay)
+            .put("since", totalsSince)
+            .put("start_rx", 0L)
+            .put("start_tx", 0L)
+            .put("apps", apps)
+            .put("base_rx", max(baseRx, 0L))
+            .put("base_tx", max(baseTx, 0L))
+        try {
+            store.atomicWrite(store.appTotalsFile, doc)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun loadAppDays(): JSONObject {
+        val days = if (store.appDaysFile.exists()) {
+            try {
+                val raw = JSONObject(store.readText(store.appDaysFile))
+                raw.obj("days") ?: JSONObject()
+            } catch (_: Throwable) {
+                JSONObject()
+            }
+        } else JSONObject()
+        return days
+    }
+
+    private fun saveAppDays() {
+        val days = appDays ?: return
+        try {
+            store.atomicWrite(
+                store.appDaysFile,
+                JSONObject().put("version", 1).put("days", days),
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun pruneAppDays() {
+        val days = appDays ?: return
+        val keys = days.keysList().sorted().toMutableList()
+        while (keys.size > 30) {
+            val oldest = keys.removeAt(0)
+            days.remove(oldest)
+        }
+    }
+
+    private fun archiveDay(day: String, apps: JSONObject) {
+        if (day.isEmpty() || apps.length() == 0) return
+        val days = appDays ?: JSONObject().also { appDays = it }
+        val target = days.obj(day) ?: JSONObject().also { days.put(day, it) }
+        for (name in apps.keysList()) {
+            val entry = apps.obj(name) ?: continue
+            val rx = entry.u64("rx")
+            val tx = entry.u64("tx")
+            if (rx + tx == 0L) continue
+            val existing = target.obj(name)
+            val oldRx = existing?.u64("rx") ?: 0L
+            val oldTx = existing?.u64("tx") ?: 0L
+            target.put(name, JSONObject().put("rx", oldRx + rx).put("tx", oldTx + tx))
+        }
+        pruneAppDays()
+        saveAppDays()
+    }
+
+    // ------------------------------------------------------------ app-hours
+
+    private fun loadAppHours(): MutableMap<String, MutableMap<Int, MutableMap<String, Pair<Long, Long>>>> {
+        val out = HashMap<String, MutableMap<Int, MutableMap<String, Pair<Long, Long>>>>()
+        val doc = when (val loaded = store.readContract(store.appHoursFile, "app-hours")) {
+            is ReadResult.Ok -> loaded.value
+            is ReadResult.Err -> return out
+        }
+        val days = doc.obj("days") ?: return out
+        for (day in days.keysList()) {
+            val hours = days.obj(day) ?: continue
+            for (hourKey in hours.keysList()) {
+                val hour = hourKey.toIntOrNull() ?: continue
+                if (hour !in 0..23) continue
+                val apps = hours.obj(hourKey) ?: continue
+                val bucket = out.getOrPut(day) { HashMap() }.getOrPut(hour) { HashMap() }
+                for (name in apps.keysList()) {
+                    val entry = apps.obj(name) ?: continue
+                    val rx = entry.u64("rx")
+                    val tx = entry.u64("tx")
+                    if (rx + tx > 0) {
+                        val previous = bucket[name] ?: Pair(0L, 0L)
+                        bucket[name] = Pair(previous.first + rx, previous.second + tx)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun saveAppHours(today: String) {
+        val model = appHours ?: return
+        val base = CalendarUtil.parseDay(today)
+        val cutoff = if (base != null) CalendarUtil.formatDay(base - 29L) else today
+        val daysOut = JSONObject()
+        for (day in model.keys.filter { it >= cutoff }.sorted()) {
+            val hours = model[day] ?: continue
+            val hoursOut = JSONObject()
+            for (hour in hours.keys.sorted()) {
+                val apps = hours[hour] ?: continue
+                val appsOut = JSONObject()
+                for (name in apps.keys.sorted()) {
+                    val value = apps[name]!!
+                    if (value.first + value.second > 0) {
+                        appsOut.put(name, JSONObject().put("rx", value.first).put("tx", value.second))
+                    }
+                }
+                if (appsOut.length() > 0) hoursOut.put(hour.toString(), appsOut)
+            }
+            if (hoursOut.length() > 0) daysOut.put(day, hoursOut)
+        }
+        try {
+            store.atomicWrite(
+                store.appHoursFile,
+                JSONObject()
+                    .put("version", 1)
+                    .put("kind", "app-hours")
+                    .put("days", daysOut),
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    // --------------------------------------------------------------- sampling
+
+    private fun sampleUidDeltas(): Map<String, Pair<Long, Long>> {
+        val uids = LinkedHashSet<Int>()
+        uids.addAll(lastUidCounters?.keys ?: emptySet())
+        try {
+            val pm = appContext.packageManager
+            for (info in pm.getInstalledApplications(0)) uids.add(info.uid)
+        } catch (_: Throwable) {
+        }
+        val current = HashMap<Int, Pair<Long, Long>>()
+        val deltas = LinkedHashMap<String, Pair<Long, Long>>()
+        for (uid in uids) {
+            val rx = TrafficStats.getUidRxBytes(uid)
+            val tx = TrafficStats.getUidTxBytes(uid)
+            if (rx < 0L || tx < 0L) continue
+            current[uid] = Pair(rx, tx)
+            val previous = lastUidCounters?.get(uid) ?: continue
+            val deltaRx = max(rx - previous.first, 0L)
+            val deltaTx = max(tx - previous.second, 0L)
+            if (deltaRx + deltaTx == 0L) continue
+            val name = icons.appNameForUid(uid) ?: continue
+            val old = deltas[name] ?: Pair(0L, 0L)
+            deltas[name] = Pair(old.first + deltaRx, old.second + deltaTx)
+        }
+        lastUidCounters = current
+        return deltas
+    }
+
+    // --------------------------------------------------------------- snapshot
+
+    private fun buildSnapshot(view: ViewState): JSONObject {
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val today = CalendarUtil.localDay(nowWall)
+        ensureLoaded(today)
+
+        val config = store.loadConfig()
+        val settings = Alerts.settingsFromConfig(config)
+        val excluded = Tracking.excludedFromConfig(config).toSet()
+        val ignoreInterfaces = HashSet<String>()
+        config.obj("alerts")?.arr("ignore_interfaces")?.strings()?.forEach { ignoreInterfaces.add(it) }
+        if (ignoreInterfaces.isEmpty()) ignoreInterfaces.add("lo")
+
+        val state = NetworkUtil.currentState(appContext)
+
+        // 1. Compteurs d'interface.
+        var counters = NetworkUtil.readCounters()
+            .filterKeys { it != "lo" && it !in ignoreInterfaces }
+        if (counters.isEmpty()) {
+            counters = NetworkUtil.fallbackCounters(state.activeIface)
+                .filterKeys { it != "lo" && it !in ignoreInterfaces }
+        }
+        val deviceRx = counters.values.sumOf { it.first }
+        val deviceTx = counters.values.sumOf { it.second }
+        latestDeviceRx = deviceRx
+        latestDeviceTx = deviceTx
+
+        val elapsed = if (lastSampleElapsedMs > 0L) {
+            max((nowElapsed - lastSampleElapsedMs) / 1000.0, 1e-6)
+        } else 0.0
+        val rates = HashMap<String, Pair<Double, Double>>()
+        val deltaBytes = HashMap<String, Pair<Long, Long>>()
+        if (lastCounters != null && elapsed > 0.0) {
+            val previous = lastCounters!!
+            for ((name, value) in counters) {
+                val prev = previous[name] ?: continue
+                val deltaRx = max(value.first - prev.first, 0L)
+                val deltaTx = max(value.second - prev.second, 0L)
+                deltaBytes[name] = Pair(deltaRx, deltaTx)
+                rates[name] = Pair(deltaRx / elapsed, deltaTx / elapsed)
+            }
+        }
+        val rxRateTotal = rates.values.sumOf { it.first }
+        val txRateTotal = rates.values.sumOf { it.second }
+        lastCounters = counters
+        lastSampleElapsedMs = nowElapsed
+
+        // 2. Base du jour et bascule de journée.
+        if (totalsDay != today) {
+            if (totalsDay.isNotEmpty()) {
+                val apps = JSONObject()
+                for ((name, value) in totalsApps) {
+                    apps.put(name, JSONObject().put("rx", value.first).put("tx", value.second))
+                }
+                archiveDay(totalsDay, apps)
+            }
+            totalsDay = today
+            totalsApps = LinkedHashMap()
+            totalsSince = CalendarUtil.localClock(nowWall)
+            baseRx = -1L
+            baseTx = -1L
+        }
+        if (baseRx < 0L || baseTx < 0L) {
+            baseRx = deviceRx
+            baseTx = deviceTx
+            if (totalsSince.isEmpty()) totalsSince = CalendarUtil.localClock(nowWall)
+        }
+        if (deviceRx < baseRx || deviceTx < baseTx) {
+            // Compteurs réinitialisés (redémarrage) : on repart de zéro.
+            totalsApps = LinkedHashMap()
+            baseRx = 0L
+            baseTx = 0L
+            totalsSince = CalendarUtil.localClock(nowWall)
+        }
+
+        // 3. Applications par UID.
+        val appDeltas = sampleUidDeltas()
+        val activeIface = state.activeIface
+        val activeNetwork = if (activeIface.isNotEmpty()) {
+            NetworkUtil.labelFor(activeIface, state)
+        } else if (state.ssid.isNotEmpty()) {
+            state.ssid
+        } else {
+            SsidTraffic.HORS_WIFI
+        }
+
+        val model = trafficModel ?: TrafficModel()
+        val appBytesByNetIface = HashMap<Pair<String, String>, Pair<Long, Long>>()
+        val dayKey = CalendarUtil.localDay(nowWall)
+        val hour = CalendarUtil.localHour(nowWall)
+        val hoursModel = appHours ?: HashMap()
+        val hourBucket = hoursModel.getOrPut(dayKey) { HashMap() }.getOrPut(hour) { HashMap() }
+
+        val known = knownApps ?: JSONObject()
+        var knownTouched = false
+        val seeding = !seeded && nowElapsed < seedDeadlineMs
+        val minAppBytes = settings.i64("min_app_bytes", 4096L)
+        val notifyNewApps = settings.bool("notify_new_apps", true)
+        val appRates = LinkedHashMap<String, Pair<Double, Double>>()
+
+        for ((name, delta) in appDeltas) {
+            val total = delta.first + delta.second
+            if (total <= 0L) continue
+            model.add(name, activeNetwork, activeIface, delta.first, delta.second, nowWall)
+            val previous = totalsApps[name] ?: Pair(0L, 0L)
+            totalsApps[name] = Pair(previous.first + delta.first, previous.second + delta.second)
+            val hourApps = hoursModel.getOrPut(dayKey) { HashMap() }.getOrPut(hour) { HashMap() }
+            val hourPrevious = hourApps[name] ?: Pair(0L, 0L)
+            hourApps[name] = Pair(hourPrevious.first + delta.first, hourPrevious.second + delta.second)
+            val prevBudget = appBytesByNetIface[Pair(activeNetwork, activeIface)] ?: Pair(0L, 0L)
+            appBytesByNetIface[Pair(activeNetwork, activeIface)] =
+                Pair(prevBudget.first + delta.first, prevBudget.second + delta.second)
+            if (elapsed > 0.0) {
+                appRates[name] = Pair(delta.first / elapsed, delta.second / elapsed)
+            }
+            if (name !in excluded) {
+                if (known.obj(name) == null) {
+                    if (seeding) {
+                        known.put(name, JSONObject().put("first_seen", Formatters.nowIso()))
+                        knownTouched = true
+                    } else if (total >= minAppBytes) {
+                        known.put(name, JSONObject().put("first_seen", Formatters.nowIso()))
+                        knownTouched = true
+                        if (notifyNewApps) {
+                            store.appendEvent(
+                                JSONObject()
+                                    .put("ts", Formatters.nowIso())
+                                    .put("type", "new_app")
+                                    .put("app", name)
+                                    .put("bytes", total),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (seeding) {
+            // Les applications déjà actives au démarrage sont mémorisées sans alerte.
+            for (name in appDeltas.keys) {
+                if (known.obj(name) == null) {
+                    known.put(name, JSONObject().put("first_seen", Formatters.nowIso()))
+                    knownTouched = true
+                }
+            }
+            if (nowElapsed >= seedDeadlineMs) seeded = true
+        } else if (!seeded && known.length() > 0) {
+            seeded = true
+        }
+        if (knownTouched) {
+            knownChanged = true
+            try {
+                store.saveKnownApps(known)
+            } catch (_: Throwable) {
+            }
+        }
+
+        // 4. Reste par interface, puis cellules « Non attribué ».
+        for ((name, delta) in deltaBytes) {
+            if (delta.first + delta.second == 0L) continue
+            val network = if (name == activeIface) {
+                activeNetwork
+            } else {
+                NetworkUtil.labelFor(name, state)
+            }
+            val budget = appBytesByNetIface[Pair(network, name)] ?: Pair(0L, 0L)
+            val restRx = delta.first - min(delta.first, budget.first)
+            val restTx = delta.second - min(delta.second, budget.second)
+            if (restRx + restTx > 0L) {
+                model.add(TrafficStore.APP_OTHER, network, name, restRx, restTx, nowWall)
+            }
+        }
+
+        // 5. Alertes de pic.
+        val alertsEnabled = settings.bool("enabled", true)
+        if (alertsEnabled) {
+            val thresholdMb = settings.f64("spike_mb_per_s", 3.0)
+            val thresholdBytes = thresholdMb * 1024.0 * 1024.0
+            val totalRate = rxRateTotal + txRateTotal
+            if (thresholdBytes > 0.0 && totalRate >= thresholdBytes) {
+                aboveSamples += 1
+            } else {
+                aboveSamples = 0
+            }
+            val needed = max(settings.i64("spike_samples", 2L), 1L).toInt()
+            val cooldownMs = max(settings.i64("cooldown_s", 300L), 0L) * 1000L
+            val last = lastSpikeElapsedMs
+            if (aboveSamples >= needed && (last == null || nowElapsed - last >= cooldownMs)) {
+                store.appendEvent(
+                    JSONObject()
+                        .put("ts", Formatters.nowIso())
+                        .put("type", "spike")
+                        .put("down_bps", Math.round(rxRateTotal))
+                        .put("up_bps", Math.round(txRateTotal))
+                        .put("threshold_mb_s", thresholdMb),
+                )
+                lastSpikeElapsedMs = nowElapsed
+                aboveSamples = 0
+                Alerts.notifyBestEffort(
+                    appContext,
+                    "Pic de trafic réseau",
+                    "↓ ${Formatters.fmtRate(rxRateTotal)} · ↑ ${Formatters.fmtRate(txRateTotal)}",
+                )
+            }
+        }
+
+        // 6. Écritures des contrats de suivi.
+        saveTotals()
+        if (lastHoursSaveMs == 0L || nowElapsed - lastHoursSaveMs >= 60_000L) {
+            saveAppHours(today)
+            lastHoursSaveMs = nowElapsed
+        }
+        if (lastTrafficSaveMs == 0L || nowElapsed - lastTrafficSaveMs >= 30_000L) {
+            try {
+                store.atomicWrite(store.trafficFile, model.toJsonObject(today))
+            } catch (_: Throwable) {
+            }
+            lastTrafficSaveMs = nowElapsed
+        }
+
+        // 7. SSID courant et contrat ssid.json.
+        val wifiIface = if (state.wifiIface.isNotEmpty()) state.wifiIface else if (state.transport == android.net.NetworkCapabilities.TRANSPORT_WIFI) activeIface else ""
+        if (state.ssid.isNotEmpty()) {
+            if (currentSsid.ssid != state.ssid || currentSsid.interfaceName != wifiIface) {
+                currentSsid = CurrentSsidState(
+                    ssid = state.ssid,
+                    interfaceName = wifiIface,
+                    since = Formatters.nowIso(),
+                    rx = 0L,
+                    tx = 0L,
+                )
+            }
+            val delta = deltaBytes[wifiIface] ?: deltaBytes[activeIface] ?: Pair(0L, 0L)
+            if (delta.first + delta.second > 0L) {
+                currentSsid.rx += delta.first
+                currentSsid.tx += delta.second
+            }
+        } else if (currentSsid.ssid.isNotEmpty()) {
+            currentSsid = CurrentSsidState()
+        }
+        val trafficStore = model.toStore()
+        val ssidDoc = SsidTraffic.buildDoc(trafficStore, currentSsid, today)
+        if (lastSsidSaveMs == 0L || nowElapsed - lastSsidSaveMs >= 30_000L || !store.ssidFile.exists()) {
+            try {
+                store.atomicWrite(store.ssidFile, ssidDoc)
+            } catch (_: Throwable) {
+            }
+            lastSsidSaveMs = nowElapsed
+        }
+
+        // 8. Quota.
+        val quotaDoc = Quota.compute(trafficStore, Quota.settingsFromConfig(config), today)
+        if (lastQuotaSaveMs == 0L || nowElapsed - lastQuotaSaveMs >= 30_000L || !store.quotaFile.exists()) {
+            try {
+                store.atomicWrite(store.quotaFile, quotaDoc)
+            } catch (_: Throwable) {
+            }
+            lastQuotaSaveMs = nowElapsed
+        }
+
+        // 9. Débits en direct (battement de cœur).
+        val liveDoc = buildLiveDoc(rates, appRates, state, activeNetwork, activeIface, nowWall)
+        try {
+            store.atomicWrite(store.liveRateFile, liveDoc)
+        } catch (_: Throwable) {
+        }
+        val liveView = liveViewFromDoc(liveDoc, nowWall / 1000.0)
+
+        // 10. Appareils et suivi.
+        val refreshSeconds = config.obj("devices")?.i64("refresh_s", 30L)?.toInt() ?: 30
+        val devicesDoc = Devices.ensureOrRefresh(appContext, store, state, refreshSeconds)
+        val devicesView = Devices.viewFromDoc(devicesDoc)
+        if (knownChanged) {
+            try {
+                Tracking.publish(store, config, today)
+            } catch (_: Throwable) {
+            }
+            knownChanged = false
+        }
+        val trackingView = Tracking.read(store)
+
+        // 11. Événements.
+        val events = Alerts.parseEvents(store)
+
+        // 12. Séries et applications.
+        val ignored = ignoreInterfaces
+        val names = counters.keys.sorted()
+        val ifaces = if (names.isEmpty()) {
+            listOf(state.activeIface.ifEmpty { "réseau" })
+        } else {
+            names
+        }
+        val only = view.iface?.takeIf { it.isNotEmpty() && (names.isEmpty() || names.contains(it)) }
+
+        val allDays = collectDays(trafficStore)
+        val maxOffset = max(allDays.size - 1, 0).toLong()
+        val offset = view.dayOffset.coerceIn(0L, maxOffset)
+        val target = if (allDays.isEmpty()) today else allDays[(allDays.size - 1 - offset.toInt()).coerceAtLeast(0)]
+        val shownDay = if (offset == 0L) today else target
+
+        val bins = binsForDay(trafficStore, target, only)
+        val periodRx = bins.sumOf { it.rx }
+        val periodTx = bins.sumOf { it.tx }
+        val dateLabel = CalendarUtil.labelFromDate(shownDay)
+
+        val dayUses = allDays.reversed().map { day ->
+            val sums = dayTotalsFor(trafficStore, day, only)
+            DayUse(day, CalendarUtil.labelFromDate(day), sums.first, sums.second)
+        }
+        val allDayTotals = HashMap<String, Pair<Long, Long>>()
+        for (day in allDays) {
+            val sums = dayTotalsFor(trafficStore, day, null)
+            allDayTotals[day] = sums
+        }
+
+        val months = buildMonths(trafficStore, only)
+        val globalMonths = buildMonths(trafficStore, null)
+        val total12m = globalMonths.sumOf { it.rx + it.tx }
+
+        val todayRx = max(deviceRx - baseRx, 0L)
+        val todayTx = max(deviceTx - baseTx, 0L)
+        val attrRx = totalsApps.values.sumOf { it.first }
+        val attrTx = totalsApps.values.sumOf { it.second }
+        val otherRx = max(todayRx - attrRx, 0L)
+        val otherTx = max(todayTx - attrTx, 0L)
+        val todayTotal = todayRx + todayTx
+        val yesterday = CalendarUtil.calendarWindow(today, 2).getOrNull(1)
+            ?.let { allDayTotals[it] }?.let { it.first + it.second } ?: 0L
+
+        val todayApps = buildAppsFromTotals(excluded)
+        val appsTotal = todayApps.size
+        val apps = todayApps.take(24).toMutableList()
+        applyIcons(apps)
+
+        // Applications sur la période (1, 7 ou 30 jours).
+        val period = when (view.appsPeriod) {
+            7L -> 7
+            30L -> 30
+            else -> 1
+        }
+        val archive = parseArchive()
+        val periodApps = aggregatePeriod(
+            today, period, archive, allDayTotals, todayApps,
+            Pair(attrRx, attrTx), Pair(otherRx, otherTx), true, excluded,
+        )
+        val appsPeriodTotal = periodApps.first.size
+        val appsPeriod = periodApps.first.take(24).toMutableList()
+        applyIcons(appsPeriod)
+
+        // Tranche de 3 h sélectionnée.
+        val (sliceApps, sliceCover) = if (view.selectedBin != null && view.selectedBin in 0..7) {
+            sliceFor(hoursModel, shownDay, view.selectedBin * 3, excluded)
+        } else {
+            Pair(emptyList<AppUse>(), 0)
+        }
+        val sliceRx = view.selectedBin?.let { bins.getOrNull(it)?.rx } ?: 0L
+        val sliceTx = view.selectedBin?.let { bins.getOrNull(it)?.tx } ?: 0L
+
+        // Filtre Wi-Fi (SSID).
+        val networks = trafficStore.wifiSsidLabels()
+        val selectedSsid = view.ssid?.takeIf { it.isNotEmpty() && networks.contains(it) }
+        val ssidSelected = selectedSsid != null
+        val ssidName = selectedSsid ?: ""
+        var ssidToday: List<Bucket> = emptyList()
+        var ssidTodayApps: List<AppUse> = emptyList()
+        var ssidTodaySliceApps: List<AppUse> = emptyList()
+        var ssidWeek: List<Bucket> = emptyList()
+        var ssidWeekApps: List<AppUse> = emptyList()
+        var ssidMonth: List<Bucket> = emptyList()
+        var ssidMonthApps: List<AppUse> = emptyList()
+        if (selectedSsid != null) {
+            val todayPeriod = ssidTodayPeriod(trafficStore, selectedSsid, today, view.selectedBin)
+            ssidToday = todayPeriod.first
+            ssidTodayApps = todayPeriod.second
+            ssidTodaySliceApps = todayPeriod.third
+            val week = ssidPeriod(trafficStore, selectedSsid, today, 7)
+            ssidWeek = week.first
+            ssidWeekApps = week.second
+            val month = ssidPeriod(trafficStore, selectedSsid, today, 30)
+            ssidMonth = month.first
+            ssidMonthApps = month.second
+        }
+
+        // Alertes du jour affiché.
+        val alertsCount = Alerts.alertCount(events, shownDay)
+        val alertsList = Alerts.alertsFor(events, shownDay)
+        val recentAlerts = Alerts.recentAlerts(events, 80)
+
+        // IP observées (page Appareils uniquement).
+        val ipDay = if (view.page == "appareils") readIpDay(shownDay) else JSONArray()
+
+        // Liens et système.
+        val links = NetworkUtil.links()
+        val hostname = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+        val kernel = (System.getProperty("os.version") ?: "") + " · " + NetworkUtil.androidVersionLabel()
+
+        var dataProblem = ""
+        if (counters.isEmpty()) dataProblem = "compteurs réseau indisponibles"
+        if (trafficError.isNotEmpty()) {
+            dataProblem = if (dataProblem.isEmpty()) trafficError else "$dataProblem · $trafficError"
+        }
+
+        val snapshot = JSONObject()
+            .put("iface", only ?: ifaces.first())
+            .put("iface_selected", only != null)
+            .put("ifaces", jsonArrayOfStrings(ifaces))
+            .put("day_offset", offset)
+            .put("max_offset", maxOffset)
+            .put("date_label", dateLabel)
+            .put("bins", bucketsJson(bins))
+            .put("months", bucketsJson(months))
+            .put("period_rx", periodRx)
+            .put("period_tx", periodTx)
+            .put("apps", appsJson(apps))
+            .put("apps_total", appsTotal)
+            .put("alerts", alertsCount)
+            .put("alerts_list", alertsJson(alertsList))
+            .put("days", daysJson(dayUses))
+            .put("links", linksJson(links))
+            .put("firewall", JSONObject().put("manager", "").put("state", ""))
+            .put("other_rx", otherRx)
+            .put("other_tx", otherTx)
+            .put("attr_rx", attrRx)
+            .put("attr_tx", attrTx)
+            .put("since_label", totalsSince)
+            .put("apps_stale", false)
+            .put("data_problem", dataProblem)
+            .put("data_stale", false)
+            .put("data_age_s", 0L)
+            .put("apps_period", appsJson(appsPeriod))
+            .put("apps_period_total", appsPeriodTotal)
+            .put("apps_period_days", period.toLong())
+            .put("apps_period_covered", periodApps.second)
+            .put("apps_period_label", periodApps.third)
+            .put("apps_period_other_rx", periodApps.fourth.first)
+            .put("apps_period_other_tx", periodApps.fourth.second)
+            .put("apps_period_attr", periodApps.fifth)
+            .put("devices", devicesView)
+            .put("alert_settings", settings)
+            .put("tracking", trackingView)
+            .put("quota", quotaDoc)
+            .put("ssid_traffic", SsidTraffic.viewFromDoc(ssidDoc))
+            .put("ssid_selected", ssidSelected)
+            .put("ssid_name", ssidName)
+            .put("ssid_networks", jsonArrayOfStrings(networks))
+            .put("ssid_error", trafficError)
+            .put("ssid_today", bucketsJson(ssidToday))
+            .put("ssid_today_apps", appsJson(ssidTodayApps))
+            .put("ssid_today_slice_apps", appsJson(ssidTodaySliceApps))
+            .put("ssid_week", bucketsJson(ssidWeek))
+            .put("ssid_month", bucketsJson(ssidMonth))
+            .put("ssid_week_apps", appsJson(ssidWeekApps))
+            .put("ssid_month_apps", appsJson(ssidMonthApps))
+            .put("service", JSONObject().put("active", "actif").put("enabled", "activé").put("error", ""))
+            .put("recent_alerts", alertsJson(recentAlerts))
+            .put("live", liveView)
+            .put("slice_apps", appsJson(sliceApps))
+            .put("slice_cover_hours", sliceCover)
+            .put("slice_rx", sliceRx)
+            .put("slice_tx", sliceTx)
+            .put("ip_day", ipDay)
+            .put("today_total", todayTotal)
+            .put("yesterday_total", yesterday)
+            .put("total_12m", total12m)
+            .put("hostname", hostname)
+            .put("kernel", kernel)
+        return snapshot
+    }
+
+    // ------------------------------------------------------------- helpers
+
+    private fun applyIcons(apps: MutableList<AppUse>) {
+        for (app in apps) {
+            if (app.icon == null) app.icon = icons.iconFor(app.name)
+        }
+    }
+
+    private fun buildAppsFromTotals(excluded: Set<String>): List<AppUse> {
+        val list = ArrayList<AppUse>()
+        for ((name, value) in totalsApps) {
+            if (name in excluded) continue
+            if (value.first + value.second <= 0L) continue
+            list.add(AppUse(name, value.first, value.second))
+        }
+        list.sortWith(compareByDescending<AppUse> { it.rx + it.tx }.thenBy { it.name })
+        return list
+    }
+
+    private fun parseArchive(): Map<String, Map<String, Pair<Long, Long>>> {
+        val out = HashMap<String, Map<String, Pair<Long, Long>>>()
+        val days = appDays ?: return out
+        for (day in days.keysList()) {
+            val apps = days.obj(day) ?: continue
+            val map = HashMap<String, Pair<Long, Long>>()
+            for (name in apps.keysList()) {
+                val entry = apps.obj(name) ?: continue
+                val rx = entry.u64("rx")
+                val tx = entry.u64("tx")
+                if (rx + tx > 0) map[name] = Pair(rx, tx)
+            }
+            if (map.isNotEmpty()) out[day] = map
+        }
+        return out
+    }
+
+    private fun aggregatePeriod(
+        today: String,
+        period: Int,
+        archive: Map<String, Map<String, Pair<Long, Long>>>,
+        dayTotals: Map<String, Pair<Long, Long>>,
+        todayApps: List<AppUse>,
+        todayAttr: Pair<Long, Long>,
+        todayOther: Pair<Long, Long>,
+        todayCovered: Boolean,
+        excluded: Set<String>,
+    ): PeriodResult {
+        val merged = HashMap<String, Pair<Long, Long>>()
+        var attr = 0L
+        var otherRx = 0L
+        var otherTx = 0L
+        var covered = 0
+        for (day in CalendarUtil.calendarWindow(today, period)) {
+            if (day == today) {
+                for (app in todayApps) {
+                    val previous = merged[app.name] ?: Pair(0L, 0L)
+                    merged[app.name] = Pair(previous.first + app.rx, previous.second + app.tx)
+                }
+                attr += todayAttr.first + todayAttr.second
+                otherRx += todayOther.first
+                otherTx += todayOther.second
+                if (todayCovered) covered += 1
+                continue
+            }
+            val dayApps = archive[day]
+            if (dayApps == null || dayApps.isEmpty()) continue
+            covered += 1
+            var dayRx = 0L
+            var dayTx = 0L
+            for ((name, value) in dayApps) {
+                dayRx += value.first
+                dayTx += value.second
+                val previous = merged[name] ?: Pair(0L, 0L)
+                merged[name] = Pair(previous.first + value.first, previous.second + value.second)
+            }
+            attr += dayRx + dayTx
+            val dayUse = dayTotals[day]
+            if (dayUse != null) {
+                otherRx += max(dayUse.first - dayRx, 0L)
+                otherTx += max(dayUse.second - dayTx, 0L)
+            }
+        }
+        val apps = merged.entries
+            .filter { it.key !in excluded && it.value.first + it.value.second > 0L }
+            .map { AppUse(it.key, it.value.first, it.value.second) }
+            .sortedWith(compareByDescending<AppUse> { it.rx + it.tx }.thenBy { it.name })
+        val label = when {
+            period <= 1 -> "Aujourd'hui"
+            covered >= period -> "$period derniers jours"
+            else -> "$covered jours mesurés sur $period"
+        }
+        return PeriodResult(apps, covered, label, Pair(otherRx, otherTx), attr)
+    }
+
+    private data class PeriodResult(
+        val first: List<AppUse>,
+        val second: Int,
+        val third: String,
+        val fourth: Pair<Long, Long>,
+        val fifth: Long,
+    )
+
+    private fun sliceFor(
+        hoursModel: Map<String, Map<Int, Map<String, Pair<Long, Long>>>>,
+        day: String,
+        start: Int,
+        excluded: Set<String>,
+    ): Pair<List<AppUse>, Int> {
+        val map = HashMap<String, Pair<Long, Long>>()
+        var covered = 0
+        val dayHours = hoursModel[day]
+        if (dayHours != null) {
+            for (hour in start until min(start + 3, 24)) {
+                val apps = dayHours[hour] ?: continue
+                if (apps.isEmpty()) continue
+                covered += 1
+                for ((name, value) in apps) {
+                    val previous = map[name] ?: Pair(0L, 0L)
+                    map[name] = Pair(previous.first + value.first, previous.second + value.second)
+                }
+            }
+        }
+        val apps = map.entries
+            .filter { it.key !in excluded && it.value.first + it.value.second > 0L }
+            .map { AppUse(it.key, it.value.first, it.value.second) }
+            .sortedWith(compareByDescending<AppUse> { it.rx + it.tx }.thenBy { it.name })
+            .take(24)
+            .toMutableList()
+        applyIcons(apps)
+        return Pair(apps, covered)
+    }
+
+    private fun collectDays(store: TrafficStore): List<String> {
+        val set = HashSet<String>()
+        for (bucket in store.hours) {
+            if (bucket.key.length >= 10 && TrafficStore.validDayKey(bucket.key.substring(0, 10))) {
+                set.add(bucket.key.substring(0, 10))
+            }
+        }
+        for (bucket in store.days) {
+            if (TrafficStore.validDayKey(bucket.key)) set.add(bucket.key)
+        }
+        return set.sorted()
+    }
+
+    private fun factsFor(facts: List<TrafficFact>, only: String?): List<TrafficFact> =
+        if (only == null) facts else facts.filter { it.iface == only }
+
+    private fun dayTotalsFor(store: TrafficStore, day: String, only: String?): Pair<Long, Long> {
+        var rx = 0L
+        var tx = 0L
+        for (bucket in store.hours) {
+            if (!bucket.key.startsWith(day + "T")) continue
+            for (fact in factsFor(bucket.facts, only)) {
+                rx += fact.rx
+                tx += fact.tx
+            }
+        }
+        if (rx + tx == 0L) {
+            for (bucket in store.days) {
+                if (bucket.key != day) continue
+                for (fact in factsFor(bucket.facts, only)) {
+                    rx += fact.rx
+                    tx += fact.tx
+                }
+            }
+        }
+        return Pair(rx, tx)
+    }
+
+    private fun binsForDay(store: TrafficStore, day: String, only: String?): List<Bucket> {
+        val bins = (0 until 8).map { Bucket(String.format(Locale.US, "%02dh", it * 3), 0L, 0L) }.toMutableList()
+        val rx = LongArray(8)
+        val tx = LongArray(8)
+        for (bucket in store.hours) {
+            if (!bucket.key.startsWith(day + "T")) continue
+            val hour = bucket.key.substring(11).toIntOrNull() ?: continue
+            val slot = min(max(hour, 0) / 3, 7)
+            for (fact in factsFor(bucket.facts, only)) {
+                rx[slot] += fact.rx
+                tx[slot] += fact.tx
+            }
+        }
+        return bins.mapIndexed { index, bucket -> bucket.copy(rx = rx[index], tx = tx[index]) }
+    }
+
+    private fun buildMonths(store: TrafficStore, only: String?): List<Bucket> {
+        val merged = TreeMap<String, Pair<Long, Long>>()
+        for (bucket in store.days) {
+            if (bucket.key.length < 7) continue
+            val monthKey = bucket.key.substring(0, 7)
+            val previous = merged[monthKey] ?: Pair(0L, 0L)
+            var rx = previous.first
+            var tx = previous.second
+            for (fact in factsFor(bucket.facts, only)) {
+                rx += fact.rx
+                tx += fact.tx
+            }
+            merged[monthKey] = Pair(rx, tx)
+        }
+        val list = merged.entries.map { (key, value) ->
+            val month = key.substring(5, 7).toIntOrNull() ?: 1
+            val name = CalendarUtil.MONTHS.getOrElse(month - 1) { "" }.take(4)
+            Bucket(name, value.first, value.second)
+        }
+        return if (list.size > 12) list.takeLast(12) else list
+    }
+
+    private fun readIpDay(day: String): JSONArray {
+        val out = JSONArray()
+        val doc = when (val loaded = store.readContract(store.ipHoursFile, "ip-hours")) {
+            is ReadResult.Ok -> loaded.value
+            is ReadResult.Err -> return out
+        }
+        val dayObj = doc.obj("days")?.obj(day) ?: return out
+        val totals = HashMap<String, Pair<Long, Long>>()
+        for (hourKey in dayObj.keysList()) {
+            val ips = dayObj.obj(hourKey) ?: continue
+            for (address in ips.keysList()) {
+                val entry = ips.obj(address) ?: continue
+                val rx = entry.u64("rx")
+                val tx = entry.u64("tx")
+                val previous = totals[address] ?: Pair(0L, 0L)
+                totals[address] = Pair(previous.first + rx, previous.second + tx)
+            }
+        }
+        val list = totals.entries
+            .filter { it.value.first + it.value.second > 0L }
+            .sortedWith(compareByDescending<Map.Entry<String, Pair<Long, Long>>> { it.value.first + it.value.second }
+                .thenBy { it.key })
+        for ((ip, value) in list) {
+            out.put(JSONArray().put(ip).put(value.first).put(value.second))
+        }
+        return out
+    }
+
+    // ----------------------------------------------------------------- SSID
+
+    private fun ssidPeriod(
+        store: TrafficStore,
+        network: String,
+        today: String,
+        period: Int,
+    ): Pair<List<Bucket>, List<AppUse>> {
+        val days = CalendarUtil.calendarWindow(today, period)
+        val latest = days.firstOrNull() ?: today
+        val earliest = days.lastOrNull() ?: today
+        val totals = store.totalsByDay(network, earliest, latest)
+        val series = days.reversed().map { day ->
+            val value = totals[day] ?: Pair(0L, 0L)
+            Bucket(CalendarUtil.labelFromDate(day), value.first, value.second)
+        }
+        val apps = store.appTotals(network, earliest, latest)
+            .map { AppUse(it.first, it.second, it.third) }
+            .take(24)
+            .toMutableList()
+        applyIcons(apps)
+        return Pair(series, apps)
+    }
+
+    private fun ssidTodayPeriod(
+        store: TrafficStore,
+        network: String,
+        today: String,
+        selectedBin: Int?,
+    ): Triple<List<Bucket>, List<AppUse>, List<AppUse>> {
+        val series = (0 until 8).map { index ->
+            val startHour = index * 3
+            val endHour = startHour + 2
+            val start = String.format(Locale.US, "%sT%02d", today, startHour)
+            val end = String.format(Locale.US, "%sT%02d", today, endHour)
+            val totals = store.totalsByHourRange(network, start, end)
+            var rx = 0L
+            var tx = 0L
+            for (value in totals.values) {
+                rx += value.first
+                tx += value.second
+            }
+            Bucket("${startHour}h", rx, tx)
+        }
+        fun toApps(items: List<Triple<String, Long, Long>>): List<AppUse> {
+            val apps = items.map { AppUse(it.first, it.second, it.third) }.take(24).toMutableList()
+            applyIcons(apps)
+            return apps
+        }
+        val todayApps = toApps(store.appTotalsByHourRange(network, "${today}T00", "${today}T23"))
+        val sliceApps = if (selectedBin != null && selectedBin in 0..7) {
+            val startHour = selectedBin * 3
+            val endHour = startHour + 2
+            val start = String.format(Locale.US, "%sT%02d", today, startHour)
+            val end = String.format(Locale.US, "%sT%02d", today, endHour)
+            toApps(store.appTotalsByHourRange(network, start, end))
+        } else emptyList()
+        return Triple(series, todayApps, sliceApps)
+    }
+
+    // ----------------------------------------------------------------- Live
+
+    private fun round1(value: Double): Double = round(value * 10.0) / 10.0
+
+    private fun buildLiveDoc(
+        rates: Map<String, Pair<Double, Double>>,
+        appRates: Map<String, Pair<Double, Double>>,
+        state: NetworkState,
+        activeNetwork: String,
+        activeIface: String,
+        nowWall: Long,
+    ): JSONObject {
+        val interfaces = JSONObject()
+        var rxTotal = 0.0
+        var txTotal = 0.0
+        for ((name, value) in rates.toSortedMap()) {
+            rxTotal += value.first
+            txTotal += value.second
+            val ssid = if (state.ssid.isNotEmpty() && name == state.wifiIface) state.ssid else ""
+            interfaces.put(
+                name,
+                JSONObject()
+                    .put("rx_bps", round1(value.first))
+                    .put("tx_bps", round1(value.second))
+                    .put("ssid", ssid),
+            )
+        }
+        val appsArray = JSONArray()
+        for ((name, value) in appRates.toSortedMap()) {
+            appsArray.put(
+                JSONObject()
+                    .put("app", name)
+                    .put("network", activeNetwork)
+                    .put("iface", activeIface)
+                    .put("rx_bps", round1(value.first))
+                    .put("tx_bps", round1(value.second)),
+            )
+        }
+        return JSONObject()
+            .put("version", 1)
+            .put("kind", "live-rate")
+            .put("ts", Formatters.nowIso())
+            .put("epoch", nowWall / 1000.0)
+            .put("elapsed_s", 0.0)
+            .put("rx_bps", round1(rxTotal))
+            .put("tx_bps", round1(txTotal))
+            .put("interfaces", interfaces)
+            .put("apps", appsArray)
+    }
+
+    private fun liveViewFromDoc(doc: JSONObject, nowSec: Double): JSONObject {
+        val interfacesArray = JSONArray()
+        val interfacesObj = doc.obj("interfaces") ?: JSONObject()
+        val names = interfacesObj.keysList().sorted()
+        var ssid = ""
+        for (name in names) {
+            val entry = interfacesObj.obj(name) ?: continue
+            val itemSsid = entry.str("ssid")
+            if (ssid.isEmpty() && itemSsid.isNotEmpty()) ssid = itemSsid
+            interfacesArray.put(
+                JSONObject()
+                    .put("name", name)
+                    .put("rx_bps", entry.f64("rx_bps"))
+                    .put("tx_bps", entry.f64("tx_bps"))
+                    .put("ssid", itemSsid),
+            )
+        }
+        val appsArray = JSONArray()
+        val apps = doc.arr("apps")?.objects() ?: emptyList()
+        for (entry in apps) {
+            val name = entry.str("app").trim()
+            if (name.isEmpty()) continue
+            appsArray.put(
+                JSONObject()
+                    .put("name", name)
+                    .put("network", entry.str("network"))
+                    .put("iface", entry.str("iface"))
+                    .put("rx_bps", max(entry.f64("rx_bps"), 0.0))
+                    .put("tx_bps", max(entry.f64("tx_bps"), 0.0)),
+            )
+        }
+        val epoch = doc.f64("epoch", 0.0)
+        val age = max(nowSec - epoch, 0.0).toLong()
+        val ts = doc.str("ts")
+        val measured = if (ts.length >= 19) ts.substring(11, 19) else SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        return JSONObject()
+            .put("rx_bps", doc.f64("rx_bps"))
+            .put("tx_bps", doc.f64("tx_bps"))
+            .put("measured", measured)
+            .put("epoch", epoch)
+            .put("age_s", age)
+            .put("interfaces", interfacesArray)
+            .put("apps", appsArray)
+            .put("apps_available", true)
+            .put("ssid", ssid)
+            .put("error", "")
+    }
+
+    // ------------------------------------------------------------- fallback
+
+    private fun fallbackSnapshot(view: ViewState, problem: String): JSONObject {
+        val today = CalendarUtil.localDay()
+        return JSONObject()
+            .put("iface", "réseau")
+            .put("iface_selected", false)
+            .put("ifaces", JSONArray())
+            .put("day_offset", 0L)
+            .put("max_offset", 0L)
+            .put("date_label", CalendarUtil.labelFromDate(today))
+            .put("bins", JSONArray())
+            .put("months", JSONArray())
+            .put("period_rx", 0L)
+            .put("period_tx", 0L)
+            .put("apps", JSONArray())
+            .put("apps_total", 0)
+            .put("alerts", 0)
+            .put("alerts_list", JSONArray())
+            .put("days", JSONArray())
+            .put("links", JSONArray())
+            .put("firewall", JSONObject().put("manager", "").put("state", ""))
+            .put("other_rx", 0L)
+            .put("other_tx", 0L)
+            .put("attr_rx", 0L)
+            .put("attr_tx", 0L)
+            .put("since_label", "")
+            .put("apps_stale", true)
+            .put("data_problem", problem)
+            .put("data_stale", false)
+            .put("data_age_s", 0L)
+            .put("apps_period", JSONArray())
+            .put("apps_period_total", 0)
+            .put("apps_period_days", 1L)
+            .put("apps_period_covered", 0)
+            .put("apps_period_label", "Aujourd'hui")
+            .put("apps_period_other_rx", 0L)
+            .put("apps_period_other_tx", 0L)
+            .put("apps_period_attr", 0L)
+            .put("devices", Devices.defaultView())
+            .put("alert_settings", JSONObject()
+                .put("enabled", true)
+                .put("spike_mb_per_s", 3.0)
+                .put("spike_samples", 2L)
+                .put("cooldown_s", 300L)
+                .put("notify_new_apps", true)
+                .put("min_app_bytes", 4096L))
+            .put("tracking", Tracking.defaultView())
+            .put("quota", Quota.emptyDoc())
+            .put("ssid_traffic", SsidTraffic.defaultView())
+            .put("ssid_selected", false)
+            .put("ssid_name", "")
+            .put("ssid_networks", JSONArray())
+            .put("ssid_error", "")
+            .put("ssid_today", JSONArray())
+            .put("ssid_today_apps", JSONArray())
+            .put("ssid_today_slice_apps", JSONArray())
+            .put("ssid_week", JSONArray())
+            .put("ssid_month", JSONArray())
+            .put("ssid_week_apps", JSONArray())
+            .put("ssid_month_apps", JSONArray())
+            .put("service", JSONObject().put("active", "actif").put("enabled", "activé").put("error", ""))
+            .put("recent_alerts", JSONArray())
+            .put("live", JSONObject()
+                .put("rx_bps", 0.0)
+                .put("tx_bps", 0.0)
+                .put("measured", "")
+                .put("epoch", 0.0)
+                .put("age_s", JSONObject.NULL)
+                .put("interfaces", JSONArray())
+                .put("apps", JSONArray())
+                .put("apps_available", false)
+                .put("ssid", "")
+                .put("error", problem))
+            .put("slice_apps", JSONArray())
+            .put("slice_cover_hours", 0)
+            .put("slice_rx", 0L)
+            .put("slice_tx", 0L)
+            .put("ip_day", JSONArray())
+            .put("today_total", 0L)
+            .put("yesterday_total", 0L)
+            .put("total_12m", 0L)
+            .put("hostname", "")
+            .put("kernel", "")
+    }
+}

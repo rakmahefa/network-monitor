@@ -1,0 +1,55 @@
+# Network Monitor sur Android
+
+Ce dossier décrit le portage Android de Network Monitor. Le plan de travail
+courant est dans [`android/PLAN.md`](android/PLAN.md).
+
+## En bref
+
+- **Interface** : le binaire Rust/Dioxus existant, construit avec la feature
+  Cargo `mobile` et empaqueté par `dx build --platform android`.
+- **Collecteur et contrats** : un module Kotlin à la racine du dépôt
+  (`android/`), compilé comme sous-projet Gradle `:plugins:networkmonitorplugin`.
+- **Échange Rust ↔ Kotlin** : JNI via `manganis::ffi`, avec un snapshot JSON
+  complet et des actions JSON.
+- **Stockage** : `context.filesDir/glasswire-companion/` sur l'appareil.
+
+## Documents
+
+| Document | Contenu |
+| --- | --- |
+| [`android/PLAN.md`](android/PLAN.md) | plan de travail, phases, risques et critères d'acceptation |
+| [`android/ARCHITECTURE.md`](android/ARCHITECTURE.md) | flux de données, pont JNI et rôle de chaque module |
+| [`android/CONTRATS.md`](android/CONTRATS.md) | fichiers JSON, schémas, erreurs et actions |
+| [`android/COLLECTE.md`](android/COLLECTE.md) | sources Android, attribution réseau et limites |
+| [`android/CI.md`](android/CI.md) | job GitHub Actions, outils et artefact APK |
+
+## État
+
+Le portage est **implémenté** : le module Kotlin `android/`, le pont JNI
+Rust (`network-monitor-ui/src/android.rs`), la configuration `Dioxus.toml`
+et le job CI `android` sont en place. Le code Kotlin compile contre
+`android-34` (Kotlin 2.0.20) et le pont Rust Android passe `cargo check` et
+`cargo clippy` ciblés. L'assemblage de l'APK via Gradle et le NDK r28 reste
+validé par le job CI `android` ; aucun SDK, NDK ou Gradle Android n'est
+installé sur la machine de développement.
+
+## Commandes
+
+```bash
+# Bureau (inchangé)
+cd network-monitor-ui
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+
+# Android (CI)
+cd network-monitor-ui
+dx build --platform android
+```
+
+L'APK est produit dans :
+
+```text
+network-monitor-ui/target/dx/**/android/app/build/outputs/apk/debug/*.apk
+```
+
+et publié dans l'artefact CI `network-monitor-android-apk`.

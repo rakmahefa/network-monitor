@@ -114,6 +114,30 @@ cd glasswire-companion
 
 `SKIP_SERVICE=1 ./install.sh` installe sans activer le service.
 
+### Android (APK)
+
+Le portage Android réutilise l'interface Rust/Dioxus (`network-monitor-ui/`)
+avec un module Kotlin à la racine du dépôt (`android/`) qui remplace le
+compagnon Python : collecte via `TrafficStats`, contrats JSON dans
+`context.filesDir/glasswire-companion/`, actions et notifications locales.
+Le compagnon Python et `systemctl` ne sont pas utilisés sur Android.
+
+L'APK est construit uniquement dans le job CI `android`
+(`.github/workflows/ci.yml`) avec JDK 17, le SDK Android, le NDK r28,
+`cargo-ndk` et `dx build --platform android`. L'artefact publié s'appelle
+`network-monitor-android-apk` (APK debug). Aucun SDK, NDK ou Gradle Android
+n'est requis sur la machine de développement.
+
+Pour compiler l'APK hors CI, il faut disposer de ces outils puis lancer :
+
+```bash
+cd network-monitor-ui
+dx build --platform android
+```
+
+Détails, schémas et limites : [`docs/ANDROID.md`](docs/ANDROID.md) et
+[`docs/android/`](docs/android/README.md).
+
 ## Utilisation
 
 ```bash
@@ -188,6 +212,14 @@ Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,
 - **Changement d'heure :** les heures sont locales. À l'automne, l'heure
   répétée est fusionnée ; au printemps, l'heure sautée est absente.
 - Le pare-feu est en lecture seule.
+- **Android :** il n'y a pas de démon en arrière-plan, la collecte s'arrête
+  quand l'application est tuée. Les octets par application viennent de
+  `TrafficStats` par UID (pas de `NetworkStatsManager` ni d'historique
+  `vnstat`). Le SSID exige la permission de localisation, sinon il apparaît
+  comme « SSID masqué ». Les appareils viennent de `/proc/net/arp` et de la
+  passerelle, avec un balayage local limité (pas de `nmap`). La page
+  Alertes utilise les notifications Android et son propre journal
+  `events.jsonl`.
 
 ## Tests
 

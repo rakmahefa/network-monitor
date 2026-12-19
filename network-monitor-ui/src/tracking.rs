@@ -5,16 +5,19 @@
 //! liste des applis masquées à `glasswire-companion tracking --save`.
 
 use crate::companion;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct TrackedApp {
     pub name: String,
     pub tracked: bool,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Tracking {
     pub apps: Vec<TrackedApp>,
     pub excluded: Vec<String>,

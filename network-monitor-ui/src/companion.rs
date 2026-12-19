@@ -5,11 +5,15 @@
 //! bloque jamais sur `systemctl`, `notify-send`, `nmap` ou la découverte LAN.
 
 use serde_json::Value;
+#[cfg(not(target_os = "android"))]
 use std::io::Read;
 use std::path::PathBuf;
+#[cfg(not(target_os = "android"))]
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+#[cfg(not(target_os = "android"))]
+use std::time::Instant;
+use std::time::Duration;
 
 /// Version des documents partagés (`contract.py`).
 pub const CONTRACT_VERSION: u64 = 1;
@@ -73,6 +77,7 @@ static ACTION: Mutex<ActionState> = Mutex::new(ActionState {
 });
 
 /// Programme du compagnon : variable d'environnement, installation, puis dépôt.
+#[cfg(not(target_os = "android"))]
 pub fn companion_program() -> String {
     if let Ok(value) = std::env::var("GLASSWIRE_COMPANION") {
         if !value.is_empty() {
@@ -97,6 +102,20 @@ pub fn companion_program() -> String {
 
 /// Commande bornée, sortie capturée. Ne panique pas.
 pub fn run_blocking(args: &[String], timeout: Duration) -> ActionReport {
+    #[cfg(target_os = "android")]
+    {
+        let _ = timeout;
+        crate::android::execute_action(args)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        run_blocking_desktop(args, timeout)
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn run_blocking_desktop(args: &[String], timeout: Duration) -> ActionReport {
     let program = companion_program();
     let mut child = match Command::new(&program)
         .args(args)
