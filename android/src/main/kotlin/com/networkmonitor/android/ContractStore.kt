@@ -29,6 +29,7 @@ class ContractStore(context: Context) {
     val devicesFile = File(dir, "devices.json")
     val ssidFile = File(dir, "ssid.json")
     val trafficFile = File(dir, "traffic.json")
+    val interfacesFile = File(dir, "interfaces.json")
     val trackingFile = File(dir, "tracking.json")
     val quotaFile = File(dir, "quota.json")
 

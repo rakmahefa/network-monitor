@@ -61,6 +61,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
 
     private var ssidLoaded = false
     private var currentSsid = CurrentSsidState()
+    private var seenInterfaces: MutableMap<String, String>? = null
 
     private var aboveSamples = 0
     private var lastSpikeElapsedMs: Long? = null
@@ -338,6 +339,24 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     }
 
     // --------------------------------------------------------------- snapshot
+
+    private fun loadSeenInterfaces(): MutableMap<String, String> {
+        seenInterfaces?.let { return it }
+        val map = LinkedHashMap<String, String>()
+        if (store.interfacesFile.exists()) {
+            try {
+                val value = JSONObject(store.readText(store.interfacesFile))
+                val obj = value.optJSONObject("interfaces") ?: value
+                for (key in obj.keysList()) {
+                    val label = obj.optString(key, "")
+                    if (label.isNotEmpty()) map[key] = label
+                }
+            } catch (_: Exception) {
+            }
+        }
+        seenInterfaces = map
+        return map
+    }
 
     private fun buildSnapshot(view: ViewState): JSONObject {
         val nowWall = System.currentTimeMillis()
@@ -625,12 +644,50 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         // 12. Séries et applications.
         val ignored = ignoreInterfaces
         val names = counters.keys.sorted()
-        val ifaces = if (names.isEmpty()) {
+        val seen = loadSeenInterfaces()
+        var seenChanged = false
+        for (name in names) {
+            val label = NetworkUtil.labelFor(name, state)
+            if (seen[name] != label) {
+                seen[name] = label
+                seenChanged = true
+            }
+        }
+        if (names.isEmpty() && state.activeIface.isNotEmpty()) {
+            val label = NetworkUtil.labelFor(state.activeIface, state)
+            if (seen[state.activeIface] != label) {
+                seen[state.activeIface] = label
+                seenChanged = true
+            }
+        }
+        if (seenChanged) {
+            try {
+                val obj = JSONObject()
+                for ((key, value) in seen) obj.put(key, value)
+                store.atomicWrite(
+                    store.interfacesFile,
+                    JSONObject()
+                        .put("version", 1)
+                        .put("kind", "interfaces")
+                        .put("interfaces", obj),
+                )
+                seenInterfaces = seen
+            } catch (_: Throwable) {
+            }
+        }
+        val allNames = seen.keys.sorted()
+        val ifaces = if (allNames.isEmpty()) {
             listOf(state.activeIface.ifEmpty { "réseau" })
         } else {
-            names
+            allNames
         }
-        val only = view.iface?.takeIf { it.isNotEmpty() && (names.isEmpty() || names.contains(it)) }
+        val only = view.iface?.takeIf { it.isNotEmpty() && (allNames.isEmpty() || allNames.contains(it)) }
+
+        val ifaceLabels = JSONObject()
+        for (name in ifaces) {
+            val label = seen[name] ?: if (name == "réseau") name else NetworkUtil.labelFor(name, state)
+            ifaceLabels.put(name, label)
+        }
 
         val allDays = collectDays(trafficStore)
         val maxOffset = max(allDays.size - 1, 0).toLong()
@@ -744,6 +801,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("iface", only ?: ifaces.first())
             .put("iface_selected", only != null)
             .put("ifaces", jsonArrayOfStrings(ifaces))
+            .put("iface_labels", ifaceLabels)
             .put("day_offset", offset)
             .put("max_offset", maxOffset)
             .put("date_label", dateLabel)

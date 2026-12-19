@@ -840,10 +840,34 @@ fn App() -> Element {
     let view_prev = view.clone();
     let view_next = view.clone();
     let view_all = view.clone();
+    let iface_display = |name: &str| -> String {
+        let base = snapshot
+            .iface_labels
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string());
+        let collisions = snapshot
+            .ifaces
+            .iter()
+            .filter(|candidate| {
+                snapshot
+                    .iface_labels
+                    .get(*candidate)
+                    .cloned()
+                    .unwrap_or_else(|| (*candidate).to_string())
+                    == base
+            })
+            .count();
+        if collisions > 1 {
+            format!("{} ({})", base, name)
+        } else {
+            base
+        }
+    };
     let iface_button_label = if ssid_on {
         format!("Wi‑Fi · {}", snapshot.ssid_name)
     } else {
-        snapshot.iface.clone()
+        iface_display(&snapshot.iface)
     };
     let mode_button_label = if ssid_on {
         match ssid_chart_mode.as_str() {
@@ -1628,7 +1652,7 @@ fn App() -> Element {
                                             iface_menu.set(false);
                                             ssid_period_menu.set(false);
                                         },
-                                            "{name}"
+                                            "{iface_display(&name)}"
                                         }
                                     }
                                 }

@@ -286,6 +286,9 @@ pub struct Snapshot {
     pub iface_selected: bool,
     /// Interfaces connues de vnstat.
     pub ifaces: Vec<String>,
+    /// Libellés lisibles des interfaces (Android), clé = nom brut.
+    #[serde(default)]
+    pub iface_labels: HashMap<String, String>,
     /// Décalage en jours de la vue affichée (0 = aujourd'hui).
     pub day_offset: i64,
     /// Nombre de jours en arrière disponibles dans l'historique horaire.
@@ -1608,6 +1611,7 @@ fn collect(view: &View) -> Snapshot {
             .or_else(|| ifaces.first().cloned())
             .unwrap_or_else(|| primary_interface(day_data.as_ref())),
         ifaces,
+        iface_labels: HashMap::new(),
         day_offset: offset,
         max_offset,
         date_label,
