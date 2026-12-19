@@ -108,6 +108,7 @@ valide et écrit les contrats, puis renvoie un résultat uniforme
 | `NetworkUtil.kt` | interfaces, compteurs, route par défaut, libellés réseau, SSID |
 | `AndroidActions.kt` | exécution des actions `alerts`, `tracking`, `quota`, `devices` et message uniforme |
 | `AndroidCollector.kt` | échantillonnage des compteurs, attribution par application/interface/SSID, construction du snapshot |
+| `AppBuckets.kt` | buckets `NetworkStatsManager` horodatés (`queryDetails`) et attribution par heure |
 | `Icons.kt` | icônes `PackageManager` en URI `data:` (base64), cache mémoire |
 
 Le module n'utilise que le SDK Android et `org.json` : pas d'AndroidX, pas de
@@ -289,7 +290,7 @@ Règles :
 
 ### 9.3 Étapes
 
-- [ ] **Étape 1 — socle `AppBuckets`** : ajouter le modèle de buckets
+- [x] **Étape 1 — socle `AppBuckets`** : ajouter le modèle de buckets
   (`uid`, `startMs`, `endMs`, `rx`, `tx`), la requête `queryDetails` pour
   Wi-Fi et mobile (`subscriberId = null` sur API ≥ 29, une seule requête par
   type de réseau) et l'attribution aux heures par recouvrement proportionnel.
