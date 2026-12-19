@@ -80,6 +80,8 @@ object AndroidActions {
                 "tracking" -> tracking(store, args)
                 "quota" -> quota(store, args)
                 "devices" -> devices(context, store, args)
+                "permissions" -> permissions(context, args)
+                "usage" -> usage(context, args)
                 "status", "state" -> JSONObject().put("ok", true).put("errors", JSONArray())
                 else -> failure("commande inconnue : ${args[0]}")
             }
@@ -115,6 +117,40 @@ object AndroidActions {
             .put("alerts", Alerts.settingsFromConfig(config))
             .put("service", Alerts.serviceState())
             .put("events", alertsJson(Alerts.recentAlerts(events, 80)))
+    }
+
+    // -------------------------------------------------------------- permissions
+
+    private fun permissions(context: Context, args: List<String>): JSONObject {
+        if (hasFlag(args, "--request")) {
+            val requested = Permissions.requestWifiPermission()
+            return JSONObject()
+                .put("ok", requested)
+                .put("errors", JSONArray())
+                .put("wifi_permission_granted", Permissions.wifiGranted(context))
+                .put("usage_access_granted", Permissions.usageGranted(context))
+                .put("message", if (requested) "demande de permission envoyée" else "activité indisponible")
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("errors", JSONArray())
+            .put("wifi_permission_granted", Permissions.wifiGranted(context))
+            .put("usage_access_granted", Permissions.usageGranted(context))
+    }
+
+    private fun usage(context: Context, args: List<String>): JSONObject {
+        if (hasFlag(args, "--open")) {
+            val opened = Permissions.openUsageSettings(context)
+            return JSONObject()
+                .put("ok", opened)
+                .put("errors", JSONArray())
+                .put("usage_access_granted", Permissions.usageGranted(context))
+                .put("message", if (opened) "réglages ouverts" else "impossible d'ouvrir les réglages")
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("errors", JSONArray())
+            .put("usage_access_granted", Permissions.usageGranted(context))
     }
 
     // -------------------------------------------------------------- tracking

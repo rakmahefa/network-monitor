@@ -11,12 +11,14 @@ import org.json.JSONObject
  * `readSettingsJson`, `executeActionJson`, `readIconJson`.
  */
 class NetworkMonitorPlugin(activity: Activity) {
+    private val activity = activity
     private val context = activity.applicationContext
     private val store = ContractStore(context)
     private val collector = AndroidCollector(context, store)
     private var snapshots = 0
 
     init {
+        Permissions.activity = activity
         NetworkMonitorLog.info("plugin: NetworkMonitorPlugin créé")
     }
 

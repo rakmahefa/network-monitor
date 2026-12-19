@@ -1569,6 +1569,33 @@ fn App() -> Element {
                 }
             }
 
+            if !snapshot.wifi_permission_granted {
+                div { class: "datanote error",
+                    "Permission Wi-Fi/localisation non accordée : le SSID peut être masqué."
+                    button { class: "clear", onclick: move |_| {
+                        let _ = companion::start_action(
+                            "permissions",
+                            "Demande de permission…",
+                            vec!["permissions".to_string(), "--request".to_string()],
+                            Duration::from_secs(10),
+                        );
+                    }, "Demander" }
+                }
+            }
+            if !snapshot.usage_access_granted {
+                div { class: "datanote",
+                    "Accès aux données d'utilisation non accordé : seules les données de cette application sont visibles."
+                    button { class: "clear", onclick: move |_| {
+                        let _ = companion::start_action(
+                            "usage",
+                            "Ouverture des réglages…",
+                            vec!["usage".to_string(), "--open".to_string()],
+                            Duration::from_secs(10),
+                        );
+                    }, "Ouvrir les réglages" }
+                }
+            }
+
             if current_tab == "apercu" {
             // Sélecteurs
             div { class: "controls",

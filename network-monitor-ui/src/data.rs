@@ -278,6 +278,10 @@ pub struct ServiceState {
     pub error: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Snapshot {
@@ -289,6 +293,12 @@ pub struct Snapshot {
     /// Libellés lisibles des interfaces (Android), clé = nom brut.
     #[serde(default)]
     pub iface_labels: HashMap<String, String>,
+    /// Permission Wi-Fi/localisation accordée (Android).
+    #[serde(default = "default_true")]
+    pub wifi_permission_granted: bool,
+    /// Accès aux données d'utilisation accordé (Android).
+    #[serde(default = "default_true")]
+    pub usage_access_granted: bool,
     /// Décalage en jours de la vue affichée (0 = aujourd'hui).
     pub day_offset: i64,
     /// Nombre de jours en arrière disponibles dans l'historique horaire.
@@ -1612,6 +1622,8 @@ fn collect(view: &View) -> Snapshot {
             .unwrap_or_else(|| primary_interface(day_data.as_ref())),
         ifaces,
         iface_labels: HashMap::new(),
+        wifi_permission_granted: true,
+        usage_access_granted: true,
         day_offset: offset,
         max_offset,
         date_label,

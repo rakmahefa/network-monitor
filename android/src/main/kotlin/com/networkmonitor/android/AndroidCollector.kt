@@ -1,7 +1,11 @@
 package com.networkmonitor.android
 
+import android.app.usage.NetworkStats
+import android.app.usage.NetworkStatsManager
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.TrafficStats
+import android.telephony.TelephonyManager
 import android.os.Build
 import android.os.SystemClock
 import org.json.JSONArray
@@ -49,6 +53,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var lastQuotaSaveMs = 0L
     private var lastSsidSaveMs = 0L
     private var lastDevicesWriteMs = 0L
+    private var lastNetworkStatsMs = 0L
 
     private var totalsLoaded = false
     private var totalsDay = ""
@@ -312,6 +317,14 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     // --------------------------------------------------------------- sampling
 
     private fun sampleUidDeltas(): Map<String, Pair<Long, Long>> {
+        if (Permissions.usageGranted(appContext)) {
+            val fromStats = sampleUidDeltasNetworkStats()
+            if (fromStats.isNotEmpty()) return fromStats
+        }
+        return sampleUidDeltasTrafficStats()
+    }
+
+    private fun sampleUidDeltasTrafficStats(): Map<String, Pair<Long, Long>> {
         val uids = LinkedHashSet<Int>()
         uids.addAll(lastUidCounters?.keys ?: emptySet())
         try {
@@ -336,6 +349,65 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
         lastUidCounters = current
         return deltas
+    }
+
+    // --------------------------------------------------------------- network stats
+
+    private fun sampleUidDeltasNetworkStats(): Map<String, Pair<Long, Long>> {
+        val manager = appContext.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager
+            ?: return emptyMap()
+        val now = System.currentTimeMillis()
+        if (lastNetworkStatsMs > 0L && now - lastNetworkStatsMs < 2000L) {
+            return emptyMap()
+        }
+        val start = if (lastNetworkStatsMs > 0L) lastNetworkStatsMs else now - 5000L
+        val out = HashMap<Int, Pair<Long, Long>>()
+        try {
+            val types = intArrayOf(ConnectivityManager.TYPE_WIFI, ConnectivityManager.TYPE_MOBILE)
+            for (type in types) {
+                val subscriberId = if (type == ConnectivityManager.TYPE_MOBILE) mobileSubscriberId() else null
+                val stats = try {
+                    manager.queryDetails(type, subscriberId, start, now)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                try {
+                    val bucket = NetworkStats.Bucket()
+                    while (stats.hasNextBucket()) {
+                        if (!stats.getNextBucket(bucket)) continue
+                        val previous = out[bucket.uid] ?: Pair(0L, 0L)
+                        out[bucket.uid] = Pair(previous.first + bucket.rxBytes, previous.second + bucket.txBytes)
+                    }
+                } finally {
+                    try {
+                        stats.close()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            return emptyMap()
+        }
+        lastNetworkStatsMs = now
+        val deltas = LinkedHashMap<String, Pair<Long, Long>>()
+        for ((uid, bytes) in out) {
+            if (bytes.first + bytes.second <= 0L) continue
+            val name = icons.appNameForUid(uid) ?: continue
+            val previous = deltas[name] ?: Pair(0L, 0L)
+            deltas[name] = Pair(previous.first + bytes.first, previous.second + bytes.second)
+        }
+        return deltas
+    }
+
+    private fun mobileSubscriberId(): String? {
+        return try {
+            val telephony = appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            telephony?.subscriberId
+        } catch (_: SecurityException) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     // --------------------------------------------------------------- snapshot
@@ -372,6 +444,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         if (ignoreInterfaces.isEmpty()) ignoreInterfaces.add("lo")
 
         val state = NetworkUtil.currentState(appContext)
+        val wifiPermissionGranted = Permissions.wifiGranted(appContext)
+        val usageAccessGranted = Permissions.usageGranted(appContext)
 
         // 1. Compteurs d'interface.
         var counters = NetworkUtil.readCounters()
@@ -802,6 +876,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("iface_selected", only != null)
             .put("ifaces", jsonArrayOfStrings(ifaces))
             .put("iface_labels", ifaceLabels)
+            .put("wifi_permission_granted", wifiPermissionGranted)
+            .put("usage_access_granted", usageAccessGranted)
             .put("day_offset", offset)
             .put("max_offset", maxOffset)
             .put("date_label", dateLabel)
