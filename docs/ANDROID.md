@@ -49,7 +49,7 @@ dx build --platform android
 L'APK est produit dans :
 
 ```text
-network-monitor-ui/target/dx/**/android/app/build/outputs/apk/debug/*.apk
+network-monitor-ui/target/dx/**/android/app/app/build/outputs/apk/debug/*.apk
 ```
 
 et publié dans l'artefact CI `network-monitor-android-apk`.

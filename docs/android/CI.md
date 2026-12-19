@@ -50,7 +50,9 @@ dx build --platform android
 `dx` génère le projet Gradle Android, copie le module `android/` dans
 `plugins/networkmonitorplugin`, ajoute la dépendance Gradle et invoque
 `assembleDebug`. Le build utilise `--no-default-features --features mobile`
-pour la feature Cargo `mobile`.
+pour la feature Cargo `mobile`. L'APK est écrit dans
+`target/dx/network-monitor/debug/android/app/app/build/outputs/apk/debug/app-debug.apk`
+(un dossier `app` dans le dossier `app` du projet Gradle généré).
 
 8. Publication de l'artefact :
 
@@ -58,7 +60,7 @@ pour la feature Cargo `mobile`.
 - uses: actions/upload-artifact@v4
   with:
     name: network-monitor-android-apk
-    path: network-monitor-ui/target/dx/**/android/app/build/outputs/apk/debug/*.apk
+    path: network-monitor-ui/target/dx/**/android/app/app/build/outputs/apk/debug/*.apk
     retention-days: 7
 ```
 
