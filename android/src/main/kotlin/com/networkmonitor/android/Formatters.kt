@@ -33,9 +33,11 @@ object Formatters {
 
     fun fmtRate(bytesPerSecond: Double): String = fmtScaled(max(bytesPerSecond, 0.0)) + "/s"
 
-    fun nowIso(): String {
+    fun nowIso(): String = isoAt(System.currentTimeMillis())
+
+    fun isoAt(momentMs: Long): String {
         val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
-        return format.format(Date())
+        return format.format(Date(momentMs))
     }
 
     fun fmtTime(iso: String): String {

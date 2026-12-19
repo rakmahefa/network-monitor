@@ -1,9 +1,6 @@
 package com.networkmonitor.android
 
-import android.app.usage.NetworkStats
-import android.app.usage.NetworkStatsManager
 import android.content.Context
-import android.net.ConnectivityManager
 import android.net.TrafficStats
 import android.telephony.TelephonyManager
 import android.os.Build
@@ -32,6 +29,23 @@ private data class Counters(
     val tx: Long,
 )
 
+private const val BUCKET_REFRESH_MS = 60_000L
+private const val BUCKET_MARGIN_MS = 6L * 60L * 60L * 1000L
+
+/**
+ * Dernier lot de buckets `NetworkStats` résolu en noms d'applications.
+ * C'est un instantané immuable : le snapshot UI ne lit que lui.
+ */
+private data class AppBucketCache(
+    val day: String,
+    val fetchedAtMs: Long,
+    val bucketCount: Int,
+    val bucketSeconds: Long,
+    val uidCount: Int,
+    val days: Map<String, Map<String, Pair<Long, Long>>>,
+    val hours: Map<String, Map<Int, Map<String, Pair<Long, Long>>>>,
+)
+
 /** Collecte Android, contrats locaux et construction du snapshot `data::Snapshot`. */
 class AndroidCollector(context: Context, private val store: ContractStore) {
     private val appContext = context.applicationContext
@@ -53,11 +67,18 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var lastQuotaSaveMs = 0L
     private var lastSsidSaveMs = 0L
     private var lastDevicesWriteMs = 0L
-    private var lastNetworkStatsMs = 0L
+
+    private var appBucketCache: AppBucketCache? = null
+    private var appBucketLastAttemptMs = 0L
+    private var appBucketAppliedMs = 0L
+    private var appBucketLastError = ""
+    private var appBucketLoggedDay = ""
+    private var appBucketErrorLoggedDay = ""
 
     private var totalsLoaded = false
     private var totalsDay = ""
     private var totalsSince = ""
+    private var totalsSource = ""
     private var totalsApps = LinkedHashMap<String, Pair<Long, Long>>()
     private var baseRx = -1L
     private var baseTx = -1L
@@ -153,6 +174,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         totalsSince = CalendarUtil.localClock()
         baseRx = -1L
         baseTx = -1L
+        totalsSource = ""
         totalsApps = LinkedHashMap()
         if (!store.appTotalsFile.exists()) return
         val doc = try {
@@ -173,6 +195,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             baseTx = doc.i64("base_tx", -1L)
         }
         totalsSince = doc.str("since")
+        totalsSource = doc.str("source")
         for (name in apps.keysList()) {
             val entry = apps.obj(name) ?: continue
             val rx = entry.u64("rx")
@@ -190,6 +213,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("version", 2)
             .put("day", totalsDay)
             .put("since", totalsSince)
+            .put("source", totalsSource)
             .put("start_rx", 0L)
             .put("start_tx", 0L)
             .put("apps", apps)
@@ -233,22 +257,34 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
     }
 
+    /**
+     * Range les totaux complets d'une journée. On remplace l'entrée au lieu de
+     * l'additionner : un redémarrage ou un recalcul de buckets ne doit jamais
+     * créer de double comptage.
+     */
     private fun archiveDay(day: String, apps: JSONObject) {
         if (day.isEmpty() || apps.length() == 0) return
         val days = appDays ?: JSONObject().also { appDays = it }
-        val target = days.obj(day) ?: JSONObject().also { days.put(day, it) }
+        val target = JSONObject()
         for (name in apps.keysList()) {
             val entry = apps.obj(name) ?: continue
             val rx = entry.u64("rx")
             val tx = entry.u64("tx")
             if (rx + tx == 0L) continue
-            val existing = target.obj(name)
-            val oldRx = existing?.u64("rx") ?: 0L
-            val oldTx = existing?.u64("tx") ?: 0L
-            target.put(name, JSONObject().put("rx", oldRx + rx).put("tx", oldTx + tx))
+            target.put(name, JSONObject().put("rx", rx).put("tx", tx))
         }
+        if (target.length() > 0) days.put(day, target)
         pruneAppDays()
         saveAppDays()
+    }
+
+    private fun archiveNamedDay(day: String, apps: Map<String, Pair<Long, Long>>) {
+        val doc = JSONObject()
+        for ((name, value) in apps) {
+            if (value.first + value.second <= 0L) continue
+            doc.put(name, JSONObject().put("rx", value.first).put("tx", value.second))
+        }
+        archiveDay(day, doc)
     }
 
     // ------------------------------------------------------------ app-hours
@@ -317,10 +353,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     // --------------------------------------------------------------- sampling
 
     private fun sampleUidDeltas(): Map<String, Pair<Long, Long>> {
-        if (Permissions.usageGranted(appContext)) {
-            val fromStats = sampleUidDeltasNetworkStats()
-            if (fromStats.isNotEmpty()) return fromStats
-        }
+        // Temps réel uniquement : TrafficStats ne voit que l'UID appelant, ce
+        // qui est exact pour l'application elle-même. Les autres applications
+        // viennent des buckets NetworkStats, avec leur granularité propre.
         return sampleUidDeltasTrafficStats()
     }
 
@@ -351,54 +386,6 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         return deltas
     }
 
-    // --------------------------------------------------------------- network stats
-
-    private fun sampleUidDeltasNetworkStats(): Map<String, Pair<Long, Long>> {
-        val manager = appContext.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager
-            ?: return emptyMap()
-        val now = System.currentTimeMillis()
-        if (lastNetworkStatsMs > 0L && now - lastNetworkStatsMs < 2000L) {
-            return emptyMap()
-        }
-        val start = if (lastNetworkStatsMs > 0L) lastNetworkStatsMs else now - 5000L
-        val out = HashMap<Int, Pair<Long, Long>>()
-        try {
-            val types = intArrayOf(ConnectivityManager.TYPE_WIFI, ConnectivityManager.TYPE_MOBILE)
-            for (type in types) {
-                val subscriberId = if (type == ConnectivityManager.TYPE_MOBILE) mobileSubscriberId() else null
-                val stats = try {
-                    manager.queryDetails(type, subscriberId, start, now)
-                } catch (_: Throwable) {
-                    null
-                } ?: continue
-                try {
-                    val bucket = NetworkStats.Bucket()
-                    while (stats.hasNextBucket()) {
-                        if (!stats.getNextBucket(bucket)) continue
-                        val previous = out[bucket.uid] ?: Pair(0L, 0L)
-                        out[bucket.uid] = Pair(previous.first + bucket.rxBytes, previous.second + bucket.txBytes)
-                    }
-                } finally {
-                    try {
-                        stats.close()
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-        } catch (_: Throwable) {
-            return emptyMap()
-        }
-        lastNetworkStatsMs = now
-        val deltas = LinkedHashMap<String, Pair<Long, Long>>()
-        for ((uid, bytes) in out) {
-            if (bytes.first + bytes.second <= 0L) continue
-            val name = icons.appNameForUid(uid) ?: continue
-            val previous = deltas[name] ?: Pair(0L, 0L)
-            deltas[name] = Pair(previous.first + bytes.first, previous.second + bytes.second)
-        }
-        return deltas
-    }
-
     private fun mobileSubscriberId(): String? {
         return try {
             val telephony = appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
@@ -408,6 +395,144 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    // ------------------------------------------------------ application buckets
+
+    private fun refreshAppBuckets(today: String, nowMs: Long) {
+        val cached = appBucketCache
+        if (!Permissions.usageGranted(appContext)) {
+            if (cached != null && cached.day == today) {
+                appBucketLastError = "accès aux données d'utilisation refusé"
+            }
+            return
+        }
+        val fresh = cached != null && cached.day == today &&
+            nowMs - cached.fetchedAtMs < BUCKET_REFRESH_MS && appBucketLastError.isEmpty()
+        if (fresh) return
+        if (appBucketLastAttemptMs > 0L &&
+            CalendarUtil.localDay(appBucketLastAttemptMs) == today &&
+            nowMs - appBucketLastAttemptMs < BUCKET_REFRESH_MS
+        ) {
+            return
+        }
+        appBucketLastAttemptMs = nowMs
+        val yesterday = CalendarUtil.addDays(today, -1L) ?: return
+        val yesterdayStart = CalendarUtil.localDayStart(yesterday) ?: return
+        val buckets = AppBuckets.fetch(
+            appContext,
+            yesterdayStart - BUCKET_MARGIN_MS,
+            nowMs + BUCKET_MARGIN_MS,
+            mobileSubscriberId(),
+        )
+        if (buckets == null) {
+            appBucketLastError = "requête NetworkStats refusée"
+            logAppBucketError(today, appBucketLastError)
+            return
+        }
+        if (buckets.isEmpty()) {
+            appBucketLastError = "aucun bucket NetworkStats"
+            logAppBucketError(today, appBucketLastError)
+            return
+        }
+        val attribution = AppBuckets.attribute(buckets, yesterdayStart, nowMs, nowMs)
+        val days = resolveBucketDays(attribution.days)
+        val hours = resolveBucketHours(attribution.hours)
+        val uids = HashSet<Int>()
+        for (apps in attribution.days.values) uids.addAll(apps.keys)
+        appBucketCache = AppBucketCache(
+            day = today,
+            fetchedAtMs = nowMs,
+            bucketCount = attribution.bucketCount,
+            bucketSeconds = attribution.bucketSeconds,
+            uidCount = uids.size,
+            days = days,
+            hours = hours,
+        )
+        appBucketLastError = ""
+        if (appBucketLoggedDay != today) {
+            appBucketLoggedDay = today
+            NetworkMonitorLog.info(
+                "networkstats: ${attribution.bucketCount} bucket(s), ${uids.size} UID(s), " +
+                    "granularité ${attribution.bucketSeconds}s",
+            )
+        }
+    }
+
+    private fun logAppBucketError(today: String, message: String) {
+        if (appBucketErrorLoggedDay == today) return
+        appBucketErrorLoggedDay = today
+        NetworkMonitorLog.error("networkstats: $message")
+    }
+
+    private fun resolveBucketDays(
+        days: Map<String, Map<Int, Pair<Long, Long>>>,
+    ): Map<String, Map<String, Pair<Long, Long>>> {
+        val out = HashMap<String, Map<String, Pair<Long, Long>>>()
+        for ((day, apps) in days) {
+            val named = HashMap<String, Pair<Long, Long>>()
+            for ((uid, value) in apps) {
+                val name = icons.appNameForUid(uid) ?: continue
+                val old = named[name] ?: Pair(0L, 0L)
+                named[name] = Pair(old.first + value.first, old.second + value.second)
+            }
+            if (named.isNotEmpty()) out[day] = named
+        }
+        return out
+    }
+
+    private fun resolveBucketHours(
+        hours: Map<String, Map<Int, Map<Int, Pair<Long, Long>>>>,
+    ): Map<String, Map<Int, Map<String, Pair<Long, Long>>>> {
+        val out = HashMap<String, Map<Int, Map<String, Pair<Long, Long>>>>()
+        for ((day, dayHours) in hours) {
+            val namedDay = HashMap<Int, Map<String, Pair<Long, Long>>>()
+            for ((hour, apps) in dayHours) {
+                val named = HashMap<String, Pair<Long, Long>>()
+                for ((uid, value) in apps) {
+                    val name = icons.appNameForUid(uid) ?: continue
+                    val old = named[name] ?: Pair(0L, 0L)
+                    named[name] = Pair(old.first + value.first, old.second + value.second)
+                }
+                if (named.isNotEmpty()) namedDay[hour] = named
+            }
+            out[day] = namedDay
+        }
+        return out
+    }
+
+    /**
+     * Remplace les données de la journée par celles des buckets. On n'additionne
+     * jamais : un recalcul complet reste idempotent après redémarrage.
+     */
+    private fun applyAppBuckets(today: String) {
+        val cache = appBucketCache ?: return
+        if (cache.day != today) return
+        if (cache.fetchedAtMs <= appBucketAppliedMs) return
+        val dayApps: Map<String, Pair<Long, Long>> = cache.days[today] ?: emptyMap()
+        totalsApps = LinkedHashMap(dayApps)
+        totalsSource = "networkstats"
+        val hours = appHours ?: HashMap<String, MutableMap<Int, MutableMap<String, Pair<Long, Long>>>>().also {
+            appHours = it
+        }
+        hours[today] = mutableHours(cache.hours[today] ?: emptyMap())
+        for ((day, dayHours) in cache.hours) {
+            if (day == today) continue
+            hours[day] = mutableHours(dayHours)
+        }
+        for ((day, apps) in cache.days) {
+            if (day == today) continue
+            archiveNamedDay(day, apps)
+        }
+        appBucketAppliedMs = cache.fetchedAtMs
+    }
+
+    private fun mutableHours(
+        source: Map<Int, Map<String, Pair<Long, Long>>>,
+    ): MutableMap<Int, MutableMap<String, Pair<Long, Long>>> {
+        val out = HashMap<Int, MutableMap<String, Pair<Long, Long>>>()
+        for ((hour, apps) in source) out[hour] = HashMap(apps)
+        return out
     }
 
     // --------------------------------------------------------------- snapshot
@@ -490,6 +615,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             }
             totalsDay = today
             totalsApps = LinkedHashMap()
+            totalsSource = ""
             totalsSince = CalendarUtil.localClock(nowWall)
             baseRx = -1L
             baseTx = -1L
@@ -502,10 +628,25 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         if (deviceRx < baseRx || deviceTx < baseTx) {
             // Compteurs réinitialisés (redémarrage) : on repart de zéro.
             totalsApps = LinkedHashMap()
+            totalsSource = ""
+            appBucketCache = null
+            appBucketAppliedMs = 0L
             baseRx = 0L
             baseTx = 0L
             totalsSince = CalendarUtil.localClock(nowWall)
         }
+
+        // 2 bis. Applications par buckets NetworkStats.
+        refreshAppBuckets(today, nowWall)
+        applyAppBuckets(today)
+        val bucketActive = appBucketCache?.day == today || totalsSource == "networkstats"
+        val appsSource = when {
+            !bucketActive -> "trafficstats"
+            appBucketCache?.day == today && appBucketLastError.isEmpty() -> "networkstats"
+            else -> "stale"
+        }
+        val appsUpdatedAt = appBucketCache?.let { Formatters.isoAt(it.fetchedAtMs) } ?: ""
+        val appsBucketSeconds = appBucketCache?.bucketSeconds ?: 0L
 
         // 3. Applications par UID.
         val appDeltas = sampleUidDeltas()
@@ -536,11 +677,14 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             val total = delta.first + delta.second
             if (total <= 0L) continue
             model.add(name, activeNetwork, activeIface, delta.first, delta.second, nowWall)
-            val previous = totalsApps[name] ?: Pair(0L, 0L)
-            totalsApps[name] = Pair(previous.first + delta.first, previous.second + delta.second)
-            val hourApps = hoursModel.getOrPut(dayKey) { HashMap() }.getOrPut(hour) { HashMap() }
-            val hourPrevious = hourApps[name] ?: Pair(0L, 0L)
-            hourApps[name] = Pair(hourPrevious.first + delta.first, hourPrevious.second + delta.second)
+            if (!bucketActive) {
+                val previous = totalsApps[name] ?: Pair(0L, 0L)
+                totalsApps[name] = Pair(previous.first + delta.first, previous.second + delta.second)
+                totalsSource = "trafficstats"
+                val hourApps = hoursModel.getOrPut(dayKey) { HashMap() }.getOrPut(hour) { HashMap() }
+                val hourPrevious = hourApps[name] ?: Pair(0L, 0L)
+                hourApps[name] = Pair(hourPrevious.first + delta.first, hourPrevious.second + delta.second)
+            }
             val prevBudget = appBytesByNetIface[Pair(activeNetwork, activeIface)] ?: Pair(0L, 0L)
             appBytesByNetIface[Pair(activeNetwork, activeIface)] =
                 Pair(prevBudget.first + delta.first, prevBudget.second + delta.second)
@@ -579,6 +723,15 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             if (nowElapsed >= seedDeadlineMs) seeded = true
         } else if (!seeded && known.length() > 0) {
             seeded = true
+        }
+        if (bucketActive) {
+            for (name in totalsApps.keys) {
+                if (name in excluded) continue
+                if (known.obj(name) == null) {
+                    known.put(name, JSONObject().put("first_seen", Formatters.nowIso()))
+                    knownTouched = true
+                }
+            }
         }
         if (knownTouched) {
             knownChanged = true
@@ -878,6 +1031,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("iface_labels", ifaceLabels)
             .put("wifi_permission_granted", wifiPermissionGranted)
             .put("usage_access_granted", usageAccessGranted)
+            .put("apps_source", appsSource)
+            .put("apps_updated_at", appsUpdatedAt)
+            .put("apps_bucket_seconds", appsBucketSeconds)
             .put("day_offset", offset)
             .put("max_offset", maxOffset)
             .put("date_label", dateLabel)

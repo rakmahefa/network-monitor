@@ -294,7 +294,7 @@ Règles :
   (`uid`, `startMs`, `endMs`, `rx`, `tx`), la requête `queryDetails` pour
   Wi-Fi et mobile (`subscriberId = null` sur API ≥ 29, une seule requête par
   type de réseau) et l'attribution aux heures par recouvrement proportionnel.
-- [ ] **Étape 2 — branchement du collecteur** : remplacer le chemin
+- [x] **Étape 2 — branchement du collecteur** : remplacer le chemin
   `querySummary`/deltas par les buckets ; recalculer et remplacer les
   entrées du jour et de la veille dans `totalsApps`, `appHours` et
   `appDays` ; conserver `TrafficStats` temps réel pour `live.apps` et

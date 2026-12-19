@@ -81,6 +81,16 @@ object CalendarUtil {
         )
     }
 
+    /** Début (00:00:00.000) du jour civil local, en millisecondes. */
+    fun localDayStart(day: String): Long? {
+        val days = parseDay(day) ?: return null
+        val (year, month, date) = civilFromDays(days)
+        val cal = Calendar.getInstance()
+        cal.set(year.toInt(), month.toInt() - 1, date.toInt(), 0, 0, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
     fun localHour(momentMs: Long = System.currentTimeMillis()): Int {
         val cal = Calendar.getInstance()
         cal.timeInMillis = momentMs
