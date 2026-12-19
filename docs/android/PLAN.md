@@ -232,12 +232,12 @@ déduction des octets déjà attribués à cette interface.
 | SSID illisible sans permission de localisation | libellé `SSID masqué`, pas d'invention de réseau |
 | absence de service en arrière-plan | collecte pendant l'ouverture de l'app ; limites documentées |
 | chemins/contrats divergents | tests de validation et mêmes noms de fichiers |
-| compilation Android impossible en local | job CI dédié, `dx build --platform android`, artefact APK |
+| compilation Android impossible en local | job CI dédié, `dx build --platform android --release --target aarch64-linux-android`, artefact APK |
 | `cargo --locked` cassé par les nouvelles dépendances | mise à jour de `Cargo.lock` avant la CI |
 
 ## 8. Critères d'acceptation
 
-1. L'APK debug se construit dans le job `android` de la CI.
+1. L'APK release arm64 se construit dans le job `android` de la CI.
 2. L'interface Android démarre et affiche un snapshot non vide (interfaces,
    trafic, applications mesurées).
 3. Les écrans Alertes, Applis suivies, Volume et Appareils lisent et écrivent

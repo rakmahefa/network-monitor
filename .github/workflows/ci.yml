@@ -201,16 +201,16 @@ jobs:
           install -m755 /tmp/dx /usr/local/bin/dx
           dx --version
 
-      - name: Construction de l'APK debug
+      - name: Construction de l'APK release (arm64)
         working-directory: network-monitor-ui
         run: |
           set -euo pipefail
-          dx build --platform android
-          find target/dx -path '*android/app/app/build/outputs/apk/debug/*.apk' -type f -print
+          dx build --platform android --release --target aarch64-linux-android
+          find target/dx -path '*android/app/app/build/outputs/apk/*/*.apk' -type f -print
 
       - uses: actions/upload-artifact@v4
         with:
           name: network-monitor-android-apk
-          path: network-monitor-ui/target/dx/**/android/app/app/build/outputs/apk/debug/*.apk
+          path: network-monitor-ui/target/dx/**/android/app/app/build/outputs/apk/*/*.apk
           if-no-files-found: error
           retention-days: 7

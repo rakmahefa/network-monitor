@@ -40,18 +40,22 @@ ANDROID_NDK_ROOT=$ANDROID_NDK_HOME
 5. Cache Cargo via `Swatinem/rust-cache@v2` (workspace
    `network-monitor-ui`).
 6. Installation de `cargo-ndk` et de `dx` v0.7.10.
-7. Construction de l'APK debug :
+7. Construction de l'APK release pour arm64 :
 
 ```bash
 cd network-monitor-ui
-dx build --platform android
+dx build --platform android --release --target aarch64-linux-android
 ```
 
 `dx` génère le projet Gradle Android, copie le module `android/` dans
 `plugins/networkmonitorplugin`, ajoute la dépendance Gradle et invoque
-`assembleDebug`. Le build utilise `--no-default-features --features mobile`
-pour la feature Cargo `mobile`. L'APK est écrit dans
-`target/dx/network-monitor/debug/android/app/app/build/outputs/apk/debug/app-debug.apk`
+`assembleDebug` (pas de signature Android configurée). Le build utilise
+`--no-default-features --features mobile` pour la feature Cargo `mobile` et le
+profil Cargo `release` : `opt-level = "z"`, `lto = true`,
+`codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`. Sans `--target`,
+`dx` compile pour l'architecture de la machine de CI (`x86_64`), et l'APK
+refuse ensuite de s'installer sur un téléphone ARM. L'APK est écrit dans
+`target/dx/network-monitor/release/android/app/app/build/outputs/apk/debug/app-debug.apk`
 (un dossier `app` dans le dossier `app` du projet Gradle généré).
 
 8. Publication de l'artefact :
@@ -60,7 +64,7 @@ pour la feature Cargo `mobile`. L'APK est écrit dans
 - uses: actions/upload-artifact@v4
   with:
     name: network-monitor-android-apk
-    path: network-monitor-ui/target/dx/**/android/app/app/build/outputs/apk/debug/*.apk
+    path: network-monitor-ui/target/dx/**/android/app/app/build/outputs/apk/*/*.apk
     retention-days: 7
 ```
 

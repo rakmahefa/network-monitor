@@ -124,15 +124,16 @@ Le compagnon Python et `systemctl` ne sont pas utilisés sur Android.
 
 L'APK est construit uniquement dans le job CI `android`
 (`.github/workflows/ci.yml`) avec JDK 17, le SDK Android, le NDK r28,
-`cargo-ndk` et `dx build --platform android`. L'artefact publié s'appelle
-`network-monitor-android-apk` (APK debug). Aucun SDK, NDK ou Gradle Android
-n'est requis sur la machine de développement.
+`cargo-ndk` et `dx build --platform android --release --target
+aarch64-linux-android`. L'artefact publié s'appelle
+`network-monitor-android-apk` (APK release arm64, signé en debug). Aucun SDK,
+NDK ou Gradle Android n'est requis sur la machine de développement.
 
 Pour compiler l'APK hors CI, il faut disposer de ces outils puis lancer :
 
 ```bash
 cd network-monitor-ui
-dx build --platform android
+dx build --platform android --release --target aarch64-linux-android
 ```
 
 Détails, schémas et limites : [`docs/ANDROID.md`](docs/ANDROID.md) et

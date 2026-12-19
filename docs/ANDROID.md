@@ -6,7 +6,8 @@ courant est dans [`android/PLAN.md`](android/PLAN.md).
 ## En bref
 
 - **Interface** : le binaire Rust/Dioxus existant, construit avec la feature
-  Cargo `mobile` et empaqueté par `dx build --platform android`.
+  Cargo `mobile` et empaqueté par `dx build --platform android --release
+  --target aarch64-linux-android`.
 - **Collecteur et contrats** : un module Kotlin à la racine du dépôt
   (`android/`), compilé comme sous-projet Gradle `:plugins:networkmonitorplugin`.
 - **Échange Rust ↔ Kotlin** : JNI via `manganis::ffi`, avec un snapshot JSON
@@ -41,15 +42,15 @@ cd network-monitor-ui
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 
-# Android (CI)
+# Android (CI, arm64)
 cd network-monitor-ui
-dx build --platform android
+dx build --platform android --release --target aarch64-linux-android
 ```
 
 L'APK est produit dans :
 
 ```text
-network-monitor-ui/target/dx/**/android/app/app/build/outputs/apk/debug/*.apk
+network-monitor-ui/target/dx/**/android/app/app/build/outputs/apk/*/*.apk
 ```
 
 et publié dans l'artefact CI `network-monitor-android-apk`.
