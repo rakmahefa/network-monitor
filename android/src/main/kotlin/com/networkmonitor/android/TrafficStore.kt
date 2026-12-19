@@ -202,6 +202,7 @@ class TrafficStore(
         }
 
         fun read(store: ContractStore): TrafficStore {
+            if (!store.trafficFile.exists()) return TrafficStore()
             return when (val loaded = store.readContract(store.trafficFile, KIND)) {
                 is ReadResult.Err -> TrafficStore(error = loaded.message)
                 is ReadResult.Ok -> parse(loaded.value)
