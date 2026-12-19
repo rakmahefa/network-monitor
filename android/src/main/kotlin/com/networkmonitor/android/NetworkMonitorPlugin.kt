@@ -14,17 +14,26 @@ class NetworkMonitorPlugin(activity: Activity) {
     private val context = activity.applicationContext
     private val store = ContractStore(context)
     private val collector = AndroidCollector(context, store)
+    private var snapshots = 0
+
+    init {
+        NetworkMonitorLog.info("plugin: NetworkMonitorPlugin créé")
+    }
 
     @Synchronized
     fun snapshotJson(viewJson: String): String {
+        snapshots += 1
+        if (snapshots == 1) NetworkMonitorLog.info("plugin: premier appel snapshotJson")
         return try {
             val view = parseView(viewJson)
             collector.collect(view)
         } catch (error: Throwable) {
+            NetworkMonitorLog.error("plugin: snapshotJson en échec", error)
             val fallback = ViewState()
             try {
                 collector.collect(fallback)
             } catch (inner: Throwable) {
+                NetworkMonitorLog.error("plugin: snapshotJson secours en échec", inner)
                 JSONObject()
                     .put("data_problem", "collecte Android indisponible : ${inner.message ?: inner.javaClass.simpleName}")
                     .put("apps_stale", true)
@@ -38,6 +47,7 @@ class NetworkMonitorPlugin(activity: Activity) {
         return try {
             Alerts.readSettingsJson(store).toString()
         } catch (error: Throwable) {
+            NetworkMonitorLog.error("plugin: readSettingsJson en échec", error)
             JSONObject().put("error", "config.json invalide : ${error.message}").toString()
         }
     }
@@ -47,6 +57,7 @@ class NetworkMonitorPlugin(activity: Activity) {
         val result = try {
             AndroidActions.execute(context, store, argsJson)
         } catch (error: Throwable) {
+            NetworkMonitorLog.error("plugin: executeActionJson en échec", error)
             JSONObject()
                 .put("ok", false)
                 .put("message", error.message ?: error.javaClass.simpleName)

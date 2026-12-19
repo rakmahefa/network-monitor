@@ -1683,17 +1683,38 @@ pub fn spawn() -> Handle {
 
     let shared = state.clone();
     let view_handle = view.clone();
-    std::thread::spawn(move || loop {
-        let (wake_lock, wake_cond) = wake_state();
-        let generation = *wake_lock.lock().unwrap();
-        let current = view_handle.lock().unwrap().clone();
-        let snapshot = collect(&current);
-        *shared.lock().unwrap() = Arc::new(snapshot);
-        // Dormir jusqu'à 5 s, mais se réveiller dès qu'une vue change.
-        let guard = wake_lock.lock().unwrap();
-        let _ = wake_cond.wait_timeout_while(guard, Duration::from_secs(5), |value| {
-            *value == generation
-        });
+    std::thread::spawn(move || {
+        let mut first = true;
+        let mut last_problem = String::new();
+        loop {
+            let (wake_lock, wake_cond) = wake_state();
+            let generation = *wake_lock.lock().unwrap();
+            let current = view_handle.lock().unwrap().clone();
+            let snapshot = collect(&current);
+            if first || snapshot.data_problem != last_problem {
+                crate::logfile::info(
+                    "data",
+                    &format!(
+                        "snapshot: {} interface(s), {} appli(s), problème: {}",
+                        snapshot.ifaces.len(),
+                        snapshot.apps.len(),
+                        if snapshot.data_problem.is_empty() {
+                            "aucun".to_string()
+                        } else {
+                            snapshot.data_problem.clone()
+                        }
+                    ),
+                );
+                first = false;
+                last_problem = snapshot.data_problem.clone();
+            }
+            *shared.lock().unwrap() = Arc::new(snapshot);
+            // Dormir jusqu'à 5 s, mais se réveiller dès qu'une vue change.
+            let guard = wake_lock.lock().unwrap();
+            let _ = wake_cond.wait_timeout_while(guard, Duration::from_secs(5), |value| {
+                *value == generation
+            });
+        }
     });
 
     Handle { snap: state, view }

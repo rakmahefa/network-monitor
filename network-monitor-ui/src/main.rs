@@ -20,6 +20,8 @@ mod companion;
 mod data;
 mod devices;
 mod icons;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod logfile;
 mod quota;
 mod ssid;
 mod traffic_store;
@@ -53,6 +55,8 @@ fn now_epoch() -> f64 {
 fn main() {
     #[cfg(target_os = "android")]
     {
+        logfile::init();
+        logfile::info("main", "démarrage Android");
         dioxus::LaunchBuilder::new().launch(App);
     }
 
@@ -355,6 +359,7 @@ fn Nav(tab: String, alerts: usize, alert_tip: String, onpick: EventHandler<Strin
 
 #[component]
 fn App() -> Element {
+    use_hook(|| logfile::info("ui", "App monté"));
     let handle = use_hook(data::spawn);
     let view = handle.view.clone();
     let mut snap = use_signal(|| Arc::new(Snapshot::default()));

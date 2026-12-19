@@ -70,6 +70,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         return try {
             buildSnapshot(view).toString()
         } catch (error: Throwable) {
+            NetworkMonitorLog.error("collecteur: buildSnapshot en échec", error)
             fallbackSnapshot(view, "collecte Android indisponible : ${error.message ?: error.javaClass.simpleName}").toString()
         }
     }

@@ -24,9 +24,72 @@ static PLUGIN: OnceLock<Result<NetworkMonitorPlugin, String>> = OnceLock::new();
 
 fn plugin() -> Result<&'static NetworkMonitorPlugin, String> {
     PLUGIN
-        .get_or_init(NetworkMonitorPlugin::new)
+        .get_or_init(|| {
+            let created = create_plugin();
+            match &created {
+                Ok(_) => crate::logfile::info("plugin", "NetworkMonitorPlugin créé"),
+                Err(error) => crate::logfile::error(
+                    "plugin",
+                    &format!("création impossible : {error}"),
+                ),
+            }
+            created
+        })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+/// Crée le plugin Kotlin via le chargeur de classes de l'activité.
+///
+/// `FindClass` depuis un fil natif cherche dans le chargeur système et ne
+/// voit pas les classes de l'application. On passe donc par
+/// `activity.getClassLoader().loadClass(...)`. On efface aussi toute
+/// exception JNI en attente pour ne pas corrompre les appels suivants.
+fn create_plugin() -> Result<NetworkMonitorPlugin, String> {
+    use manganis::jni::objects::{JClass, JValue};
+    let created: Option<Result<NetworkMonitorPlugin, String>> =
+        manganis::android::with_activity(|env, activity| {
+            let result = (|| -> Result<NetworkMonitorPlugin, String> {
+                let loader = env
+                    .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+                    .map_err(|error| format!("chargeur de classes indisponible : {error:?}"))?
+                    .l()
+                    .map_err(|error| format!("chargeur de classes invalide : {error:?}"))?;
+                let class_name = env
+                    .new_string("com.networkmonitor.android.NetworkMonitorPlugin")
+                    .map_err(|error| format!("nom de classe invalide : {error:?}"))?;
+                let class_obj = env
+                    .call_method(
+                        &loader,
+                        "loadClass",
+                        "(Ljava/lang/String;)Ljava/lang/Class;",
+                        &[JValue::Object(&class_name)],
+                    )
+                    .map_err(|error| format!("classe Kotlin introuvable : {error:?}"))?
+                    .l()
+                    .map_err(|error| format!("classe Kotlin invalide : {error:?}"))?;
+                let class = JClass::from(class_obj);
+                let instance = env
+                    .new_object(
+                        &class,
+                        "(Landroid/app/Activity;)V",
+                        &[JValue::Object(activity)],
+                    )
+                    .map_err(|error| format!("constructeur Kotlin en échec : {error:?}"))?;
+                let global = env
+                    .new_global_ref(&instance)
+                    .map_err(|error| format!("référence globale JNI impossible : {error:?}"))?;
+                Ok(NetworkMonitorPlugin::from_global_ref(global))
+            })();
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            Some(result)
+        });
+    match created {
+        Some(result) => result,
+        None => Err("contexte Android indisponible".to_string()),
+    }
 }
 
 fn degraded_snapshot(problem: String) -> Snapshot {
@@ -69,8 +132,15 @@ pub fn snapshot(view: &View) -> Snapshot {
         Err(error) => return degraded_snapshot(format!("collecte Android indisponible : {error}")),
     };
     match snapshot_json(plugin, view_json) {
-        Ok(text) => parse_snapshot(&text).unwrap_or_else(degraded_snapshot),
-        Err(error) => degraded_snapshot(format!("collecte Android indisponible : {error}")),
+        Ok(text) => parse_snapshot(&text).unwrap_or_else(|error| {
+            crate::logfile::error("snapshot", &error);
+            degraded_snapshot(error)
+        }),
+        Err(error) => {
+            let message = format!("collecte Android indisponible : {error}");
+            crate::logfile::error("snapshot", &message);
+            degraded_snapshot(message)
+        }
     }
 }
 
@@ -116,11 +186,15 @@ pub fn execute_action(args: &[String]) -> ActionReport {
     };
     match execute_action_json(plugin, args_json) {
         Ok(text) => parse_action_report(&text),
-        Err(error) => ActionReport {
-            tag: String::new(),
-            ok: false,
-            message: format!("action Android impossible : {error}"),
-        },
+        Err(error) => {
+            let message = format!("action Android impossible : {error}");
+            crate::logfile::error("action", &message);
+            ActionReport {
+                tag: String::new(),
+                ok: false,
+                message,
+            }
+        }
     }
 }
 

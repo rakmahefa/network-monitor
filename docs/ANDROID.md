@@ -54,3 +54,24 @@ network-monitor-ui/target/dx/**/android/app/app/build/outputs/apk/*/*.apk
 ```
 
 et publié dans l'artefact CI `network-monitor-android-apk`.
+
+## Icône Android
+
+L'icône personnalisée (`@mipmap/ic_monitor`) est dans
+`android/src/main/res/` : icône adaptative pour Android 8 et plus
+(`drawable/ic_monitor_foreground.xml`, `mipmap-anydpi-v26/ic_monitor.xml`,
+couleur `values/colors.xml`) et images PNG de repli pour Android 7 et versions
+précédentes (`mipmap-*/ic_monitor.png`). Le manifeste de l'application est
+`android/AppManifest.xml`, déclaré par `android_manifest` dans
+`network-monitor-ui/Dioxus.toml` ; il reprend les permissions et l'activité
+principale et pointe vers `@mipmap/ic_monitor`.
+
+## Journal de diagnostic
+
+Au démarrage, l'application écrit un journal dans
+`Download/networkmonitor-AAAA...log` (via MediaStore sur Android 10 et plus).
+Il contient le cycle de vie de l'activité, la création du plugin Kotlin, les
+premiers snapshots, les erreurs de collecte et les paniques Rust. Si le
+fichier public est refusé, le journal va dans le dossier `Download` externe
+de l'application, puis dans ses fichiers internes ; le chemin exact est écrit
+dans la première ligne `log: fichier ...`.
