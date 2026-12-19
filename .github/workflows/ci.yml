@@ -156,6 +156,10 @@ jobs:
 
       - name: SDK Android
         uses: android-actions/setup-android@v3
+        with:
+          # Le paquet « tools » n'existe plus dans le dépôt SDK ; la valeur par
+          # défaut de l'action (tools platform-tools) fait donc échouer l'étape.
+          packages: platform-tools
 
       - name: Paquets SDK et NDK r28
         run: |

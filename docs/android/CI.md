@@ -33,8 +33,9 @@ ANDROID_NDK_ROOT=$ANDROID_NDK_HOME
 
 1. `actions/checkout@v4`
 2. Installation de Java 17.
-3. `actions/setup-android@v3`, puis `sdkmanager` pour platform-tools,
-   build-tools, platform 34 et NDK r28.
+3. `actions/setup-android@v3` avec `packages: platform-tools` (le paquet
+   `tools` de la valeur par défaut n'existe plus dans le dépôt SDK), puis
+   `sdkmanager` pour platform-tools, build-tools, platform 34 et NDK r28.
 4. Installation de Rust stable avec les quatre cibles Android.
 5. Cache Cargo via `Swatinem/rust-cache@v2` (workspace
    `network-monitor-ui`).
