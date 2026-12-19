@@ -3,6 +3,8 @@ package dev.dioxus.main
 import android.os.Bundle
 import com.networkmonitor.android.NetworkMonitorLog
 
+typealias BuildConfig = com.networkmonitor.app.BuildConfig
+
 /**
  * Activité principale : démarre le journal avant WryActivity et enregistre
  * les exceptions Java non rattrapées dans Download/networkmonitor-*.log.

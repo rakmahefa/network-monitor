@@ -211,19 +211,19 @@ class TrafficStore(
 }
 
 class TrafficModel {
-    val hours = TreeMap<String, TreeMap<Triple<String, String, String>, TrafficFact>>()
-    val days = TreeMap<String, TreeMap<Triple<String, String, String>, TrafficFact>>()
+    val hours = TreeMap<String, MutableMap<Triple<String, String, String>, TrafficFact>>()
+    val days = TreeMap<String, MutableMap<Triple<String, String, String>, TrafficFact>>()
 
     fun load(from: TrafficStore) {
         hours.clear()
         days.clear()
         for (bucket in from.hours) {
-            val target = TreeMap<Triple<String, String, String>, TrafficFact>()
+            val target = HashMap<Triple<String, String, String>, TrafficFact>()
             for (fact in bucket.facts) target[Triple(fact.app, fact.network, fact.iface)] = fact
             hours[bucket.key] = target
         }
         for (bucket in from.days) {
-            val target = TreeMap<Triple<String, String, String>, TrafficFact>()
+            val target = HashMap<Triple<String, String, String>, TrafficFact>()
             for (fact in bucket.facts) target[Triple(fact.app, fact.network, fact.iface)] = fact
             days[bucket.key] = target
         }
@@ -238,7 +238,7 @@ class TrafficModel {
         val hourKey = CalendarUtil.hourKey(dayKey, CalendarUtil.localHour(momentMs))
         val key = Triple(cleanApp, cleanNetwork, cleanIface)
         for ((bucketKey, target) in listOf(Pair(hourKey, hours), Pair(dayKey, days))) {
-            val bucket = target.getOrPut(bucketKey) { TreeMap() }
+            val bucket = target.getOrPut(bucketKey) { HashMap() }
             val existing = bucket[key]
             bucket[key] = if (existing == null) {
                 TrafficFact(cleanApp, cleanNetwork, cleanIface, rx, tx)
@@ -271,7 +271,7 @@ class TrafficModel {
         return TrafficStore(hourBuckets, dayBuckets, "")
     }
 
-    fun bucketToJson(cells: TreeMap<Triple<String, String, String>, TrafficFact>): JSONArray {
+    fun bucketToJson(cells: Map<Triple<String, String, String>, TrafficFact>): JSONArray {
         val array = JSONArray()
         for (fact in cells.values.sortedWith(
             compareBy<TrafficFact> { it.app }.thenBy { it.network }.thenBy { it.iface }
