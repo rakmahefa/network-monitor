@@ -139,13 +139,13 @@ class DeferredWriteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "traffic.json"
             threads = []
-            real = contract.atomic_write
+            real = contract.atomic_write_text
 
-            def spy(write_path, doc, compact=False):
+            def spy(write_path, text):
                 threads.append(threading.current_thread().name)
-                return real(write_path, doc, compact=compact)
+                return real(write_path, text)
 
-            with mock.patch.object(contract, "atomic_write", side_effect=spy):
+            with mock.patch.object(contract, "atomic_write_text", side_effect=spy):
                 state_writer = writer.Writer()
                 tracker = traffic_store.TrafficTracker(
                     path=path, save_seconds=0.0, writer=state_writer
@@ -156,6 +156,33 @@ class DeferredWriteTests(unittest.TestCase):
             self.assertTrue(path.exists())
             self.assertEqual(traffic_store.read(path), doc)
             self.assertEqual(threads, ["state-writer"])
+
+    def test_current_ssid_refreshes_addresses_at_most_every_minute(self):
+        with (
+            mock.patch.object(alertd, "Store", return_value=_RecordingStore()),
+            mock.patch.object(alertd.prefs, "publish_tracking"),
+            mock.patch.object(alertd.prefs, "publish_quota"),
+            mock.patch.object(alertd.lan, "current_ssid", return_value=("Maison 5G", "wlan0")),
+            mock.patch.object(alertd.lan, "wireless_interfaces", return_value=["wlan0"]) as wireless,
+            mock.patch.object(alertd.lan, "interface_addresses", return_value={}) as addresses,
+        ):
+            daemon = alertd.AlertDaemon(dry_run=True)
+            try:
+                wireless.reset_mock()
+                addresses.reset_mock()
+
+                daemon._ssid_at -= alertd.SSID_SECONDS
+                daemon._current_ssid()
+                wireless.assert_not_called()
+                addresses.assert_not_called()
+
+                daemon._ssid_at -= alertd.SSID_SECONDS
+                daemon._address_at -= alertd.ADDRESS_SECONDS
+                daemon._current_ssid()
+                wireless.assert_called_once()
+                addresses.assert_called_once()
+            finally:
+                daemon._writer.close()
 
 
 if __name__ == "__main__":

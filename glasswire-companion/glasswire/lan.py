@@ -96,7 +96,9 @@ def _nmcli_connected_wifi():
         if len(fields) >= 3 and fields[1] == "wifi" and fields[2] == "connected":
             iface = fields[0]
             break
-    for line in _run(["nmcli", "-t", "-f", "active,ssid", "dev", "wifi"]).splitlines():
+    for line in _run(
+        ["nmcli", "--rescan", "no", "-t", "-f", "active,ssid", "dev", "wifi"]
+    ).splitlines():
         if line.startswith("oui:"):
             ssid = line.split(":", 1)[1].strip()
             return ssid, iface or (wireless_interfaces() or [""])[0]
@@ -118,20 +120,25 @@ def _iw_connected_wifi(interfaces):
 def current_ssid(interface=None):
     """SSID connecté et interface Wi-Fi, sans privilèges.
 
-    NetworkManager (`nmcli`) est essayé d'abord, puis `iw`. Aucun outil
-    disponible ou aucun Wi-Fi connecté renvoie ("", "").
+    `iw dev <iface> link` lit l'association courante sans déclencher de scan et
+    sans dbus ; il est essayé d'abord. NetworkManager (`nmcli`, sans rescan)
+    sert de repli. Aucun outil disponible ou aucun Wi-Fi connecté renvoie
+    ("", "").
     """
     interfaces = [interface] if interface else wireless_interfaces()
     try:
-        ssid, iface = _nmcli_connected_wifi()
+        ssid, iface = _iw_connected_wifi(interfaces)
     except (OSError, subprocess.SubprocessError):
         ssid, iface = "", ""
-    if ssid and (not interface or iface == interface):
+    if ssid:
         return ssid, iface
     try:
-        return _iw_connected_wifi(interfaces)
+        ssid, iface = _nmcli_connected_wifi()
     except (OSError, subprocess.SubprocessError):
         return "", ""
+    if ssid and (not interface or iface == interface):
+        return ssid, iface
+    return "", ""
 
 
 def gateway():

@@ -9,13 +9,45 @@ class SsidTests(unittest.TestCase):
         def fake_run(args, timeout=6):
             if args[:3] == ["nmcli", "-t", "-f"] and args[3] == "DEVICE,TYPE,STATE":
                 return "lo:loopback:unmanaged\nwlp2s0:wifi:connected\n"
-            if args[:3] == ["nmcli", "-t", "-f"] and args[3] == "active,ssid":
+            if args[:1] == ["nmcli"] and "active,ssid" in args:
                 return "non:Voisin\noui:Maison 5G\n"
             return ""
 
         with mock.patch.object(lan, "_run", side_effect=fake_run), \
                 mock.patch.object(lan, "wireless_interfaces", return_value=["wlp2s0"]):
             self.assertEqual(lan.current_ssid(), ("Maison 5G", "wlp2s0"))
+
+    def test_nmcli_query_never_triggers_a_wifi_rescan(self):
+        calls = []
+
+        def fake_run(args, timeout=6):
+            calls.append(args)
+            if args[:1] == ["nmcli"] and "active,ssid" in args:
+                return "oui:Maison 5G\n"
+            return ""
+
+        with (
+            mock.patch.object(lan, "_run", side_effect=fake_run),
+            mock.patch.object(lan, "wireless_interfaces", return_value=[]),
+        ):
+            lan.current_ssid()
+        wifi_calls = [args for args in calls if "active,ssid" in args]
+        self.assertEqual(
+            wifi_calls,
+            [["nmcli", "--rescan", "no", "-t", "-f", "active,ssid", "dev", "wifi"]],
+        )
+
+    def test_current_ssid_prefers_iw_without_nmcli(self):
+        def fake_run(args, timeout=6):
+            if args[:2] == ["iw", "dev"]:
+                return "Connected to aa:bb:cc\n\tSSID: Atelier\n"
+            raise AssertionError(f"appel inattendu : {args}")
+
+        with (
+            mock.patch.object(lan, "_run", side_effect=fake_run),
+            mock.patch.object(lan, "wireless_interfaces", return_value=["wlp2s0"]),
+        ):
+            self.assertEqual(lan.current_ssid(), ("Atelier", "wlp2s0"))
 
     def test_iw_fallback_when_nmcli_has_no_ssid(self):
         def fake_run(args, timeout=6):
