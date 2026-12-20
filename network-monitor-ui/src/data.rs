@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Nombre de sous-processus lancés depuis le démarrage du programme.
 static SPAWN_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -556,12 +556,15 @@ impl Event {
     }
 }
 
-/// Lit `events.jsonl` une seule fois par cycle.
-fn read_events() -> Vec<Event> {
-    let Ok(text) = std::fs::read_to_string(events_path()) else {
-        return Vec::new();
-    };
-    text.lines().filter_map(parse_event).collect()
+/// Lit `events.jsonl` une seule fois par cycle, et seulement s'il a changé.
+fn read_events() -> Arc<Vec<Event>> {
+    static CACHE: crate::companion::Memo<Vec<Event>> = OnceLock::new();
+    crate::companion::memoized(&CACHE, &events_path(), |path| {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("{} illisible : {error}", path.display()))?;
+        Ok(text.lines().filter_map(parse_event).collect())
+    })
+    .unwrap_or_default()
 }
 
 /// Nombre d'alertes enregistrées par `glasswire-alertd` pour un jour donné.
@@ -730,12 +733,24 @@ fn system_firewall() -> Fetched<Firewall> {
     cached_fetch(&mut guard, TTL_SYSTEM, Instant::now(), read_firewall)
 }
 
+/// Jour local courant, sans lancer de sous-processus.
 fn today() -> String {
-    let out = run("date", &["+%F"], COMMAND_TIMEOUT);
-    match out {
-        Some(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        _ => String::new(),
+    let Ok(since) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return String::new();
+    };
+    let seconds = since.as_secs() as libc::time_t;
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    // `localtime_r` applique le fuseau et l'heure d'été du système ; en cas
+    // d'échec on retombe sur le jour UTC, jamais sur une date vide.
+    if unsafe { libc::localtime_r(&seconds, &mut local) }.is_null() {
+        return format_day((since.as_secs() / 86_400) as i64);
     }
+    format!(
+        "{:04}-{:02}-{:02}",
+        local.tm_year + 1900,
+        local.tm_mon + 1,
+        local.tm_mday
+    )
 }
 
 /// Numéro de jour depuis 1970-01-01 (algorithme civil de Hinnant).
@@ -849,14 +864,22 @@ fn read_totals(today: &str) -> Totals {
 }
 
 /// Lit `app-days.json` : les jours passés et leurs applications.
-fn read_archive() -> Archive {
+///
+/// L'archive n'est reconstruite que lorsque le fichier change.
+fn read_archive() -> Arc<Archive> {
+    static CACHE: crate::companion::Memo<Archive> = OnceLock::new();
+    crate::companion::memoized(&CACHE, &days_path(), |path| {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("{} illisible : {error}", path.display()))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| format!("{} invalide : {error}", path.display()))?;
+        Ok(archive_from_json(&value))
+    })
+    .unwrap_or_default()
+}
+
+fn archive_from_json(value: &Value) -> Archive {
     let mut archive = Archive::new();
-    let Ok(text) = std::fs::read_to_string(days_path()) else {
-        return archive;
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return archive;
-    };
     let Some(days) = value["days"].as_object() else {
         return archive;
     };
@@ -1072,7 +1095,7 @@ fn parse_live_apps(value: &Value) -> Vec<LiveAppRate> {
 /// Débits en direct écrits par le démon ; l'âge est calculé ici, pas par le démon.
 fn read_live() -> LiveRate {
     let path = crate::companion::state_dir().join("live-rate.json");
-    let value = match crate::companion::read_contract(&path, "live-rate") {
+    let value = match crate::companion::read_contract_cached(&path, "live-rate") {
         Ok(value) => value,
         Err(error) => return LiveRate { error, ..Default::default() },
     };
@@ -1149,12 +1172,13 @@ fn service() -> ServiceState {
 /// Octets par application et par heure locale : {jour: {heure: {app: (rx, tx)}}}.
 type AppHours = HashMap<String, HashMap<u32, HashMap<String, (u64, u64)>>>;
 
-fn read_app_hours() -> AppHours {
+fn read_app_hours() -> Arc<AppHours> {
+    static CACHE: crate::companion::Memo<AppHours> = OnceLock::new();
     let path = crate::companion::state_dir().join("app-hours.json");
-    let Ok(value) = crate::companion::read_contract(&path, "app-hours") else {
-        return HashMap::new();
-    };
-    app_hours_from_json(&value)
+    crate::companion::memoized(&CACHE, &path, |path| {
+        Ok(app_hours_from_json(&crate::companion::read_contract(path, "app-hours")?))
+    })
+    .unwrap_or_default()
 }
 
 /// Analyse `app-hours.json`. Séparé pour les tests.
@@ -1222,12 +1246,42 @@ fn keep_tracked(apps: &mut Vec<AppUse>, tracking: &tracking::Tracking) {
     apps.retain(|app| !tracking.is_excluded(&app.name));
 }
 
+/// Octets observés d'un jour, gardés tant que `ip-hours.json` ne change pas.
+type IpDay = Vec<(String, u64, u64)>;
+
+/// Cache d'une journée : empreinte du fichier, jour et octets par IP.
+type IpDayCache = OnceLock<Mutex<Option<(crate::companion::Stamp, String, Arc<IpDay>)>>>;
+
+static IP_DAY_CACHE: IpDayCache = OnceLock::new();
+
 /// Octets TCP observés par adresse distante pour un jour.
-fn read_ip_day(day: &str) -> Vec<(String, u64, u64)> {
+///
+/// `ip-hours.json` peut peser plusieurs dizaines de Mo : la journée n'est
+/// ré-agrégée que lorsque le fichier change.
+fn read_ip_day(day: &str) -> IpDay {
+    let cell = IP_DAY_CACHE.get_or_init(|| Mutex::new(None));
     let path = crate::companion::state_dir().join("ip-hours.json");
+    let Some(stamp) = crate::companion::stamp(&path) else {
+        *cell.lock().unwrap() = None;
+        return Vec::new();
+    };
+    {
+        let cached = cell.lock().unwrap();
+        if let Some((seen, seen_day, list)) = cached.as_ref() {
+            if *seen == stamp && seen_day == day {
+                return list.as_ref().clone();
+            }
+        }
+    }
     let Ok(value) = crate::companion::read_contract(&path, "ip-hours") else {
         return Vec::new();
     };
+    let list = Arc::new(ip_day_from_json(&value, day));
+    *cell.lock().unwrap() = Some((stamp, day.to_string(), list.clone()));
+    list.as_ref().clone()
+}
+
+fn ip_day_from_json(value: &Value, day: &str) -> IpDay {
     let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
     if let Some(hours) = value["days"].get(day).and_then(Value::as_object) {
         for ips in hours.values().filter_map(Value::as_object) {
@@ -1238,7 +1292,7 @@ fn read_ip_day(day: &str) -> Vec<(String, u64, u64)> {
             }
         }
     }
-    let mut list: Vec<(String, u64, u64)> = totals
+    let mut list: IpDay = totals
         .into_iter()
         .map(|(ip, (rx, tx))| (ip, rx, tx))
         .filter(|(_, rx, tx)| rx + tx > 0)
@@ -1834,6 +1888,31 @@ mod tests {
         // « Autre » vient du total toutes interfaces (150/50) moins les apps.
         assert_eq!((aggregate.other_rx, aggregate.other_tx), (50, 0));
         assert_eq!(aggregate.covered, 2);
+    }
+
+    #[test]
+    #[ignore = "mesure locale : lit de vrais fichiers d'état"]
+    fn measure_collection_pages() {
+        let views = [
+            ("apercu", View::default()),
+            ("appareils", View { page: "appareils".to_string(), ..Default::default() }),
+            ("tranche 3 h", View { selected_bin: Some(0), ..Default::default() }),
+        ];
+        let cycles = 5;
+        for (label, view) in views {
+            let mut durations = Vec::new();
+            for _ in 0..cycles {
+                let start = Instant::now();
+                let _ = collect(&view);
+                durations.push(start.elapsed());
+            }
+            let warm: u128 = durations[1..].iter().map(|d| d.as_millis()).sum();
+            println!(
+                "{label} : {:?} ms (cycle à chaud {:.1} ms)",
+                durations.iter().map(|d| d.as_millis()).collect::<Vec<_>>(),
+                warm as f64 / (cycles - 1) as f64
+            );
+        }
     }
 
     #[test]
