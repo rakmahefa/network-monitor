@@ -33,12 +33,20 @@ class ContractError(ValueError):
     """Document absent, illisible ou d'une version inconnue."""
 
 
-def atomic_write(path, doc):
-    """Écrit un document JSON complet, puis le met en place d'un seul geste."""
+def atomic_write(path, doc, compact=False):
+    """Écrit un document JSON complet, puis le met en place d'un seul geste.
+
+    `compact=True` retire l'indentation et les espaces superflus, pour les gros
+    documents machine relus par l'interface (`traffic.json`, `app-hours.json`,
+    `ip-hours.json`). Les documents lisibles/éditables gardent l'indentation.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+    if compact:
+        text = json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n"
+    else:
+        text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
     with tmp.open("w", encoding="utf-8") as handle:
         handle.write(text)
         handle.flush()
