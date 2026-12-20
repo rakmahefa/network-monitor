@@ -139,6 +139,7 @@ object AppBuckets {
             val duration = bucket.endMs - bucket.startMs
             if (duration <= 0L) continue
             if (bucket.rx < 0L || bucket.tx < 0L) continue
+            if (bucket.rx == 0L && bucket.tx == 0L) continue
             val effectiveEnd = if (bucket.endMs > nowMs) nowMs else bucket.endMs
             val effectiveDuration = effectiveEnd - bucket.startMs
             if (effectiveDuration <= 0L) continue

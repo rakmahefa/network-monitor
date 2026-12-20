@@ -29,4 +29,5 @@ android {
 
 dependencies {
     // SDK Android + org.json uniquement : aucune dépendance AndroidX.
+    testImplementation("junit:junit:4.13.2")
 }

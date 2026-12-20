@@ -12,6 +12,8 @@ l'APK (validation finale dans la CI). Voir [`../ANDROID.md`](../ANDROID.md).
   actions ;
 - [`COLLECTE.md`](COLLECTE.md) — sources de données Android, attribution
   réseau et limites ;
-- [`CI.md`](CI.md) — job GitHub Actions et construction de l'APK.
+- [`CI.md`](CI.md) — job GitHub Actions et construction de l'APK ;
+- [`VALIDATION.md`](VALIDATION.md) — matrice de validation sur appareil et
+  vérifications locales.
 
 Vue d'ensemble : [`../ANDROID.md`](../ANDROID.md).

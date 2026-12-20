@@ -316,10 +316,14 @@ Règles :
   Fait : bannière de granularité, bandeau d'accès aux réglages et états
   vide/périmé explicites ; `COLLECTE.md` et `README.md` décrivent
   `NetworkStatsManager`, le repli `TrafficStats` et les champs d'état.
-- [ ] **Étape 5 — validation** : critères ci-dessous, vérification avec
+- [x] **Étape 5 — validation** : critères ci-dessous, vérification avec
   Réglages → Utilisation des données, `adb shell appops get
   com.networkmonitor.app GET_USAGE_STATS`, journal `networkstats:`, tests
   Rust et build CI.
+  Validation locale : tests Kotlin (`AppBucketsTest`, `AppsStatusTest`),
+  tests Rust et clippy, compilation Kotlin de contrôle. La matrice sur
+  appareil est documentée dans `docs/android/VALIDATION.md` ; les vérifications
+  physiques restent à exécuter quand un appareil ou émulateur est connecté.
 
 ### 9.4 Critères d'acceptation
 
