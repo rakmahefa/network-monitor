@@ -215,6 +215,10 @@ class TrafficModel {
     val hours = TreeMap<String, MutableMap<Triple<String, String, String>, TrafficFact>>()
     val days = TreeMap<String, MutableMap<Triple<String, String, String>, TrafficFact>>()
 
+    /** Incrémenté à chaque mutation, pour ne recalculer les dérivés que si besoin. */
+    internal var revision: Long = 0L
+        private set
+
     fun load(from: TrafficStore) {
         hours.clear()
         days.clear()
@@ -228,6 +232,7 @@ class TrafficModel {
             for (fact in bucket.facts) target[Triple(fact.app, fact.network, fact.iface)] = fact
             days[bucket.key] = target
         }
+        revision++
     }
 
     fun add(app: String, network: String, iface: String, rx: Long, tx: Long, momentMs: Long) {
@@ -247,6 +252,7 @@ class TrafficModel {
                 TrafficFact(cleanApp, cleanNetwork, cleanIface, existing.rx + rx, existing.tx + tx)
             }
         }
+        revision++
     }
 
     fun prune(today: String) {
@@ -256,19 +262,18 @@ class TrafficModel {
         for (key in oldHours) hours.remove(key)
         val oldDays = days.keys.filter { it < cutoff }
         for (key in oldDays) days.remove(key)
+        if (oldHours.isNotEmpty() || oldDays.isNotEmpty()) revision++
     }
 
     fun toStore(): TrafficStore {
+        // L'ordre des faits n'est jamais utilisé par les agrégats ; `toJsonObject`
+        // trie explicitement à l'écriture. Trier ici coûtait l'essentiel du snapshot.
         val hourBuckets = hours.entries.map { (key, cells) ->
-            TrafficBucket(key, cells.values.sortedWith(
-                compareBy<TrafficFact> { it.app }.thenBy { it.network }.thenBy { it.iface }
-            ))
-        }.sortedBy { it.key }
+            TrafficBucket(key, cells.values.toList())
+        }
         val dayBuckets = days.entries.map { (key, cells) ->
-            TrafficBucket(key, cells.values.sortedWith(
-                compareBy<TrafficFact> { it.app }.thenBy { it.network }.thenBy { it.iface }
-            ))
-        }.sortedBy { it.key }
+            TrafficBucket(key, cells.values.toList())
+        }
         return TrafficStore(hourBuckets, dayBuckets, "")
     }
 
