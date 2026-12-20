@@ -866,6 +866,8 @@ fn App() -> Element {
     };
     let iface_button_label = if ssid_on {
         format!("Wi‑Fi · {}", snapshot.ssid_name)
+    } else if !snapshot.iface_selected {
+        "Toutes les interfaces".to_string()
     } else {
         iface_display(&snapshot.iface)
     };
