@@ -43,6 +43,10 @@ data class BucketAttribution(
     val typeDayTotals: Map<Int, Map<String, Pair<Long, Long>>> = emptyMap(),
     /** Totaux par type de réseau, puis par jour et par heure. */
     val typeHourTotals: Map<Int, Map<String, Map<Int, Pair<Long, Long>>>> = emptyMap(),
+    /** Totaux par type de réseau, par jour et par UID. */
+    val typeAppDays: Map<Int, Map<String, Map<Int, Pair<Long, Long>>>> = emptyMap(),
+    /** Totaux par type de réseau, par jour, par heure et par UID. */
+    val typeAppHours: Map<Int, Map<String, Map<Int, Map<Int, Pair<Long, Long>>>>> = emptyMap(),
 )
 
 /**
@@ -145,6 +149,8 @@ object AppBuckets {
         val hourTotals = HashMap<String, MutableMap<Int, Pair<Long, Long>>>()
         val typeDayTotals = HashMap<Int, MutableMap<String, Pair<Long, Long>>>()
         val typeHourTotals = HashMap<Int, MutableMap<String, MutableMap<Int, Pair<Long, Long>>>>()
+        val typeAppDays = HashMap<Int, MutableMap<String, MutableMap<Int, Pair<Long, Long>>>>()
+        val typeAppHours = HashMap<Int, MutableMap<String, MutableMap<Int, MutableMap<Int, Pair<Long, Long>>>>>()
         var longest = 0L
         var counted = 0
         for (bucket in buckets) {
@@ -177,6 +183,11 @@ object AppBuckets {
                     addDayHourTotal(hourTotals, day, hour, rx, tx)
                     addTotal(typeDayTotals.getOrPut(bucket.networkType) { HashMap() }, day, rx, tx)
                     addTypeHourTotal(typeHourTotals.getOrPut(bucket.networkType) { HashMap() }, day, hour, rx, tx)
+                    val typeDays = typeAppDays.getOrPut(bucket.networkType) { HashMap() }
+                    add(typeDays.getOrPut(day) { HashMap() }, bucket.uid, rx, tx)
+                    val typeHours = typeAppHours.getOrPut(bucket.networkType) { HashMap() }
+                    val typeDayHours = typeHours.getOrPut(day) { HashMap() }
+                    add(typeDayHours.getOrPut(hour) { HashMap() }, bucket.uid, rx, tx)
                 }
                 cursor = next
             }
@@ -198,6 +209,8 @@ object AppBuckets {
             hourTotals = hourTotals,
             typeDayTotals = typeDayTotals,
             typeHourTotals = typeHourTotals,
+            typeAppDays = typeAppDays,
+            typeAppHours = typeAppHours,
         )
     }
 

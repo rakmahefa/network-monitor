@@ -255,6 +255,58 @@ class TrafficModel {
         revision++
     }
 
+    /**
+     * Remplace intégralement les jours couverts (et leurs heures) par des faits
+     * issus des buckets `NetworkStats`. Les jours hors fenêtre restent intacts.
+     */
+    fun replaceDays(
+        coveredDays: Set<String>,
+        dayFacts: Map<String, List<TrafficFact>>,
+        hourFacts: Map<String, List<TrafficFact>>,
+    ) {
+        var changed = false
+        for (day in coveredDays) {
+            if (days.remove(day) != null) changed = true
+            val prefix = "$day" + "T"
+            val oldHours = hours.keys.filter { it.startsWith(prefix) }
+            for (key in oldHours) {
+                hours.remove(key)
+                changed = true
+            }
+        }
+        for ((day, facts) in dayFacts) {
+            val target = HashMap<Triple<String, String, String>, TrafficFact>()
+            for (fact in facts) mergeFact(target, fact)
+            if (target.isNotEmpty()) {
+                days[day] = target
+                changed = true
+            }
+        }
+        for ((hourKey, facts) in hourFacts) {
+            val target = HashMap<Triple<String, String, String>, TrafficFact>()
+            for (fact in facts) mergeFact(target, fact)
+            if (target.isNotEmpty()) {
+                hours[hourKey] = target
+                changed = true
+            }
+        }
+        if (changed) revision++
+    }
+
+    private fun mergeFact(
+        target: MutableMap<Triple<String, String, String>, TrafficFact>,
+        fact: TrafficFact,
+    ) {
+        if (fact.rx <= 0L && fact.tx <= 0L) return
+        val key = Triple(fact.app, fact.network, fact.iface)
+        val existing = target[key]
+        target[key] = if (existing == null) {
+            fact
+        } else {
+            TrafficFact(fact.app, fact.network, fact.iface, existing.rx + fact.rx, existing.tx + fact.tx)
+        }
+    }
+
     fun prune(today: String) {
         val base = CalendarUtil.parseDay(today) ?: return
         val cutoff = CalendarUtil.formatDay(base - (TrafficStore.KEEP_DAYS - 1).toLong())

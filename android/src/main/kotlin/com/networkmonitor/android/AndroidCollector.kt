@@ -51,6 +51,9 @@ private data class AppBucketCache(
     /** Totaux absolus par type de réseau (Wi-Fi / mobile), jour et heure. */
     val typeDays: Map<Int, Map<String, Pair<Long, Long>>>,
     val typeHours: Map<Int, Map<String, Map<Int, Pair<Long, Long>>>>,
+    /** Applications par type de réseau, jour et heure (UID déjà résolus). */
+    val typeAppDays: Map<Int, Map<String, Map<String, Pair<Long, Long>>>>,
+    val typeAppHours: Map<Int, Map<String, Map<Int, Map<String, Pair<Long, Long>>>>>,
 )
 
 /**
@@ -560,6 +563,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 hours = hours,
                 typeDays = attribution.typeDayTotals,
                 typeHours = attribution.typeHourTotals,
+                typeAppDays = resolveTypeAppDays(attribution.typeAppDays, names),
+                typeAppHours = resolveTypeAppHours(attribution.typeAppHours, names),
             )
             val doneMs = System.currentTimeMillis()
             var installed = false
@@ -675,14 +680,39 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         return out
     }
 
+    private fun resolveTypeAppDays(
+        source: Map<Int, Map<String, Map<Int, Pair<Long, Long>>>>,
+        names: Map<Int, String>,
+    ): Map<Int, Map<String, Map<String, Pair<Long, Long>>>> {
+        val out = HashMap<Int, Map<String, Map<String, Pair<Long, Long>>>>()
+        for ((type, days) in source) out[type] = resolveBucketDays(days, names)
+        return out
+    }
+
+    private fun resolveTypeAppHours(
+        source: Map<Int, Map<String, Map<Int, Map<Int, Pair<Long, Long>>>>>,
+        names: Map<Int, String>,
+    ): Map<Int, Map<String, Map<Int, Map<String, Pair<Long, Long>>>>> {
+        val out = HashMap<Int, Map<String, Map<Int, Map<String, Pair<Long, Long>>>>>()
+        for ((type, hours) in source) out[type] = resolveBucketHours(hours, names)
+        return out
+    }
+
     /**
      * Remplace les données de la journée par celles des buckets. On n'additionne
      * jamais : un recalcul complet reste idempotent après redémarrage.
+     *
+     * Retourne vrai quand un nouveau cache a été appliqué (pour forcer la
+     * réécriture immédiate des contrats dérivés).
      */
-    private fun applyAppBuckets(today: String) {
-        val cache = synchronized(bucketLock) { bucketState.cache } ?: return
-        if (cache.day != today) return
-        if (cache.fetchedAtMs <= appBucketAppliedMs) return
+    private fun applyAppBuckets(
+        today: String,
+        state: NetworkState,
+        knownInterfaces: Collection<String>,
+    ): Boolean {
+        val cache = synchronized(bucketLock) { bucketState.cache } ?: return false
+        if (cache.day != today) return false
+        if (cache.fetchedAtMs <= appBucketAppliedMs) return false
         val dayApps: Map<String, Pair<Long, Long>> = cache.days[today] ?: emptyMap()
         totalsApps = LinkedHashMap(dayApps)
         totalsSource = "networkstats"
@@ -698,7 +728,138 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             if (day == today) continue
             archiveNamedDay(day, apps)
         }
+        val model = trafficModel
+        if (model != null) {
+            applyBucketTraffic(model, cache, today, state, knownInterfaces)
+        }
         appBucketAppliedMs = cache.fetchedAtMs
+        return true
+    }
+
+    /**
+     * Reconstruit les faits `traffic.json` des jours couverts par les buckets.
+     *
+     * Les buckets ne distinguent que Wi-Fi et mobile : le Wi-Fi est rattaché au
+     * SSID courant s'il est connu, sinon à « SSID masqué ». Le reliquat non
+     * résolu (UID système, applications inconnues) devient « Non attribué ».
+     */
+    @Suppress("DEPRECATION")
+    private fun applyBucketTraffic(
+        model: TrafficModel,
+        cache: AppBucketCache,
+        today: String,
+        state: NetworkState,
+        knownInterfaces: Collection<String>,
+    ) {
+        val seen = loadSeenInterfaces()
+        val candidates = LinkedHashSet<String>()
+        candidates.addAll(knownInterfaces)
+        candidates.addAll(seen.keys)
+        if (state.activeIface.isNotEmpty()) candidates.add(state.activeIface)
+        if (state.wifiIface.isNotEmpty()) candidates.add(state.wifiIface)
+        val wifiIface = when {
+            state.wifiIface.isNotEmpty() -> state.wifiIface
+            state.activeIface.isNotEmpty() &&
+                (state.transport == NetworkCapabilities.TRANSPORT_WIFI || NetworkUtil.isWifiName(state.activeIface)) ->
+                state.activeIface
+            else -> candidates.firstOrNull {
+                NetworkUtil.isWifiName(it) ||
+                    seen[it] == SsidTraffic.SSID_MASQUE ||
+                    (state.ssid.isNotEmpty() && seen[it] == state.ssid)
+            } ?: ""
+        }
+        val mobileIface = when {
+            state.activeIface.isNotEmpty() &&
+                (state.transport == NetworkCapabilities.TRANSPORT_CELLULAR || NetworkUtil.isMobileName(state.activeIface)) ->
+                state.activeIface
+            else -> candidates.firstOrNull {
+                NetworkUtil.isMobileName(it) || seen[it] == SsidTraffic.DONNEES_MOBILES
+            } ?: ""
+        }
+        val wifiNetwork = if (
+            state.ssid.isNotEmpty() &&
+            wifiIface.isNotEmpty() &&
+            wifiIface == state.wifiIface
+        ) {
+            state.ssid
+        } else {
+            SsidTraffic.SSID_MASQUE
+        }
+
+        val covered = LinkedHashSet<String>()
+        covered.add(today)
+        CalendarUtil.addDays(today, -1L)?.let { covered.add(it) }
+        for (byDay in cache.typeDays.values) covered.addAll(byDay.keys)
+        for (byDay in cache.typeAppDays.values) covered.addAll(byDay.keys)
+
+        val dayFacts = HashMap<String, MutableList<TrafficFact>>()
+        val hourFacts = HashMap<String, MutableList<TrafficFact>>()
+
+        fun addDay(day: String, fact: TrafficFact) {
+            dayFacts.getOrPut(day) { ArrayList() }.add(fact)
+        }
+
+        fun addHour(hourKey: String, fact: TrafficFact) {
+            hourFacts.getOrPut(hourKey) { ArrayList() }.add(fact)
+        }
+
+        for ((type, days) in cache.typeDays) {
+            val iface = when (type) {
+                ConnectivityManager.TYPE_WIFI -> wifiIface
+                ConnectivityManager.TYPE_MOBILE -> mobileIface
+                else -> ""
+            }
+            val network = when (type) {
+                ConnectivityManager.TYPE_WIFI -> wifiNetwork
+                ConnectivityManager.TYPE_MOBILE -> SsidTraffic.DONNEES_MOBILES
+                else -> SsidTraffic.HORS_WIFI
+            }
+            val appDaysByDay = cache.typeAppDays[type] ?: emptyMap()
+            for ((day, total) in days) {
+                val apps = appDaysByDay[day] ?: emptyMap()
+                var appRx = 0L
+                var appTx = 0L
+                for ((name, value) in apps) {
+                    if (value.first + value.second <= 0L) continue
+                    addDay(day, TrafficFact(name, network, iface, value.first, value.second))
+                    appRx += value.first
+                    appTx += value.second
+                }
+                val restRx = max(total.first - appRx, 0L)
+                val restTx = max(total.second - appTx, 0L)
+                if (restRx + restTx > 0L) {
+                    addDay(day, TrafficFact(TrafficStore.APP_OTHER, network, iface, restRx, restTx))
+                }
+            }
+
+            val hourTotals = cache.typeHours[type] ?: emptyMap()
+            val appHoursByDay = cache.typeAppHours[type] ?: emptyMap()
+            val daysWithHours = (hourTotals.keys + appHoursByDay.keys).toSet()
+            for (day in daysWithHours) {
+                val totalsByHour = hourTotals[day] ?: emptyMap()
+                val appsByHour = appHoursByDay[day] ?: emptyMap()
+                val hours = (totalsByHour.keys + appsByHour.keys).toSet()
+                for (hour in hours) {
+                    val total = totalsByHour[hour] ?: Pair(0L, 0L)
+                    val apps = appsByHour[hour] ?: emptyMap()
+                    val hourKey = CalendarUtil.hourKey(day, hour)
+                    var appRx = 0L
+                    var appTx = 0L
+                    for ((name, value) in apps) {
+                        if (value.first + value.second <= 0L) continue
+                        addHour(hourKey, TrafficFact(name, network, iface, value.first, value.second))
+                        appRx += value.first
+                        appTx += value.second
+                    }
+                    val restRx = max(total.first - appRx, 0L)
+                    val restTx = max(total.second - appTx, 0L)
+                    if (restRx + restTx > 0L) {
+                        addHour(hourKey, TrafficFact(TrafficStore.APP_OTHER, network, iface, restRx, restTx))
+                    }
+                }
+            }
+        }
+        model.replaceDays(covered, dayFacts, hourFacts)
     }
 
     private fun mutableHours(
@@ -821,7 +982,15 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
 
         // 2 bis. Applications par buckets NetworkStats.
         refreshAppBuckets(today, nowWall, usageAccessGranted)
-        applyAppBuckets(today)
+        val bucketApplied = applyAppBuckets(today, state, counters.keys)
+        if (bucketApplied) {
+            // Les contrats dérivés (traffic.json, quota, SSID) doivent suivre
+            // immédiatement le nouveau cache de buckets.
+            lastHoursSaveMs = 0L
+            lastTrafficSaveMs = 0L
+            lastSsidSaveMs = 0L
+            lastQuotaSaveMs = 0L
+        }
         val bucket = synchronized(bucketLock) { bucketState }
         val cache = bucket.cache
         val bucketActive = cache?.day == today || totalsSource == "networkstats"
@@ -871,8 +1040,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         for ((name, delta) in appDeltas) {
             val total = delta.first + delta.second
             if (total <= 0L) continue
-            model.add(name, activeNetwork, activeIface, delta.first, delta.second, nowWall)
             if (!bucketActive) {
+                model.add(name, activeNetwork, activeIface, delta.first, delta.second, nowWall)
                 val previous = totalsApps[name] ?: Pair(0L, 0L)
                 totalsApps[name] = Pair(previous.first + delta.first, previous.second + delta.second)
                 totalsSource = "trafficstats"
@@ -937,18 +1106,20 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
 
         // 4. Reste par interface, puis cellules « Non attribué ».
-        for ((name, delta) in deltaBytes) {
-            if (delta.first + delta.second == 0L) continue
-            val network = if (name == activeIface) {
-                activeNetwork
-            } else {
-                NetworkUtil.labelFor(name, state)
-            }
-            val budget = appBytesByNetIface[Pair(network, name)] ?: Pair(0L, 0L)
-            val restRx = delta.first - min(delta.first, budget.first)
-            val restTx = delta.second - min(delta.second, budget.second)
-            if (restRx + restTx > 0L) {
-                model.add(TrafficStore.APP_OTHER, network, name, restRx, restTx, nowWall)
+        if (!bucketActive) {
+            for ((name, delta) in deltaBytes) {
+                if (delta.first + delta.second == 0L) continue
+                val network = if (name == activeIface) {
+                    activeNetwork
+                } else {
+                    NetworkUtil.labelFor(name, state)
+                }
+                val budget = appBytesByNetIface[Pair(network, name)] ?: Pair(0L, 0L)
+                val restRx = delta.first - min(delta.first, budget.first)
+                val restTx = delta.second - min(delta.second, budget.second)
+                if (restRx + restTx > 0L) {
+                    model.add(TrafficStore.APP_OTHER, network, name, restRx, restTx, nowWall)
+                }
             }
         }
 

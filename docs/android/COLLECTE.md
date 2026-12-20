@@ -138,6 +138,16 @@ l'Aperçu (`wifi_ssid_labels`).
   `day`, `start_rx`, `start_tx`, `since` et `apps` ;
 - `app-days.json` : archive des jours précédents (version 1, champ `days`).
 
+Quand les buckets `NetworkStats` sont disponibles, les faits des jours couverts
+(veille et jour courant) sont reconstruits à partir de ces buckets, avec un
+reliquat « Non attribué » pour les UID non résolus. Les octets Wi-Fi sont
+rattachés au SSID courant s'il est connu, sinon à `SSID masqué` ; les octets
+mobiles à `Données mobiles`. Les deltas temps réel ne sont pas ajoutés par
+dessus ces jours : `traffic.json`, le quota et `ssid.json` partagent ainsi les
+mêmes totaux complets que l'Aperçu et la liste des applications, au lieu de ne
+compter que le trafic depuis le lancement. Sans accès aux buckets, le repli
+temps réel reste utilisé.
+
 Une sauvegarde est faite au maximum toutes les 30 s (et à la sortie quand
 l'application le permet), avec écriture atomique. Un compteur négatif (reset
 au redémarrage) est traité comme zéro : aucun octet négatif n'est écrit.
@@ -163,14 +173,18 @@ d'octets, il est remplacé par `events.old.jsonl` avant la prochaine
 Le SSID courant et l'interface Wi-Fi sont lus via `ConnectivityManager` /
 `WifiManager`. Un changement de SSID ou d'interface réinitialise la session
 `current` (`since`, `rx`, `tx` à zéro). Les jours de `ssid.json` sont dérivés
-des jours du magasin `traffic.json`, puis les périodes `day`, `week` et
-`month` sont recalculées pour la date locale courante. Les jours de plus de
-30 jours sont retirés.
+des jours du magasin `traffic.json` (alimentés par les buckets NetworkStats
+quand ils sont disponibles), puis les périodes `day`, `week` et `month` sont
+recalculées pour la date locale courante. Les jours de plus de 30 jours sont
+retirés. Les buckets ne donnant pas le SSID, le trafic Wi-Fi antérieur à un
+changement de réseau ne peut pas être ventilé entre plusieurs SSID : il est
+rattaché au SSID courant ou à `SSID masqué`.
 
 ### Volume de données
 
 Le quota utilise les jours du magasin `traffic.json` comme équivalent local
-des jours `vnstat` :
+des jours `vnstat` (alimentés par les buckets NetworkStats pour la veille et le
+jour courant quand ils sont disponibles) :
 
 - somme `rx + tx` des jours dans `[start, end]` ;
 - filtre optionnel sur `interface` ;

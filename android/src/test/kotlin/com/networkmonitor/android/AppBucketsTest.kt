@@ -180,5 +180,17 @@ class AppBucketsTest {
             Pair(500L, 50L),
             result.typeHourTotals[mobile]?.get(day)?.get(10),
         )
+        assertEquals(
+            mapOf(10001 to Pair(1000L, 100L)),
+            result.typeAppDays[android.net.ConnectivityManager.TYPE_WIFI]?.get(day),
+        )
+        assertEquals(
+            mapOf(10002 to Pair(500L, 50L)),
+            result.typeAppDays[mobile]?.get(day),
+        )
+        assertEquals(
+            mapOf(10002 to Pair(500L, 50L)),
+            result.typeAppHours[mobile]?.get(day)?.get(10),
+        )
     }
 }
