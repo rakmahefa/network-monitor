@@ -27,6 +27,7 @@ ANDROID_HOME=/usr/local/lib/android/sdk
 ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
 ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
 ANDROID_NDK_ROOT=$ANDROID_NDK_HOME
+GRADLE_OPTS=-Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000
 ```
 
 ### Étapes
@@ -40,12 +41,28 @@ ANDROID_NDK_ROOT=$ANDROID_NDK_HOME
 5. Cache Cargo via `Swatinem/rust-cache@v2` (workspace
    `network-monitor-ui`).
 6. Installation de `cargo-ndk` et de `dx` v0.7.10.
-7. Construction de l'APK release pour arm64 :
+7. Cache des dépendances Gradle via `actions/cache@v4` (clé
+   `gradle-${{ runner.os }}-${{ hashFiles('network-monitor-ui/Cargo.lock', 'android/build.gradle.kts') }}`,
+   chemins `~/.gradle/caches/modules-2`, `~/.gradle/caches/jars-9`,
+   `~/.gradle/wrapper`). Il évite de retélécharger Maven Central à chaque run.
+8. Construction de l'APK release pour arm64, avec réessai borné (3 tentatives)
+   pour absorber les `429`/timeouts transitoires du dépôt Maven :
 
 ```bash
 cd network-monitor-ui
-dx build --platform android --release --target aarch64-linux-android
+for attempt in 1 2 3; do
+  if dx build --platform android --release --target aarch64-linux-android; then
+    break
+  fi
+  [ "$attempt" = 3 ] && exit 1
+  echo "::warning::tentative $attempt échouée, nouvel essai"
+  sleep $((attempt * 20))
+done
 ```
+
+`GRADLE_OPTS` ajoute aussi des réessais côté Gradle
+(`-Dorg.gradle.internal.repository.max.retries=5`,
+`-Dorg.gradle.internal.repository.initial.backoff=1000`).
 
 `dx` génère le projet Gradle Android, copie le module `android/` dans
 `plugins/networkmonitorplugin`, ajoute la dépendance Gradle et invoque
@@ -58,7 +75,7 @@ refuse ensuite de s'installer sur un téléphone ARM. L'APK est écrit dans
 `target/dx/network-monitor/release/android/app/app/build/outputs/apk/debug/app-debug.apk`
 (un dossier `app` dans le dossier `app` du projet Gradle généré).
 
-8. Publication de l'artefact :
+9. Publication de l'artefact :
 
 ```yaml
 - uses: actions/upload-artifact@v4

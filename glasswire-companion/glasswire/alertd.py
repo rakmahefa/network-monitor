@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import lan, live, prefs, sockets, ssid_traffic, traffic_store
+from . import lan, live, prefs, sockets, ssid_traffic, traffic_store, writer
 from .netstats import RateSampler
 from .store import Store
 from .util import fmt_bytes, fmt_rate, now_iso
@@ -189,6 +189,7 @@ class AlertDaemon:
         self._known = cfg.load_known_apps()
         self._seeded = self._known is not None
         self._known = self._known or {}
+        self._writer = writer.Writer()
         self._store = Store()
         self._started = time.monotonic()
         self._last_spike = 0.0
@@ -205,7 +206,7 @@ class AlertDaemon:
         self._app_pending = {}
         self._app_live_pending = {}
         self._app_live_elapsed = 0.0
-        self._traffic_tracker = traffic_store.TrafficTracker()
+        self._traffic_tracker = traffic_store.TrafficTracker(writer=self._writer)
 
     def _file_mtime(self):
         try:
@@ -276,8 +277,6 @@ class AlertDaemon:
             self._store.add(name, inbound, outbound)
         for address, (inbound, outbound) in (by_address or {}).items():
             self._store.add_ip(address, inbound, outbound)
-        if window or by_address:
-            self._store.save()
         if not self.alerts.get("notify_new_apps", True):
             return
         with self._lock:
@@ -347,6 +346,10 @@ class AlertDaemon:
                 apps=app_cells,
                 moment=time.time(),
             )
+
+        # Persistance demandée depuis le fil principal : le fil d'échantillonnage
+        # ne fait que du calcul mémoire, l'écriture disque va au fil d'écriture.
+        self._store.save(writer=self._writer)
 
         if not self.alerts.get("enabled", True):
             return
@@ -424,6 +427,9 @@ class AlertDaemon:
             print(f"{now_iso()}  {message}", flush=True)
 
     def run(self, duration=None):
+        # vnstat (sous-processus jusqu'à 10 s) résolu une seule fois, avant que
+        # le fil d'échantillonnage ne démarre.
+        self._store.prime_start()
         reader = SocketTrafficReader(self.on_window, self._interface_for_local)
         reader.start()
         self._log("démon d'alertes démarré")
@@ -438,11 +444,14 @@ class AlertDaemon:
             pass
         finally:
             reader.stop()
+            reader.join()
             self._ssid_recorder.flush()
             self._ssid_tracker.flush()
             self._traffic_tracker.flush()
-            self._store.flush()
+            self._store.flush(writer=self._writer)
             prefs.publish_quota(self.config)
+            # Vide la file et attend les écritures en cours avant de rendre la main.
+            self._writer.close()
             self._log("démon d'alertes arrêté")
 
 

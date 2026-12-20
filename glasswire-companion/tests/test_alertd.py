@@ -1,9 +1,11 @@
 import tempfile
+import threading
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
-from glasswire import alertd, lan, sockets, traffic_store
+from glasswire import alertd, contract, lan, sockets, store as store_mod, traffic_store, writer
 
 
 class AppNetworkAttributionTests(unittest.TestCase):
@@ -62,6 +64,98 @@ ESTAB 0 0 10.0.0.20:40001 203.0.113.11:443 users:(\"firefox\",pid=1,fd=4) ino:11
                 {"app": "firefox", "network": "Maison 5G", "iface": "wlan0", "rx": 120, "tx": 20},
             ],
         )
+
+
+class _RecordingStore:
+    """Store minimal : enregistre les ajouts et interdit toute écriture."""
+
+    def __init__(self):
+        self.added = []
+        self.ips = []
+
+    def add(self, name, rx, tx):
+        self.added.append((name, rx, tx))
+
+    def add_ip(self, address, rx, tx):
+        self.ips.append((address, rx, tx))
+
+    def save(self, *args, **kwargs):
+        raise AssertionError("on_window ne doit pas persister")
+
+
+class DeferredWriteTests(unittest.TestCase):
+    def test_on_window_never_persists(self):
+        fake = _RecordingStore()
+        with (
+            mock.patch.object(alertd, "Store", return_value=fake),
+            mock.patch.object(alertd.prefs, "publish_tracking"),
+            mock.patch.object(alertd.prefs, "publish_quota"),
+            mock.patch.object(alertd.lan, "current_ssid", return_value=("Maison 5G", "wlan0")),
+            mock.patch.object(alertd.lan, "wireless_interfaces", return_value=["wlan0"]),
+            mock.patch.object(alertd.lan, "interface_addresses", return_value={}),
+        ):
+            daemon = alertd.AlertDaemon(dry_run=True)
+            try:
+                daemon.on_window(
+                    {"firefox": (100, 10)},
+                    {"203.0.113.5": (10, 1)},
+                    {("firefox", "wlan0"): (100, 10)},
+                    1.0,
+                )
+            finally:
+                daemon._writer.close()
+        self.assertEqual(fake.added, [("firefox", 100, 10)])
+        self.assertEqual(fake.ips, [("203.0.113.5", 10, 1)])
+
+    def test_store_save_writer_runs_off_caller_thread(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            threads = []
+            real = contract.atomic_write
+
+            def spy(path, doc, compact=False):
+                threads.append(threading.current_thread().name)
+                return real(path, doc, compact=compact)
+
+            with (
+                mock.patch.object(store_mod, "TOTALS_FILE", base / "app-totals.json"),
+                mock.patch.object(store_mod, "DAYS_FILE", base / "app-days.json"),
+                mock.patch.object(contract, "atomic_write", side_effect=spy),
+            ):
+                store = store_mod.Store(
+                    hours_path=base / "app-hours.json",
+                    ips_path=base / "ip-hours.json",
+                )
+                store.start = (0, 0)
+                store.add("firefox", 10, 2)
+                state_writer = writer.Writer()
+                store.save(force_hours=True, writer=state_writer)
+                state_writer.close()
+
+            self.assertTrue((base / "app-hours.json").exists())
+            self.assertEqual(threads, ["state-writer"] * 3)
+
+    def test_traffic_tracker_writes_on_writer_thread(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "traffic.json"
+            threads = []
+            real = contract.atomic_write
+
+            def spy(write_path, doc, compact=False):
+                threads.append(threading.current_thread().name)
+                return real(write_path, doc, compact=compact)
+
+            with mock.patch.object(contract, "atomic_write", side_effect=spy):
+                state_writer = writer.Writer()
+                tracker = traffic_store.TrafficTracker(
+                    path=path, save_seconds=0.0, writer=state_writer
+                )
+                doc = tracker.record({"eth0": (10.0, 0.0)}, elapsed=1.0, force=True)
+                state_writer.close()
+
+            self.assertTrue(path.exists())
+            self.assertEqual(traffic_store.read(path), doc)
+            self.assertEqual(threads, ["state-writer"])
 
 
 if __name__ == "__main__":
