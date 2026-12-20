@@ -68,6 +68,17 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var lastSsidSaveMs = 0L
     private var lastDevicesWriteMs = 0L
 
+    private var storeCacheRevision = -1L
+    private var storeCache: TrafficStore? = null
+    private var ssidCacheRevision = -1L
+    private var ssidCacheToday = ""
+    private var ssidCacheCurrent: CurrentSsidState? = null
+    private var ssidCacheDoc: JSONObject? = null
+    private var quotaCacheRevision = -1L
+    private var quotaCacheToday = ""
+    private var quotaCacheKey = ""
+    private var quotaCacheDoc: JSONObject? = null
+
     private var appBucketCache: AppBucketCache? = null
     private var appBucketLastAttemptMs = 0L
     private var appBucketAppliedMs = 0L
@@ -824,10 +835,11 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         } else if (currentSsid.ssid.isNotEmpty()) {
             currentSsid = CurrentSsidState()
         }
-        val trafficStore = model.toStore()
-        val ssidDoc = SsidTraffic.buildDoc(trafficStore, currentSsid, today)
+        val trafficStore = cachedTrafficStore(model)
+        val ssidDoc = cachedSsidDoc(trafficStore, model, currentSsid, today)
         if (lastSsidSaveMs == 0L || nowElapsed - lastSsidSaveMs >= 30_000L || !store.ssidFile.exists()) {
             try {
+                ssidDoc.put("ts", Formatters.nowIso())
                 store.atomicWrite(store.ssidFile, ssidDoc)
             } catch (_: Throwable) {
             }
@@ -835,9 +847,11 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
 
         // 8. Quota.
-        val quotaDoc = Quota.compute(trafficStore, Quota.settingsFromConfig(config), today)
+        val quotaSettings = Quota.settingsFromConfig(config)
+        val quotaDoc = cachedQuotaDoc(trafficStore, model, quotaSettings, today)
         if (lastQuotaSaveMs == 0L || nowElapsed - lastQuotaSaveMs >= 30_000L || !store.quotaFile.exists()) {
             try {
+                quotaDoc.put("ts", Formatters.nowIso())
                 store.atomicWrite(store.quotaFile, quotaDoc)
             } catch (_: Throwable) {
             }
@@ -927,18 +941,15 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val periodTx = bins.sumOf { it.tx }
         val dateLabel = CalendarUtil.labelFromDate(shownDay)
 
+        val dayTotals = dayTotalsByDay(trafficStore, allDays, only)
+        val allDayTotals = dayTotals.all
         val dayUses = allDays.reversed().map { day ->
-            val sums = dayTotalsFor(trafficStore, day, only)
+            val sums = dayTotals.filtered[day] ?: Pair(0L, 0L)
             DayUse(day, CalendarUtil.labelFromDate(day), sums.first, sums.second)
-        }
-        val allDayTotals = HashMap<String, Pair<Long, Long>>()
-        for (day in allDays) {
-            val sums = dayTotalsFor(trafficStore, day, null)
-            allDayTotals[day] = sums
         }
 
         val months = buildMonths(trafficStore, only)
-        val globalMonths = buildMonths(trafficStore, null)
+        val globalMonths = if (only == null) months else buildMonths(trafficStore, null)
         val total12m = globalMonths.sumOf { it.rx + it.tx }
 
         val todayRx = max(deviceRx - baseRx, 0L)
@@ -1245,27 +1256,116 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private fun factsFor(facts: List<TrafficFact>, only: String?): List<TrafficFact> =
         if (only == null) facts else facts.filter { it.iface == only }
 
-    private fun dayTotalsFor(store: TrafficStore, day: String, only: String?): Pair<Long, Long> {
-        var rx = 0L
-        var tx = 0L
+    private data class DayTotals(
+        val all: Map<String, Pair<Long, Long>>,
+        val filtered: Map<String, Pair<Long, Long>>,
+    )
+
+    /** Un seul parcours de `store.hours` alimente les totaux globaux et filtrés. */
+    private fun dayTotalsByDay(store: TrafficStore, days: List<String>, only: String?): DayTotals {
+        val daysByKey = HashMap<String, TrafficBucket>(store.days.size * 2)
+        for (bucket in store.days) daysByKey[bucket.key] = bucket
+
+        val hoursAll = HashMap<String, LongArray>()
+        val hoursOnly = if (only == null) hoursAll else HashMap<String, LongArray>()
         for (bucket in store.hours) {
-            if (!bucket.key.startsWith(day + "T")) continue
-            for (fact in factsFor(bucket.facts, only)) {
-                rx += fact.rx
-                tx += fact.tx
-            }
-        }
-        if (rx + tx == 0L) {
-            for (bucket in store.days) {
-                if (bucket.key != day) continue
-                for (fact in factsFor(bucket.facts, only)) {
-                    rx += fact.rx
-                    tx += fact.tx
+            if (bucket.key.length < 11) continue
+            val day = bucket.key.substring(0, 10)
+            val all = hoursAll.getOrPut(day) { LongArray(2) }
+            val filtered = if (only == null) all else hoursOnly.getOrPut(day) { LongArray(2) }
+            for (fact in bucket.facts) {
+                all[0] += fact.rx
+                all[1] += fact.tx
+                if (only != null && fact.iface == only) {
+                    filtered[0] += fact.rx
+                    filtered[1] += fact.tx
                 }
             }
         }
-        return Pair(rx, tx)
+
+        fun totals(day: String, useFiltered: Boolean): Pair<Long, Long> {
+            val fromHours = if (useFiltered && only != null) hoursOnly[day] else hoursAll[day]
+            var rx = fromHours?.get(0) ?: 0L
+            var tx = fromHours?.get(1) ?: 0L
+            if (rx + tx == 0L) {
+                val bucket = daysByKey[day]
+                if (bucket != null) {
+                    for (fact in bucket.facts) {
+                        if (useFiltered && only != null && fact.iface != only) continue
+                        rx += fact.rx
+                        tx += fact.tx
+                    }
+                }
+            }
+            return Pair(rx, tx)
+        }
+
+        val all = HashMap<String, Pair<Long, Long>>(days.size * 2)
+        val filtered = HashMap<String, Pair<Long, Long>>(days.size * 2)
+        for (day in days) {
+            all[day] = totals(day, false)
+            filtered[day] = totals(day, true)
+        }
+        return DayTotals(all, filtered)
     }
+
+    private fun cachedTrafficStore(model: TrafficModel): TrafficStore {
+        val cached = storeCache
+        if (cached != null && storeCacheRevision == model.revision) return cached
+        val store = model.toStore()
+        storeCache = store
+        storeCacheRevision = model.revision
+        return store
+    }
+
+    private fun cachedSsidDoc(
+        trafficStore: TrafficStore,
+        model: TrafficModel,
+        current: CurrentSsidState,
+        today: String,
+    ): JSONObject {
+        val cached = ssidCacheDoc
+        if (cached != null &&
+            ssidCacheRevision == model.revision &&
+            ssidCacheToday == today &&
+            ssidCacheCurrent == current
+        ) {
+            return cached
+        }
+        val doc = SsidTraffic.buildDoc(trafficStore, current, today)
+        ssidCacheDoc = doc
+        ssidCacheRevision = model.revision
+        ssidCacheToday = today
+        ssidCacheCurrent = current.copy()
+        return doc
+    }
+
+    private fun cachedQuotaDoc(
+        trafficStore: TrafficStore,
+        model: TrafficModel,
+        settings: JSONObject,
+        today: String,
+    ): JSONObject {
+        val key = quotaFingerprint(settings)
+        val cached = quotaCacheDoc
+        if (cached != null &&
+            quotaCacheRevision == model.revision &&
+            quotaCacheToday == today &&
+            quotaCacheKey == key
+        ) {
+            return cached
+        }
+        val doc = Quota.compute(trafficStore, settings, today)
+        quotaCacheDoc = doc
+        quotaCacheRevision = model.revision
+        quotaCacheToday = today
+        quotaCacheKey = key
+        return doc
+    }
+
+    private fun quotaFingerprint(settings: JSONObject): String =
+        listOf("enabled", "bytes", "period", "start", "end", "interface")
+            .joinToString("|") { settings.raw(it)?.toString() ?: "" }
 
     private fun binsForDay(store: TrafficStore, day: String, only: String?): List<Bucket> {
         val bins = (0 until 8).map { Bucket(String.format(Locale.US, "%02dh", it * 3), 0L, 0L) }.toMutableList()
