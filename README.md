@@ -13,8 +13,9 @@ Il a deux parties :
 
 Cinq destinations :
 
-- **Aperçu** — graphique en huit tranches de 3 h, anneau du volume, colonnes
-  ↓ / ↑, débit TCP actuel en Ko/s à droite de chaque application, filtre par
+- **Aperçu** — graphique en huit tranches de 3 h (jour), 7 jours (semaine)
+  ou 12 mois, anneau du volume, colonnes ↓ / ↑, débit TCP actuel en Ko/s à
+  droite de chaque application, filtre par
   SSID avec vue « Aujourd'hui » en tranches de 3 h et vues journalières sur
   7 ou 30 jours ;
 - **Applications** — liste sur 1, 7 ou 30 jours et détail par application ;

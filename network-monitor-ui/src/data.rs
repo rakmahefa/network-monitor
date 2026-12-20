@@ -305,6 +305,9 @@ pub struct Snapshot {
     pub max_offset: i64,
     pub date_label: String,
     pub bins: Vec<Bucket>,
+    /// Sept jours consécutifs se terminant au jour affiché, du plus ancien au plus récent.
+    #[serde(default)]
+    pub week: Vec<Bucket>,
     pub months: Vec<Bucket>,
     pub period_rx: u64,
     pub period_tx: u64,
@@ -1019,6 +1022,28 @@ fn bins_for_day(points: &[HourPoint], day: &str) -> Vec<Bucket> {
     bins
 }
 
+/// Trafic des sept jours se terminant à `end_day` (du plus ancien au plus récent).
+fn week_for_day(points: &[HourPoint], end_day: &str) -> Vec<Bucket> {
+    let Some(end) = parse_day(end_day) else {
+        return Vec::new();
+    };
+    let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
+    for point in points {
+        let slot = totals.entry(point.0.clone()).or_insert((0, 0));
+        slot.0 += point.3;
+        slot.1 += point.4;
+    }
+    (0..7)
+        .rev()
+        .map(|offset| {
+            let day = format_day(end - offset);
+            let (rx, tx) = totals.get(&day).copied().unwrap_or((0, 0));
+            let label = format!("{}/{}", &day[8..10], &day[5..7]);
+            Bucket { label, rx, tx }
+        })
+        .collect()
+}
+
 /// Trafic par mois (12 derniers), agrégé sur toutes les interfaces.
 fn monthly(data: &Value, only: Option<&str>) -> Vec<Bucket> {
     let mut merged: HashMap<i64, (String, u64, u64)> = HashMap::new();
@@ -1474,6 +1499,12 @@ fn collect(view: &View) -> Snapshot {
         .cloned()
         .unwrap_or_default();
 
+    let week_end = if target.is_empty() {
+        today()
+    } else {
+        target.clone()
+    };
+    let week = week_for_day(&points, &week_end);
     let bins = bins_for_day(&points, &target);
     let period_rx = bins.iter().map(|bin| bin.rx).sum();
     let period_tx = bins.iter().map(|bin| bin.tx).sum();
@@ -1702,6 +1733,7 @@ fn collect(view: &View) -> Snapshot {
         max_offset,
         date_label,
         bins,
+        week,
         months,
         period_rx,
         period_tx,

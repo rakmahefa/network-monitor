@@ -1335,6 +1335,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             val sums = filteredDayTotals[day] ?: Pair(0L, 0L)
             DayUse(day, CalendarUtil.labelFromDate(day), sums.first, sums.second)
         }
+        val week = weekForDay(target, filteredDayTotals)
 
         val months = buildMonths(trafficStore, only, filteredOverrides)
         val globalMonths = if (only == null) {
@@ -1448,6 +1449,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("max_offset", maxOffset)
             .put("date_label", dateLabel)
             .put("bins", bucketsJson(bins))
+            .put("week", bucketsJson(week))
             .put("months", bucketsJson(months))
             .put("period_rx", periodRx)
             .put("period_tx", periodTx)
@@ -1843,6 +1845,22 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         return bins.mapIndexed { index, bucket -> bucket.copy(rx = rx[index], tx = tx[index]) }
     }
 
+    private fun weekForDay(
+        endDay: String,
+        totals: Map<String, Pair<Long, Long>>,
+    ): List<Bucket> {
+        val days = CalendarUtil.calendarWindow(endDay, 7).reversed()
+        return days.map { day ->
+            val value = totals[day] ?: Pair(0L, 0L)
+            val label = if (day.length >= 10) {
+                day.substring(8, 10) + "/" + day.substring(5, 7)
+            } else {
+                day
+            }
+            Bucket(label, value.first, value.second)
+        }
+    }
+
     private fun buildMonths(
         store: TrafficStore,
         only: String?,
@@ -2078,6 +2096,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("max_offset", 0L)
             .put("date_label", CalendarUtil.labelFromDate(today))
             .put("bins", JSONArray())
+            .put("week", JSONArray())
             .put("months", JSONArray())
             .put("period_rx", 0L)
             .put("period_tx", 0L)

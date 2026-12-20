@@ -363,7 +363,8 @@ fn App() -> Element {
     let handle = use_hook(data::spawn);
     let view = handle.view.clone();
     let mut snap = use_signal(|| Arc::new(Snapshot::default()));
-    let mut mode = use_signal(|| "Jour".to_string());
+    let mut mode = use_signal(|| "day".to_string());
+    let mut period_menu = use_signal(|| false);
     let mut iface_menu = use_signal(|| false);
     let mut ssid_chart_period = use_signal(|| "week".to_string());
     let mut ssid_period_menu = use_signal(|| false);
@@ -521,10 +522,12 @@ fn App() -> Element {
     let snapshot = snap();
     let ssid_on = snapshot.ssid_selected;
     let ssid_chart_mode = ssid_chart_period();
-    let month_mode = if ssid_on { ssid_chart_mode == "month" } else { mode() == "Mois" };
+    let mode_now = mode();
+    let week_mode = !ssid_on && mode_now == "week";
+    let month_mode = if ssid_on { ssid_chart_mode == "month" } else { mode_now == "month" };
     let ssid_today_on = ssid_on && ssid_chart_mode == "today";
     // Tranche de 3 h choisie : les chiffres affichés suivent cette tranche.
-    let slice_on = selected_bin().is_some() && ((!ssid_on && !month_mode) || ssid_today_on);
+    let slice_on = selected_bin().is_some() && ((!ssid_on && !month_mode && !week_mode) || ssid_today_on);
     // Échelle des barres : la plus grosse application ou « Autre ».
     let top_app = scale_for(&snapshot.apps, snapshot.other_total());
 
@@ -536,6 +539,8 @@ fn App() -> Element {
         }
     } else if month_mode {
         snapshot.months.clone()
+    } else if week_mode {
+        snapshot.week.clone()
     } else {
         snapshot.bins.clone()
     };
@@ -553,20 +558,20 @@ fn App() -> Element {
         } else {
             (snapshot.slice_rx, snapshot.slice_tx)
         }
-    } else if ssid_on {
+    } else if !ssid_on && !week_mode && !month_mode {
+        (snapshot.period_rx, snapshot.period_tx)
+    } else {
         (
             buckets.iter().map(|bucket| bucket.rx).sum::<u64>(),
             buckets.iter().map(|bucket| bucket.tx).sum::<u64>(),
         )
-    } else {
-        (snapshot.period_rx, snapshot.period_tx)
     };
-    let total = if ssid_on || slice_on {
+    let total = if ssid_on || slice_on || week_mode || month_mode {
         shown_rx + shown_tx
     } else {
         snapshot.period_total()
     };
-    // Total de la série affichée : part cohérente en jour comme en mois.
+    // Total de la série affichée : part cohérente en jour, semaine ou mois.
     let series_total = buckets_total(&buckets);
     // Une série masquée par la légende ne compte plus dans l'échelle.
     let rx_on = show_rx();
@@ -596,7 +601,7 @@ fn App() -> Element {
     let x_labels: Vec<String> = if buckets.is_empty() {
         vec!["—".to_string()]
     } else if !month_mode {
-        // Huit tranches fixes : chaque barre a son heure, l'axe ne bouge plus.
+        // Jour : huit tranches fixes ; semaine : un libellé par jour.
         buckets.iter().map(|bucket| time_label(&bucket.label)).collect()
     } else {
         // Mois : cinq étiquettes réparties sur la période.
@@ -646,6 +651,8 @@ fn App() -> Element {
         format!("SSID « {} » · {ssid_period_label}", snapshot.ssid_name)
     } else if month_mode {
         "mois affichés".to_string()
+    } else if week_mode {
+        "7 jours affichés".to_string()
     } else if slice_on {
         format!(
             "tranche {} · {} h mesurées sur 3",
@@ -831,6 +838,8 @@ fn App() -> Element {
                 "sur la période affichée"
             } else if month_mode {
                 "sur les mois affichés"
+            } else if week_mode {
+                "sur les 7 jours affichés"
             } else {
                 "du jour"
             };
@@ -878,7 +887,16 @@ fn App() -> Element {
             _ => "7 jours".to_string(),
         }
     } else {
-        mode()
+        match mode_now.as_str() {
+            "week" => "Semaine".to_string(),
+            "month" => "Mois".to_string(),
+            _ => "Jour".to_string(),
+        }
+    };
+    let datebar_label = if week_mode {
+        format!("7 jours jusqu'au {}", snapshot.date_label)
+    } else {
+        snapshot.date_label.clone()
     };
     let ssid_apps_now: Vec<data::AppUse> = if ssid_on {
         let source = if ssid_today_on {
@@ -1636,14 +1654,13 @@ fn App() -> Element {
             // Sélecteurs
             div { class: "controls",
                 div { class: "periodpick",
-                    button { class: "select", "title": if ssid_on { "Période SSID : aujourd'hui, 7 ou 30 jours" } else { "Période du graphique : jour ou mois" }, onclick: move |_| {
+                    button { class: "select", "title": if ssid_on { "Période SSID : aujourd'hui, 7 ou 30 jours" } else { "Période du graphique : jour, semaine ou mois" }, onclick: move |_| {
                         if ssid_on {
                             let open = ssid_period_menu();
                             ssid_period_menu.set(!open);
                         } else {
-                            let next = if mode() == "Jour" { "Mois" } else { "Jour" };
-                            mode.set(next.to_string());
-                            selected_bin.set(None);
+                            let open = period_menu();
+                            period_menu.set(!open);
                         }
                     },
                         "{mode_button_label}"
@@ -1665,6 +1682,24 @@ fn App() -> Element {
                                         button { class: "menuitem", onclick: move |_| {
                                             ssid_chart_period.set(key.clone());
                                             ssid_period_menu.set(false);
+                                            selected_bin.set(None);
+                                            data::refresh_now();
+                                        }, "{label}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !ssid_on && period_menu() {
+                        div { class: "menu",
+                            for (key, label) in [("day", "Jour"), ("week", "Semaine"), ("month", "Mois")] {
+                                {
+                                    let key = key.to_string();
+                                    let label = label.to_string();
+                                    rsx! {
+                                        button { class: "menuitem", onclick: move |_| {
+                                            mode.set(key.clone());
+                                            period_menu.set(false);
                                             selected_bin.set(None);
                                             data::refresh_now();
                                         }, "{label}" }
@@ -1801,32 +1836,41 @@ fn App() -> Element {
                         }
                     } else {
                         div { class: "datebar",
-                            span { class: "spacer" }
-                            button { class: "arrow", aria_label: "Jour précédent", "title": "Jour précédent",
-                                disabled: !can_go_back,
-                                onclick: move |_| {
-                                    view_prev.lock().unwrap().day_offset += 1;
-                                    data::refresh_now();
-                                    selected_bin.set(None);
-                                },
-                                svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
-                                    stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
-                                    polyline { points: "15,5 8,12 15,19" }
-                                }
-                            }
-                            span { class: "date", "title": "Jour affiché dans le graphique", "{snapshot.date_label}" }
-                            if can_go_next {
-                                button { class: "arrow", aria_label: "Jour suivant", "title": "Jour suivant",
+                            if month_mode {
+                                span { class: "spacer" }
+                                span { class: "date", "title": "Douze derniers mois", "Mois affichés" }
+                                span { class: "spacer" }
+                            } else {
+                                span { class: "spacer" }
+                                button { class: "arrow", aria_label: "Jour précédent", "title": "Jour précédent",
+                                    disabled: !can_go_back,
                                     onclick: move |_| {
-                                        let mut guard = view_next.lock().unwrap();
-                                        guard.day_offset = (guard.day_offset - 1).max(0);
-                                        drop(guard);
+                                        view_prev.lock().unwrap().day_offset += 1;
                                         data::refresh_now();
                                         selected_bin.set(None);
                                     },
                                     svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                                         stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
-                                        polyline { points: "9,5 16,12 9,19" }
+                                        polyline { points: "15,5 8,12 15,19" }
+                                    }
+                                }
+                                span { class: "date",
+                                    "title": if week_mode { "Dernier jour de la semaine affichée" } else { "Jour affiché dans le graphique" },
+                                    "{datebar_label}"
+                                }
+                                if can_go_next {
+                                    button { class: "arrow", aria_label: "Jour suivant", "title": "Jour suivant",
+                                        onclick: move |_| {
+                                            let mut guard = view_next.lock().unwrap();
+                                            guard.day_offset = (guard.day_offset - 1).max(0);
+                                            drop(guard);
+                                            data::refresh_now();
+                                            selected_bin.set(None);
+                                        },
+                                        svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                                            stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
+                                            polyline { points: "9,5 16,12 9,19" }
+                                        }
                                     }
                                 }
                             }
