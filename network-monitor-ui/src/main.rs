@@ -940,7 +940,7 @@ fn App() -> Element {
     let apps_bucket_label = if snapshot.apps_bucket_seconds >= 3600 && snapshot.apps_bucket_seconds % 3600 == 0 {
         format!("{} h", snapshot.apps_bucket_seconds / 3600)
     } else if snapshot.apps_bucket_seconds >= 60 {
-        format!("{} min", (snapshot.apps_bucket_seconds + 59) / 60)
+        format!("{} min", snapshot.apps_bucket_seconds.div_ceil(60))
     } else if snapshot.apps_bucket_seconds > 0 {
         format!("{} s", snapshot.apps_bucket_seconds)
     } else {
