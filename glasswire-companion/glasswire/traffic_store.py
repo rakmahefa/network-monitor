@@ -203,9 +203,10 @@ class TrafficTracker:
       applications de cette même interface.
     """
 
-    def __init__(self, path=None, save_seconds=SAVE_SECONDS):
+    def __init__(self, path=None, save_seconds=SAVE_SECONDS, writer=None):
         self.path = Path(path or store_path())
         self.save_seconds = save_seconds
+        self._writer = writer
         self.hours = {}
         self.days = {}
         self._saved_at = None
@@ -295,6 +296,10 @@ class TrafficTracker:
 
     def flush(self, today=None):
         doc = build_doc(self.hours, self.days, today=today)
-        contract.atomic_write(self.path, doc, compact=True)
         self._saved_at = time.monotonic()
+        if self._writer is None:
+            contract.atomic_write(self.path, doc, compact=True)
+        else:
+            path = self.path
+            self._writer.submit(lambda: contract.atomic_write(path, doc, compact=True))
         return doc

@@ -15,6 +15,7 @@ répétée est fusionnée dans le même seau : la couverture affichée reste hon
 être réunies. Au printemps, l'heure sautée est simplement absente.
 """
 
+import threading
 import time
 from datetime import datetime
 
@@ -65,6 +66,7 @@ class Store:
 
     def __init__(self, clock=None, hours_path=None, ips_path=None):
         self._clock = clock or datetime.now
+        self._lock = threading.RLock()
         self.hours_path = hours_path or HOURS_FILE
         self.ips_path = ips_path or IP_HOURS_FILE
         self.day = local_parts(self._clock())[0]
@@ -154,104 +156,133 @@ class Store:
 
     # --- ajout --------------------------------------------------------
     def add(self, name, rx, tx):
-        self._roll()
-        slot = self.totals.setdefault(name, [0, 0])
-        slot[0] += rx
-        slot[1] += tx
-        day, hour = local_parts(self._clock())
-        bucket = self.hours.setdefault(day, {}).setdefault(hour, {}).setdefault(name, [0, 0])
-        bucket[0] += rx
-        bucket[1] += tx
+        with self._lock:
+            self._roll()
+            slot = self.totals.setdefault(name, [0, 0])
+            slot[0] += rx
+            slot[1] += tx
+            day, hour = local_parts(self._clock())
+            bucket = self.hours.setdefault(day, {}).setdefault(hour, {}).setdefault(name, [0, 0])
+            bucket[0] += rx
+            bucket[1] += tx
 
     def add_ip(self, address, rx, tx):
         if not address or address in ("*", "0.0.0.0", "::"):
             return
-        self._roll()
-        day, hour = local_parts(self._clock())
-        slots = self.ip_hours.setdefault(day, {}).setdefault(hour, {})
-        if address not in slots and len(slots) >= MAX_IPS_PER_HOUR:
-            return
-        slot = slots.setdefault(address, [0, 0])
-        slot[0] += rx
-        slot[1] += tx
+        with self._lock:
+            self._roll()
+            day, hour = local_parts(self._clock())
+            slots = self.ip_hours.setdefault(day, {}).setdefault(hour, {})
+            if address not in slots and len(slots) >= MAX_IPS_PER_HOUR:
+                return
+            slot = slots.setdefault(address, [0, 0])
+            slot[0] += rx
+            slot[1] += tx
+
+    def prime_start(self):
+        """Résout la base vnstat une seule fois, hors du fil d'échantillonnage."""
+        with self._lock:
+            if self.start is None:
+                self.start = vnstat_day() or (0, 0)
+                self.since = _clock()
 
     # --- écriture -----------------------------------------------------
-    def save(self, force_hours=False, force=False):
+    def save(self, force_hours=False, force=False, writer=None):
         """Écrit les totaux (toutes les 5 s) et les heures (toutes les 60 s).
 
         `force` ou `force_hours` écrit tout de suite : fin de démon, tests.
+        `writer` délègue l'écriture (sérialisation + `fsync`) à un fil dédié,
+        pour ne pas immobiliser le fil appelant.
         """
-        self._roll()
-        if self.start is None:
-            self.start = vnstat_day() or (0, 0)
-            self.since = _clock()
-        now = time.monotonic()
-        if (
-            force
-            or force_hours
-            or self._totals_saved is None
-            or now - self._totals_saved >= TOTALS_SAVE_SECONDS
-        ):
-            apps = {name: {"rx": value[0], "tx": value[1]} for name, value in self.totals.items()}
-            contract.atomic_write(
-                TOTALS_FILE,
-                {
-                    "version": TOTALS_VERSION,
-                    "day": self.day,
-                    "since": self.since,
-                    "start_rx": self.start[0],
-                    "start_tx": self.start[1],
-                    "apps": apps,
-                },
-            )
-            self._totals_saved = now
-        if force or force_hours or now - self._hours_saved >= HOURS_SAVE_SECONDS:
-            self._save_hours()
-            self._hours_saved = now
+        for path, doc, compact in self.prepare_writes(force_hours=force_hours, force=force):
+            if writer is None:
+                contract.atomic_write(path, doc, compact=compact)
+            else:
+                writer.submit(
+                    lambda p=path, d=doc, c=compact: contract.atomic_write(p, d, compact=c)
+                )
 
-    def flush(self):
+    def prepare_writes(self, force_hours=False, force=False):
+        """Documents à écrire maintenant, selon les délais ; ne touche pas au disque."""
+        with self._lock:
+            self._roll()
+            if self.start is None:
+                self.start = vnstat_day() or (0, 0)
+                self.since = _clock()
+            now = time.monotonic()
+            writes = []
+            if (
+                force
+                or force_hours
+                or self._totals_saved is None
+                or now - self._totals_saved >= TOTALS_SAVE_SECONDS
+            ):
+                apps = {name: {"rx": value[0], "tx": value[1]} for name, value in self.totals.items()}
+                writes.append(
+                    (
+                        TOTALS_FILE,
+                        {
+                            "version": TOTALS_VERSION,
+                            "day": self.day,
+                            "since": self.since,
+                            "start_rx": self.start[0],
+                            "start_tx": self.start[1],
+                            "apps": apps,
+                        },
+                        False,
+                    )
+                )
+                self._totals_saved = now
+            if force or force_hours or now - self._hours_saved >= HOURS_SAVE_SECONDS:
+                writes.extend(self._hours_docs())
+                self._hours_saved = now
+            return writes
+
+    def flush(self, writer=None):
         """Écrit tout ce qui est en mémoire, sans attendre le prochain délai."""
-        self.save(force_hours=True, force=True)
+        self.save(force_hours=True, force=True, writer=writer)
 
-    def _save_hours(self):
+    def _hours_docs(self):
         _prune(self.hours)
         _prune(self.ip_hours)
-        contract.atomic_write(
-            self.hours_path,
-            {
-                "version": contract.VERSION,
-                "kind": "app-hours",
-                "days": {
-                    day: {
-                        str(hour): {
-                            name: {"rx": value[0], "tx": value[1]}
-                            for name, value in apps.items()
+        return [
+            (
+                self.hours_path,
+                {
+                    "version": contract.VERSION,
+                    "kind": "app-hours",
+                    "days": {
+                        day: {
+                            str(hour): {
+                                name: {"rx": value[0], "tx": value[1]}
+                                for name, value in apps.items()
+                            }
+                            for hour, apps in sorted(hours.items())
                         }
-                        for hour, apps in sorted(hours.items())
-                    }
-                    for day, hours in sorted(self.hours.items())
+                        for day, hours in sorted(self.hours.items())
+                    },
                 },
-            },
-            compact=True,
-        )
-        contract.atomic_write(
-            self.ips_path,
-            {
-                "version": contract.VERSION,
-                "kind": "ip-hours",
-                "days": {
-                    day: {
-                        str(hour): {
-                            address: {"rx": value[0], "tx": value[1]}
-                            for address, value in ips.items()
+                True,
+            ),
+            (
+                self.ips_path,
+                {
+                    "version": contract.VERSION,
+                    "kind": "ip-hours",
+                    "days": {
+                        day: {
+                            str(hour): {
+                                address: {"rx": value[0], "tx": value[1]}
+                                for address, value in ips.items()
+                            }
+                            for hour, ips in sorted(hours.items())
                         }
-                        for hour, ips in sorted(hours.items())
-                    }
-                    for day, hours in sorted(self.ip_hours.items())
+                        for day, hours in sorted(self.ip_hours.items())
+                    },
                 },
-            },
-            compact=True,
-        )
+                True,
+            ),
+        ]
 
     def _roll(self):
         today = local_parts(self._clock())[0]
