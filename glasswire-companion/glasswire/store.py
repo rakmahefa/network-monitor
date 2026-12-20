@@ -232,6 +232,7 @@ class Store:
                     for day, hours in sorted(self.hours.items())
                 },
             },
+            compact=True,
         )
         contract.atomic_write(
             self.ips_path,
@@ -249,6 +250,7 @@ class Store:
                     for day, hours in sorted(self.ip_hours.items())
                 },
             },
+            compact=True,
         )
 
     def _roll(self):

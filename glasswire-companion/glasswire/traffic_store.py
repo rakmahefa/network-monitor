@@ -295,6 +295,6 @@ class TrafficTracker:
 
     def flush(self, today=None):
         doc = build_doc(self.hours, self.days, today=today)
-        contract.atomic_write(self.path, doc)
+        contract.atomic_write(self.path, doc, compact=True)
         self._saved_at = time.monotonic()
         return doc

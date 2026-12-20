@@ -129,6 +129,29 @@ class TrafficStoreContractTests(unittest.TestCase):
         with self.assertRaises(contract.ContractError):
             traffic_store.read(Path(self.tmp.name) / "absent.json")
 
+    def test_compact_write_is_smaller_and_roundtrips(self):
+        hours, days = {}, {}
+        for hour in range(24):
+            traffic_store.add_entry(
+                hours,
+                days,
+                "firefox",
+                "Maison 5G",
+                "wlan0",
+                100 + hour,
+                20,
+                moment=epoch(2026, 12, 18, hour),
+            )
+        doc = traffic_store.build_doc(hours, days, today=date(2026, 12, 18))
+        contract.atomic_write(self.path, doc, compact=True)
+
+        raw = self.path.read_text(encoding="utf-8")
+        self.assertEqual(raw, json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n")
+        self.assertEqual(raw.count("\n"), 1)  # une seule ligne + saut final
+        indented = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+        self.assertLess(len(raw), len(indented))
+        self.assertEqual(traffic_store.read(self.path), doc)
+
 
 class TrafficTrackerTests(unittest.TestCase):
     def setUp(self):
@@ -258,6 +281,22 @@ class TrafficTrackerTests(unittest.TestCase):
         )
         self.assertEqual(list(fresh["hours"].keys()), ["2026-12-18T08"])
         self.assertEqual(list(fresh["days"].keys()), ["2026-12-18"])
+
+    def test_flush_writes_compact_document(self):
+        tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        doc = tracker.record(
+            {"wlan0": (100.0, 10.0)},
+            elapsed=2.0,
+            ssid="Maison 5G",
+            ssid_interface="wlan0",
+            wireless=["wlan0"],
+            apps={("firefox", "Maison 5G", "wlan0"): (100, 10)},
+            moment=epoch(2026, 12, 18, 14),
+        )
+        raw = self.path.read_text(encoding="utf-8")
+        self.assertEqual(raw, json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n")
+        self.assertEqual(raw.count("\n"), 1)
+        self.assertEqual(traffic_store.read(self.path), doc)
 
 
 if __name__ == "__main__":

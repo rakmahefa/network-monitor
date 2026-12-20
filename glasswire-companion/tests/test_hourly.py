@@ -144,6 +144,20 @@ class HourlyStoreTests(unittest.TestCase):
         self.assertEqual(entry, {"rx": 500, "tx": 25})
         self.assertEqual(len(doc["days"]["2026-12-14"]["1"]), 1)
 
+    def test_hour_files_are_written_compact(self):
+        self.store.add("firefox", 100, 10)
+        self.store.add_ip("192.168.88.23", 400, 20)
+        self.store.save(force_hours=True)
+
+        for path in (self.hours_path, self.ips_path):
+            raw = path.read_text(encoding="utf-8")
+            self.assertTrue(raw.endswith("\n"))
+            self.assertEqual(raw.count("\n"), 1)  # une seule ligne + saut final
+            self.assertEqual(
+                raw,
+                json.dumps(json.loads(raw), ensure_ascii=False, separators=(",", ":")) + "\n",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
