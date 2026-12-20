@@ -77,6 +77,10 @@ Rust considère `apps_available = true`.
 - Les buckets sont relus sur un fil de travail dédié, au plus toutes les 60 s,
   sans bloquer `buildSnapshot()`. Le résultat est mis en cache par jour ; la
   granularité (`apps_bucket_seconds`) est lue sur les timestamps des buckets.
+- La durée des buckets varie selon l'appareil (souvent 2 h). Chaque bucket est
+  réparti au prorata sur les heures locales qu'il chevauche : l'attribution
+  horaire et les tranches de 3 h de l'Aperçu sont donc interpolées, ce que
+  l'interface indique à côté de la granularité.
 - En cas d'échec (accès refusé, exception `queryDetails`, aucun bucket, aucun
   UID résolu), le problème est journalisé (`networkstats:`) et exposé à
   l'interface. Les nouvelles tentatives suivent un délai croissant de 1, 2, 4

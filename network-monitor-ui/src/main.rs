@@ -947,9 +947,17 @@ fn App() -> Element {
         String::new()
     };
     let period_sub = if snapshot.apps_source == "networkstats" && !apps_bucket_label.is_empty() {
-        format!("{period_sub} · granularité {apps_bucket_label}")
+        format!("{period_sub} · granularité {apps_bucket_label} · tranches 3 h interpolées")
     } else {
         period_sub
+    };
+    let interpolation_note = if snapshot.apps_source == "networkstats" && !apps_bucket_label.is_empty() {
+        format!(
+            "Heures et tranches de 3 h interpolées depuis les buckets NetworkStats de {}.",
+            apps_bucket_label
+        )
+    } else {
+        String::new()
     };
     let apps_empty_text = if snapshot.apps_problem == "permission_denied" {
         "Accès aux données d'utilisation requis pour lister les applications.".to_string()
@@ -1900,6 +1908,9 @@ fn App() -> Element {
                         "Envoyé"
                     }
                 }
+                if !live_chart_on && !interpolation_note.is_empty() {
+                    div { class: "livehint interpnote", "{interpolation_note}" }
+                }
             }
 
             if !live_chart_on {
@@ -2487,7 +2498,7 @@ fn App() -> Element {
                     div { class: "pagehead",
                         span { class: "pagetitle", "Applications" }
                         span { class: "pagesub", "{period_sub}" }
-                        Info { tip: "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que la mesure par socket n'attribue à personne : système, noyau, UDP et connexions trop courtes. L'historique par application est gardé 30 jours.".to_string() }
+                        Info { tip: "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que la mesure par socket n'attribue à personne : système, noyau, UDP et connexions trop courtes. L'historique par application est gardé 30 jours. Sur Android, les buckets NetworkStats sont répartis au prorata sur les heures locales : l'attribution horaire et les tranches de 3 h sont donc interpolées.".to_string() }
                     }
                     if snapshot.apps_source == "stale" {
                         div { class: "datanote error",
@@ -2781,6 +2792,7 @@ body { background: #fff; color: var(--ink);
 .liveempty { height: 208px; display: flex; align-items: center; justify-content: center;
   padding: 0 18px; text-align: center; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .livefoot { padding: 6px 4px 0; font-size: 11px; }
+.interpnote { padding: 0 16px 8px; font-size: 11px; text-align: center; }
 .scope { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 2px 6px 4px;
   font-size: 11px; color: var(--muted); }
 .scopepart.apps { color: #78909c; }
