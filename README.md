@@ -218,9 +218,14 @@ Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,
   répétée est fusionnée ; au printemps, l'heure sautée est absente.
 - Le pare-feu est en lecture seule.
 - **Android :** il n'y a pas de démon en arrière-plan, la collecte s'arrête
-  quand l'application est tuée. Les octets par application viennent de
-  `TrafficStats` par UID (pas de `NetworkStatsManager` ni d'historique
-  `vnstat`). Le SSID exige la permission de localisation, sinon il apparaît
+  quand l'application est tuée. Les octets par application viennent des
+  buckets `NetworkStatsManager.queryDetails` (Wi-Fi et mobile) lorsque
+  l'accès « Utilisation des données » est accordé ; sans cet accès, le repli
+  `TrafficStats` par UID ne mesure en pratique que Network Monitor et
+  l'interface l'indique clairement. La granularité des buckets est celle de
+  l'appareil (souvent 1 h ou 15 min) et un rafraîchissement échoué conserve
+  les dernières données du jour en état « périmé ». Il n'y a pas d'historique
+  `vnstat`. Le SSID exige la permission de localisation, sinon il apparaît
   comme « SSID masqué ». Les appareils viennent de `/proc/net/arp` et de la
   passerelle, avec un balayage local limité (pas de `nmap`). La page
   Alertes utilise les notifications Android et son propre journal

@@ -108,7 +108,8 @@ valide et écrit les contrats, puis renvoie un résultat uniforme
 | `NetworkUtil.kt` | interfaces, compteurs, route par défaut, libellés réseau, SSID |
 | `AndroidActions.kt` | exécution des actions `alerts`, `tracking`, `quota`, `devices` et message uniforme |
 | `AndroidCollector.kt` | échantillonnage des compteurs, attribution par application/interface/SSID, construction du snapshot |
-| `AppBuckets.kt` | buckets `NetworkStatsManager` horodatés (`queryDetails`) et attribution par heure |
+| `AppBuckets.kt` | buckets `NetworkStatsManager` horodatés (`queryDetails`), attribution par heure et erreurs par type de réseau |
+| `AppsStatus.kt` | résolution de l'état exposé à l'interface (`source`, `problem`, `error`, fraîcheur, granularité) |
 | `Icons.kt` | icônes `PackageManager` en URI `data:` (base64), cache mémoire |
 
 Le module n'utilise que le SDK Android et `org.json` : pas d'AndroidX, pas de
@@ -301,14 +302,20 @@ Règles :
   `traffic.json` ; exposer `apps_source`, `apps_updated_at` et
   `apps_bucket_seconds` dans le snapshot ; journaliser le nombre de buckets
   et d'UID.
-- [ ] **Étape 3 — fraîcheur et thread** : rafraîchir les buckets sur un
+- [x] **Étape 3 — fraîcheur et thread** : rafraîchir les buckets sur un
   thread de travail avec un cache, au plus toutes les 60 s à 5 min, sans
   bloquer `buildSnapshot()` ; geler les données par application si l'accès
   est révoqué en cours de journée (état périmé, pas de repli mélangé).
-- [ ] **Étape 4 — UI et documentation** : libellé de granularité dans
+  Implémenté avec `Executors.newSingleThreadExecutor`, cache par jour,
+  temporisation exponentielle 1/2/4/5 min et invalidation par `epoch` des
+  requêtes lancées avant une révocation.
+- [x] **Étape 4 — UI et documentation** : libellé de granularité dans
   l'écran Applications, retrait des débits « o/s » par application issus des
   buckets, état vide avec accès aux réglages, état périmé ; mettre à jour
   `COLLECTE.md` et `README.md`.
+  Fait : bannière de granularité, bandeau d'accès aux réglages et états
+  vide/périmé explicites ; `COLLECTE.md` et `README.md` décrivent
+  `NetworkStatsManager`, le repli `TrafficStats` et les champs d'état.
 - [ ] **Étape 5 — validation** : critères ci-dessous, vérification avec
   Réglages → Utilisation des données, `adb shell appops get
   com.networkmonitor.app GET_USAGE_STATS`, journal `networkstats:`, tests

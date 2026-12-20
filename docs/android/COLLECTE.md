@@ -11,10 +11,14 @@ Sur Android, le compagnon Python n'est pas lancé. La collecte est assurée par
 - Les API `TrafficStats` donnent des compteurs cumulés depuis le démarrage
   pour l'appareil ou par UID ; seuls les deltas entre deux appels sont
   enregistrés.
-- `NetworkStatsManager` n'est pas utilisé : le collecteur s'appuie sur les
-  compteurs `TrafficStats` par UID et sur `/proc/net/dev`. La permission
-  `PACKAGE_USAGE_STATS` est déclarée dans `Dioxus.toml` mais n'est pas
-  requise pour le fonctionnement actuel.
+- `NetworkStatsManager` fournit les octets par application via
+  `queryDetails` (Wi-Fi et mobile) quand l'accès « Utilisation des données »
+  est accordé. La permission spéciale `PACKAGE_USAGE_STATS` est déclarée
+  dans `Dioxus.toml` et s'accorde dans Réglages → Accès spéciaux → Accès aux
+  données d'utilisation. Sans cet accès, le collecteur se replie sur les
+  compteurs `TrafficStats` par UID, qui ne voient en pratique que l'UID
+  appelant (Network Monitor) ; l'état est alors signalé explicitement dans
+  l'interface.
 - Le SSID nécessite la permission de localisation sur Android 8.1+ ; sans
   elle, le libellé est `SSID masqué`.
 - Les adresses MAC des voisins ne sont pas toujours visibles selon la version
@@ -67,11 +71,30 @@ Rust considère `apps_available = true`.
 
 ### Applications
 
-- Énumération des applications installées via `PackageManager`.
-- Table `UID → application` : un UID peut porter plusieurs paquets ; le nom
-  affiché est le libellé de l'application, avec repli sur le nom de paquet.
-- Delta `TrafficStats.getUidRxBytes(uid)` / `getUidTxBytes(uid)` par rapport
-  à l'échantillon précédent.
+- Source principale : buckets `NetworkStatsManager.queryDetails` pour Wi-Fi et
+  mobile, sur une fenêtre couvrant la veille et le jour courant. Une seule
+  requête par type de réseau (`subscriberId = null` sur API ≥ 29).
+- Les buckets sont relus sur un fil de travail dédié, au plus toutes les 60 s,
+  sans bloquer `buildSnapshot()`. Le résultat est mis en cache par jour ; la
+  granularité (`apps_bucket_seconds`) est lue sur les timestamps des buckets.
+- En cas d'échec (accès refusé, exception `queryDetails`, aucun bucket, aucun
+  UID résolu), le problème est journalisé (`networkstats:`) et exposé à
+  l'interface. Les nouvelles tentatives suivent un délai croissant de 1, 2, 4
+  puis 5 min maximum.
+- Si l'accès est révoqué en cours de journée, les dernières données par
+  application du jour sont figées et signalées comme périmées (`stale`) ;
+  aucun repli `TrafficStats` n'est mélangé aux totaux `NetworkStats`.
+- Résolution `UID → application` via `PackageManager.getPackagesForUid()` et
+  le libellé de l'application, avec repli sur le nom de paquet ; les UID non
+  résolus sont comptés dans le journal.
+- Repli sans accès à l'utilisation : delta
+  `TrafficStats.getUidRxBytes(uid)` / `getUidTxBytes(uid)` par rapport à
+  l'échantillon précédent. En pratique, seul Network Monitor est alors
+  mesurable ; l'interface l'indique par un bandeau et un état vide explicite.
+- Le snapshot expose `apps_source` (`networkstats`, `stale` ou
+  `trafficstats`), `apps_updated_at`, `apps_bucket_seconds`, `apps_problem`
+  (`permission_denied`, `query_failed`, `no_buckets`,
+  `uid_resolution_failed`, `refreshing`, `collect_failed`) et `apps_error`.
 - Un UID sans compteur exploitable, ou une application système sans trafic,
   n'apparaît pas.
 - Les octets par application sont ajoutés dans `traffic.json` (heures et

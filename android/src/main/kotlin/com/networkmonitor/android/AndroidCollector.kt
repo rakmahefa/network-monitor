@@ -11,6 +11,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TreeMap
+import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
@@ -30,6 +31,7 @@ private data class Counters(
 )
 
 private const val BUCKET_REFRESH_MS = 60_000L
+private const val BUCKET_MAX_RETRY_MS = 5L * 60L * 1000L
 private const val BUCKET_MARGIN_MS = 6L * 60L * 60L * 1000L
 
 /**
@@ -44,6 +46,23 @@ private data class AppBucketCache(
     val uidCount: Int,
     val days: Map<String, Map<String, Pair<Long, Long>>>,
     val hours: Map<String, Map<Int, Map<String, Pair<Long, Long>>>>,
+)
+
+/**
+ * État partagé entre le fil de collecte et le fil de rafraîchissement des
+ * buckets. Toutes les mutations passent par `bucketLock`.
+ *
+ * `epoch` invalide les résultats d'une requête lancée avant une révocation de
+ * l'accès : ils ne doivent jamais écraser l'état « accès refusé ».
+ */
+private data class BucketState(
+    val cache: AppBucketCache? = null,
+    val problem: String = "",
+    val error: String = "",
+    val failures: Int = 0,
+    val fetching: Boolean = false,
+    val epoch: Long = 0L,
+    val nextAttemptMs: Long = 0L,
 )
 
 /** Collecte Android, contrats locaux et construction du snapshot `data::Snapshot`. */
@@ -79,11 +98,13 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var quotaCacheKey = ""
     private var quotaCacheDoc: JSONObject? = null
 
-    private var appBucketCache: AppBucketCache? = null
-    private var appBucketLastAttemptMs = 0L
+    private val bucketLock = Any()
+    private val bucketLogLock = Any()
+    private var bucketState = BucketState()
+    private val bucketExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "networkstats").apply { isDaemon = true }
+    }
     private var appBucketAppliedMs = 0L
-    private var appBucketProblem = ""
-    private var appBucketLastError = ""
     private var appBucketLoggedDay = ""
     private var appBucketErrorLoggedKey = ""
 
@@ -412,10 +433,19 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     // ------------------------------------------------------ application buckets
 
     private fun refreshAppBuckets(today: String, nowMs: Long, usageGranted: Boolean) {
-        val cached = appBucketCache
         if (!usageGranted) {
-            appBucketProblem = AppsStatusResolver.PROBLEM_PERMISSION_DENIED
-            appBucketLastError = AppsStatusResolver.ERROR_PERMISSION_DENIED
+            synchronized(bucketLock) {
+                val state = bucketState
+                val alreadyDenied = state.problem == AppsStatusResolver.PROBLEM_PERMISSION_DENIED && !state.fetching
+                bucketState = state.copy(
+                    problem = AppsStatusResolver.PROBLEM_PERMISSION_DENIED,
+                    error = AppsStatusResolver.ERROR_PERMISSION_DENIED,
+                    failures = 0,
+                    fetching = false,
+                    epoch = if (alreadyDenied) state.epoch else state.epoch + 1L,
+                    nextAttemptMs = 0L,
+                )
+            }
             logAppBucketError(
                 today,
                 AppsStatusResolver.PROBLEM_PERMISSION_DENIED,
@@ -423,100 +453,181 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             )
             return
         }
-        val fresh = cached != null && cached.day == today &&
-            nowMs - cached.fetchedAtMs < BUCKET_REFRESH_MS && appBucketProblem.isEmpty()
-        if (fresh) return
-        if (appBucketLastAttemptMs > 0L &&
-            CalendarUtil.localDay(appBucketLastAttemptMs) == today &&
-            nowMs - appBucketLastAttemptMs < BUCKET_REFRESH_MS
-        ) {
-            return
-        }
-        appBucketLastAttemptMs = nowMs
         val yesterday = CalendarUtil.addDays(today, -1L) ?: return
         val yesterdayStart = CalendarUtil.localDayStart(yesterday) ?: return
-        val fetched = AppBuckets.fetch(
-            appContext,
-            yesterdayStart - BUCKET_MARGIN_MS,
-            nowMs + BUCKET_MARGIN_MS,
-            mobileSubscriberId(),
-        )
-        val detail = if (fetched.errors.isEmpty()) "" else " (${fetched.errors.joinToString(" · ")})"
-        if (fetched.queriedTypes == 0) {
-            failAppBuckets(
+        var epoch = 0L
+        var shouldStart = false
+        synchronized(bucketLock) {
+            val state = bucketState
+            val cached = state.cache
+            val cachedToday = cached != null && cached.day == today
+            val age = if (cached != null) nowMs - cached.fetchedAtMs else -1L
+            val fresh = cachedToday && state.problem.isEmpty() &&
+                age in 0L until BUCKET_REFRESH_MS
+            if (fresh) return
+            if (state.fetching) return
+            if (nowMs < state.nextAttemptMs) return
+            epoch = state.epoch
+            val wasDenied = state.problem == AppsStatusResolver.PROBLEM_PERMISSION_DENIED
+            bucketState = state.copy(
+                fetching = true,
+                problem = if (wasDenied) "" else state.problem,
+                error = if (wasDenied) "" else state.error,
+            )
+            shouldStart = true
+        }
+        if (!shouldStart) return
+        try {
+            bucketExecutor.execute { runBucketRefresh(today, nowMs, yesterdayStart, epoch) }
+        } catch (error: Throwable) {
+            failBucketRefresh(
                 today,
+                epoch,
                 AppsStatusResolver.PROBLEM_QUERY_FAILED,
-                "requête NetworkStats refusée$detail",
-            )
-            return
-        }
-        if (fetched.buckets.isEmpty()) {
-            failAppBuckets(
-                today,
-                AppsStatusResolver.PROBLEM_NO_BUCKETS,
-                "aucun bucket NetworkStats$detail",
-            )
-            return
-        }
-        val attribution = AppBuckets.attribute(fetched.buckets, yesterdayStart, nowMs, nowMs)
-        if (attribution.bucketCount == 0) {
-            failAppBuckets(
-                today,
-                AppsStatusResolver.PROBLEM_NO_BUCKETS,
-                "aucun bucket NetworkStats dans la fenêtre$detail",
-            )
-            return
-        }
-        val uids = HashSet<Int>()
-        for (apps in attribution.days.values) uids.addAll(apps.keys)
-        val names = HashMap<Int, String>()
-        var unresolved = 0
-        for (uid in uids) {
-            val name = icons.appNameForUid(uid)
-            if (name == null) unresolved += 1 else names[uid] = name
-        }
-        if (uids.isNotEmpty() && names.isEmpty()) {
-            failAppBuckets(
-                today,
-                AppsStatusResolver.PROBLEM_UID_RESOLUTION_FAILED,
-                "aucun UID résolu parmi ${uids.size} UID(s)$detail",
-            )
-            return
-        }
-        val days = resolveBucketDays(attribution.days, names)
-        val hours = resolveBucketHours(attribution.hours, names)
-        appBucketCache = AppBucketCache(
-            day = today,
-            fetchedAtMs = nowMs,
-            bucketCount = attribution.bucketCount,
-            bucketSeconds = attribution.bucketSeconds,
-            uidCount = uids.size,
-            days = days,
-            hours = hours,
-        )
-        appBucketProblem = ""
-        appBucketLastError = ""
-        if (appBucketLoggedDay != today) {
-            appBucketLoggedDay = today
-            val unresolvedNote = if (unresolved > 0) ", $unresolved UID(s) non résolu(s)" else ""
-            NetworkMonitorLog.info(
-                "networkstats: ${attribution.bucketCount} bucket(s), ${uids.size} UID(s), " +
-                    "granularité ${attribution.bucketSeconds}s$unresolvedNote$detail",
+                "planification du rafraîchissement NetworkStats impossible (${error.javaClass.simpleName})",
             )
         }
     }
 
-    private fun failAppBuckets(today: String, problem: String, message: String) {
-        appBucketProblem = problem
-        appBucketLastError = message
-        logAppBucketError(today, problem, message)
+    private fun runBucketRefresh(today: String, nowMs: Long, yesterdayStart: Long, epoch: Long) {
+        try {
+            val fetched = AppBuckets.fetch(
+                appContext,
+                yesterdayStart - BUCKET_MARGIN_MS,
+                nowMs + BUCKET_MARGIN_MS,
+                mobileSubscriberId(),
+            )
+            val detail = if (fetched.errors.isEmpty()) "" else " (${fetched.errors.joinToString(" · ")})"
+            if (fetched.queriedTypes == 0) {
+                failBucketRefresh(
+                    today,
+                    epoch,
+                    AppsStatusResolver.PROBLEM_QUERY_FAILED,
+                    "requête NetworkStats refusée$detail",
+                )
+                return
+            }
+            if (fetched.buckets.isEmpty()) {
+                failBucketRefresh(
+                    today,
+                    epoch,
+                    AppsStatusResolver.PROBLEM_NO_BUCKETS,
+                    "aucun bucket NetworkStats$detail",
+                )
+                return
+            }
+            val attribution = AppBuckets.attribute(fetched.buckets, yesterdayStart, nowMs, nowMs)
+            if (attribution.bucketCount == 0) {
+                failBucketRefresh(
+                    today,
+                    epoch,
+                    AppsStatusResolver.PROBLEM_NO_BUCKETS,
+                    "aucun bucket NetworkStats dans la fenêtre$detail",
+                )
+                return
+            }
+            val uids = HashSet<Int>()
+            for (apps in attribution.days.values) uids.addAll(apps.keys)
+            val names = HashMap<Int, String>()
+            var unresolved = 0
+            for (uid in uids) {
+                val name = icons.appNameForUid(uid)
+                if (name == null) unresolved += 1 else names[uid] = name
+            }
+            if (uids.isNotEmpty() && names.isEmpty()) {
+                failBucketRefresh(
+                    today,
+                    epoch,
+                    AppsStatusResolver.PROBLEM_UID_RESOLUTION_FAILED,
+                    "aucun UID résolu parmi ${uids.size} UID(s)$detail",
+                )
+                return
+            }
+            val days = resolveBucketDays(attribution.days, names)
+            val hours = resolveBucketHours(attribution.hours, names)
+            val cache = AppBucketCache(
+                day = today,
+                fetchedAtMs = nowMs,
+                bucketCount = attribution.bucketCount,
+                bucketSeconds = attribution.bucketSeconds,
+                uidCount = uids.size,
+                days = days,
+                hours = hours,
+            )
+            val doneMs = System.currentTimeMillis()
+            var installed = false
+            synchronized(bucketLock) {
+                val state = bucketState
+                if (state.epoch == epoch) {
+                    bucketState = state.copy(
+                        cache = cache,
+                        problem = "",
+                        error = "",
+                        failures = 0,
+                        fetching = false,
+                        nextAttemptMs = doneMs + BUCKET_REFRESH_MS,
+                    )
+                    installed = true
+                }
+            }
+            if (!installed) return
+            val shouldLog = synchronized(bucketLogLock) {
+                if (appBucketLoggedDay == today) {
+                    false
+                } else {
+                    appBucketLoggedDay = today
+                    true
+                }
+            }
+            if (shouldLog) {
+                val unresolvedNote = if (unresolved > 0) ", $unresolved UID(s) non résolu(s)" else ""
+                NetworkMonitorLog.info(
+                    "networkstats: ${attribution.bucketCount} bucket(s), ${uids.size} UID(s), " +
+                        "granularité ${attribution.bucketSeconds}s$unresolvedNote$detail",
+                )
+            }
+        } catch (error: Throwable) {
+            failBucketRefresh(
+                today,
+                epoch,
+                AppsStatusResolver.PROBLEM_QUERY_FAILED,
+                "requête NetworkStats en échec (${error.javaClass.simpleName}: ${error.message ?: "inconnue"})",
+            )
+        }
+    }
+
+    private fun failBucketRefresh(today: String, epoch: Long, problem: String, message: String) {
+        val doneMs = System.currentTimeMillis()
+        var applied = false
+        synchronized(bucketLock) {
+            val state = bucketState
+            if (state.epoch != epoch) return
+            val failures = state.failures + 1
+            val factor = 1L shl (failures - 1).coerceIn(0, 3)
+            val backoff = min(BUCKET_REFRESH_MS * factor, BUCKET_MAX_RETRY_MS)
+            bucketState = state.copy(
+                problem = problem,
+                error = message,
+                failures = failures,
+                fetching = false,
+                nextAttemptMs = doneMs + backoff,
+            )
+            applied = true
+        }
+        if (applied) logAppBucketError(today, problem, message)
     }
 
     private fun logAppBucketError(today: String, problem: String, message: String) {
         val key = "$today|$problem"
-        if (appBucketErrorLoggedKey == key) return
-        appBucketErrorLoggedKey = key
-        NetworkMonitorLog.error("networkstats: $message")
+        val shouldLog = synchronized(bucketLogLock) {
+            if (appBucketErrorLoggedKey == key) {
+                false
+            } else {
+                appBucketErrorLoggedKey = key
+                true
+            }
+        }
+        if (shouldLog) NetworkMonitorLog.error("networkstats: $message")
     }
 
     private fun resolveBucketDays(
@@ -562,7 +673,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
      * jamais : un recalcul complet reste idempotent après redémarrage.
      */
     private fun applyAppBuckets(today: String) {
-        val cache = appBucketCache ?: return
+        val cache = synchronized(bucketLock) { bucketState.cache } ?: return
         if (cache.day != today) return
         if (cache.fetchedAtMs <= appBucketAppliedMs) return
         val dayApps: Map<String, Pair<Long, Long>> = cache.days[today] ?: emptyMap()
@@ -685,7 +796,16 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             // Compteurs réinitialisés (redémarrage) : on repart de zéro.
             totalsApps = LinkedHashMap()
             totalsSource = ""
-            appBucketCache = null
+            synchronized(bucketLock) {
+                val state = bucketState
+                bucketState = state.copy(
+                    cache = null,
+                    failures = 0,
+                    fetching = false,
+                    epoch = state.epoch + 1L,
+                    nextAttemptMs = 0L,
+                )
+            }
             appBucketAppliedMs = 0L
             baseRx = 0L
             baseTx = 0L
@@ -695,15 +815,17 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         // 2 bis. Applications par buckets NetworkStats.
         refreshAppBuckets(today, nowWall, usageAccessGranted)
         applyAppBuckets(today)
-        val bucketActive = appBucketCache?.day == today || totalsSource == "networkstats"
+        val bucket = synchronized(bucketLock) { bucketState }
+        val cache = bucket.cache
+        val bucketActive = cache?.day == today || totalsSource == "networkstats"
         val appsStatus = AppsStatusResolver.resolve(
             today = today,
-            cacheDay = appBucketCache?.day ?: "",
-            cacheFetchedAtMs = appBucketCache?.fetchedAtMs ?: 0L,
-            cacheBucketSeconds = appBucketCache?.bucketSeconds ?: 0L,
-            problem = appBucketProblem,
-            error = appBucketLastError,
-            fetching = false,
+            cacheDay = cache?.day ?: "",
+            cacheFetchedAtMs = cache?.fetchedAtMs ?: 0L,
+            cacheBucketSeconds = cache?.bucketSeconds ?: 0L,
+            problem = bucket.problem,
+            error = bucket.error,
+            fetching = bucket.fetching,
             totalsSource = totalsSource,
         )
         val appsSource = appsStatus.source

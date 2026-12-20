@@ -67,12 +67,13 @@ object AppsStatusResolver {
             effectiveProblem == PROBLEM_REFRESHING -> ERROR_REFRESHING
             else -> ""
         }
+        val usesCache = hasCache && (cacheToday || source == SOURCE_STALE)
         return AppsStatus(
             source = source,
             problem = effectiveProblem,
             error = effectiveError,
-            updatedAtMs = if (hasCache) cacheFetchedAtMs else 0L,
-            bucketSeconds = if (hasCache) cacheBucketSeconds else 0L,
+            updatedAtMs = if (usesCache) cacheFetchedAtMs else 0L,
+            bucketSeconds = if (usesCache) cacheBucketSeconds else 0L,
         )
     }
 }
