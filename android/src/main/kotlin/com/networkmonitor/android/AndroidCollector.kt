@@ -82,9 +82,10 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var appBucketCache: AppBucketCache? = null
     private var appBucketLastAttemptMs = 0L
     private var appBucketAppliedMs = 0L
+    private var appBucketProblem = ""
     private var appBucketLastError = ""
     private var appBucketLoggedDay = ""
-    private var appBucketErrorLoggedDay = ""
+    private var appBucketErrorLoggedKey = ""
 
     private var totalsLoaded = false
     private var totalsDay = ""
@@ -410,16 +411,20 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
 
     // ------------------------------------------------------ application buckets
 
-    private fun refreshAppBuckets(today: String, nowMs: Long) {
+    private fun refreshAppBuckets(today: String, nowMs: Long, usageGranted: Boolean) {
         val cached = appBucketCache
-        if (!Permissions.usageGranted(appContext)) {
-            if (cached != null && cached.day == today) {
-                appBucketLastError = "accès aux données d'utilisation refusé"
-            }
+        if (!usageGranted) {
+            appBucketProblem = AppsStatusResolver.PROBLEM_PERMISSION_DENIED
+            appBucketLastError = AppsStatusResolver.ERROR_PERMISSION_DENIED
+            logAppBucketError(
+                today,
+                AppsStatusResolver.PROBLEM_PERMISSION_DENIED,
+                AppsStatusResolver.ERROR_PERMISSION_DENIED,
+            )
             return
         }
         val fresh = cached != null && cached.day == today &&
-            nowMs - cached.fetchedAtMs < BUCKET_REFRESH_MS && appBucketLastError.isEmpty()
+            nowMs - cached.fetchedAtMs < BUCKET_REFRESH_MS && appBucketProblem.isEmpty()
         if (fresh) return
         if (appBucketLastAttemptMs > 0L &&
             CalendarUtil.localDay(appBucketLastAttemptMs) == today &&
@@ -430,27 +435,56 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         appBucketLastAttemptMs = nowMs
         val yesterday = CalendarUtil.addDays(today, -1L) ?: return
         val yesterdayStart = CalendarUtil.localDayStart(yesterday) ?: return
-        val buckets = AppBuckets.fetch(
+        val fetched = AppBuckets.fetch(
             appContext,
             yesterdayStart - BUCKET_MARGIN_MS,
             nowMs + BUCKET_MARGIN_MS,
             mobileSubscriberId(),
         )
-        if (buckets == null) {
-            appBucketLastError = "requête NetworkStats refusée"
-            logAppBucketError(today, appBucketLastError)
+        val detail = if (fetched.errors.isEmpty()) "" else " (${fetched.errors.joinToString(" · ")})"
+        if (fetched.queriedTypes == 0) {
+            failAppBuckets(
+                today,
+                AppsStatusResolver.PROBLEM_QUERY_FAILED,
+                "requête NetworkStats refusée$detail",
+            )
             return
         }
-        if (buckets.isEmpty()) {
-            appBucketLastError = "aucun bucket NetworkStats"
-            logAppBucketError(today, appBucketLastError)
+        if (fetched.buckets.isEmpty()) {
+            failAppBuckets(
+                today,
+                AppsStatusResolver.PROBLEM_NO_BUCKETS,
+                "aucun bucket NetworkStats$detail",
+            )
             return
         }
-        val attribution = AppBuckets.attribute(buckets, yesterdayStart, nowMs, nowMs)
-        val days = resolveBucketDays(attribution.days)
-        val hours = resolveBucketHours(attribution.hours)
+        val attribution = AppBuckets.attribute(fetched.buckets, yesterdayStart, nowMs, nowMs)
+        if (attribution.bucketCount == 0) {
+            failAppBuckets(
+                today,
+                AppsStatusResolver.PROBLEM_NO_BUCKETS,
+                "aucun bucket NetworkStats dans la fenêtre$detail",
+            )
+            return
+        }
         val uids = HashSet<Int>()
         for (apps in attribution.days.values) uids.addAll(apps.keys)
+        val names = HashMap<Int, String>()
+        var unresolved = 0
+        for (uid in uids) {
+            val name = icons.appNameForUid(uid)
+            if (name == null) unresolved += 1 else names[uid] = name
+        }
+        if (uids.isNotEmpty() && names.isEmpty()) {
+            failAppBuckets(
+                today,
+                AppsStatusResolver.PROBLEM_UID_RESOLUTION_FAILED,
+                "aucun UID résolu parmi ${uids.size} UID(s)$detail",
+            )
+            return
+        }
+        val days = resolveBucketDays(attribution.days, names)
+        val hours = resolveBucketHours(attribution.hours, names)
         appBucketCache = AppBucketCache(
             day = today,
             fetchedAtMs = nowMs,
@@ -460,30 +494,40 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             days = days,
             hours = hours,
         )
+        appBucketProblem = ""
         appBucketLastError = ""
         if (appBucketLoggedDay != today) {
             appBucketLoggedDay = today
+            val unresolvedNote = if (unresolved > 0) ", $unresolved UID(s) non résolu(s)" else ""
             NetworkMonitorLog.info(
                 "networkstats: ${attribution.bucketCount} bucket(s), ${uids.size} UID(s), " +
-                    "granularité ${attribution.bucketSeconds}s",
+                    "granularité ${attribution.bucketSeconds}s$unresolvedNote$detail",
             )
         }
     }
 
-    private fun logAppBucketError(today: String, message: String) {
-        if (appBucketErrorLoggedDay == today) return
-        appBucketErrorLoggedDay = today
+    private fun failAppBuckets(today: String, problem: String, message: String) {
+        appBucketProblem = problem
+        appBucketLastError = message
+        logAppBucketError(today, problem, message)
+    }
+
+    private fun logAppBucketError(today: String, problem: String, message: String) {
+        val key = "$today|$problem"
+        if (appBucketErrorLoggedKey == key) return
+        appBucketErrorLoggedKey = key
         NetworkMonitorLog.error("networkstats: $message")
     }
 
     private fun resolveBucketDays(
         days: Map<String, Map<Int, Pair<Long, Long>>>,
+        names: Map<Int, String>,
     ): Map<String, Map<String, Pair<Long, Long>>> {
         val out = HashMap<String, Map<String, Pair<Long, Long>>>()
         for ((day, apps) in days) {
             val named = HashMap<String, Pair<Long, Long>>()
             for ((uid, value) in apps) {
-                val name = icons.appNameForUid(uid) ?: continue
+                val name = names[uid] ?: continue
                 val old = named[name] ?: Pair(0L, 0L)
                 named[name] = Pair(old.first + value.first, old.second + value.second)
             }
@@ -494,6 +538,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
 
     private fun resolveBucketHours(
         hours: Map<String, Map<Int, Map<Int, Pair<Long, Long>>>>,
+        names: Map<Int, String>,
     ): Map<String, Map<Int, Map<String, Pair<Long, Long>>>> {
         val out = HashMap<String, Map<Int, Map<String, Pair<Long, Long>>>>()
         for ((day, dayHours) in hours) {
@@ -501,7 +546,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             for ((hour, apps) in dayHours) {
                 val named = HashMap<String, Pair<Long, Long>>()
                 for ((uid, value) in apps) {
-                    val name = icons.appNameForUid(uid) ?: continue
+                    val name = names[uid] ?: continue
                     val old = named[name] ?: Pair(0L, 0L)
                     named[name] = Pair(old.first + value.first, old.second + value.second)
                 }
@@ -648,16 +693,26 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
 
         // 2 bis. Applications par buckets NetworkStats.
-        refreshAppBuckets(today, nowWall)
+        refreshAppBuckets(today, nowWall, usageAccessGranted)
         applyAppBuckets(today)
         val bucketActive = appBucketCache?.day == today || totalsSource == "networkstats"
-        val appsSource = when {
-            !bucketActive -> "trafficstats"
-            appBucketCache?.day == today && appBucketLastError.isEmpty() -> "networkstats"
-            else -> "stale"
+        val appsStatus = AppsStatusResolver.resolve(
+            today = today,
+            cacheDay = appBucketCache?.day ?: "",
+            cacheFetchedAtMs = appBucketCache?.fetchedAtMs ?: 0L,
+            cacheBucketSeconds = appBucketCache?.bucketSeconds ?: 0L,
+            problem = appBucketProblem,
+            error = appBucketLastError,
+            fetching = false,
+            totalsSource = totalsSource,
+        )
+        val appsSource = appsStatus.source
+        val appsUpdatedAt = if (appsStatus.updatedAtMs > 0L) {
+            Formatters.isoAt(appsStatus.updatedAtMs)
+        } else {
+            ""
         }
-        val appsUpdatedAt = appBucketCache?.let { Formatters.isoAt(it.fetchedAtMs) } ?: ""
-        val appsBucketSeconds = appBucketCache?.bucketSeconds ?: 0L
+        val appsBucketSeconds = appsStatus.bucketSeconds
 
         // 3. Applications par UID.
         val appDeltas = sampleUidDeltas()
@@ -1045,6 +1100,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("apps_source", appsSource)
             .put("apps_updated_at", appsUpdatedAt)
             .put("apps_bucket_seconds", appsBucketSeconds)
+            .put("apps_problem", appsStatus.problem)
+            .put("apps_error", appsStatus.error)
             .put("day_offset", offset)
             .put("max_offset", maxOffset)
             .put("date_label", dateLabel)
@@ -1599,6 +1656,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("iface", "réseau")
             .put("iface_selected", false)
             .put("ifaces", JSONArray())
+            .put("wifi_permission_granted", Permissions.wifiGranted(appContext))
+            .put("usage_access_granted", Permissions.usageGranted(appContext))
             .put("day_offset", 0L)
             .put("max_offset", 0L)
             .put("date_label", CalendarUtil.labelFromDate(today))
@@ -1618,6 +1677,11 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("attr_rx", 0L)
             .put("attr_tx", 0L)
             .put("since_label", "")
+            .put("apps_source", AppsStatusResolver.SOURCE_TRAFFICSTATS)
+            .put("apps_updated_at", "")
+            .put("apps_bucket_seconds", 0L)
+            .put("apps_problem", AppsStatusResolver.PROBLEM_COLLECT_FAILED)
+            .put("apps_error", problem)
             .put("apps_stale", true)
             .put("data_problem", problem)
             .put("data_stale", false)

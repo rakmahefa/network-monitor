@@ -37,6 +37,16 @@ data class BucketAttribution(
     val bucketSeconds: Long,
 )
 
+/**
+ * Résultat d'une requête `NetworkStatsManager` : les buckets lus, le nombre de
+ * types de réseau interrogés avec succès et les erreurs par type.
+ */
+data class AppBucketFetchResult(
+    val buckets: List<AppBucket>,
+    val queriedTypes: Int,
+    val errors: List<String>,
+)
+
 object AppBuckets {
     /**
      * Interroge `queryDetails` pour Wi-Fi et mobile.
@@ -45,7 +55,8 @@ object AppBuckets {
      * fourni que sur les anciennes versions : à partir d'Android 10 (API 29),
      * `null` demande tous les réseaux mobiles.
      *
-     * Retourne `null` si aucune requête n'a abouti.
+     * Chaque échec est conservé avec son type de réseau pour le diagnostic ;
+     * un échec sur un type n'empêche pas l'autre de répondre.
      */
     @Suppress("DEPRECATION")
     fun fetch(
@@ -53,13 +64,19 @@ object AppBuckets {
         startMs: Long,
         endMs: Long,
         mobileSubscriberId: String?,
-    ): List<AppBucket>? {
+    ): AppBucketFetchResult {
         val manager = context.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager
-            ?: return null
+            ?: return AppBucketFetchResult(
+                emptyList(),
+                0,
+                listOf("NetworkStatsManager indisponible"),
+            )
         val types = intArrayOf(ConnectivityManager.TYPE_WIFI, ConnectivityManager.TYPE_MOBILE)
         val out = ArrayList<AppBucket>()
-        var queried = false
+        val errors = ArrayList<String>()
+        var queried = 0
         for (type in types) {
+            val label = if (type == ConnectivityManager.TYPE_WIFI) "wifi" else "mobile"
             val subscriberId = if (
                 type == ConnectivityManager.TYPE_MOBILE && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
             ) {
@@ -69,15 +86,16 @@ object AppBuckets {
             }
             val stats: NetworkStats? = try {
                 manager.queryDetails(type, subscriberId, startMs, endMs)
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
+                errors.add("$label: ${error.javaClass.simpleName}${error.message?.let { ": $it" } ?: ""}")
                 null
             }
             if (stats == null) continue
-            queried = true
+            queried += 1
             try {
                 val bucket = NetworkStats.Bucket()
                 while (stats.hasNextBucket()) {
-                    if (!stats.getNextBucket(bucket)) continue
+                    if (!stats.getNextBucket(bucket)) break
                     val uid = bucket.uid
                     if (uid < 0) continue
                     val rx = max(bucket.rxBytes, 0L)
@@ -88,7 +106,8 @@ object AppBuckets {
                     if (start <= 0L || end <= start) continue
                     out.add(AppBucket(uid, start, end, rx, tx, type))
                 }
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
+                errors.add("$label: lecture des buckets impossible (${error.javaClass.simpleName})")
             } finally {
                 try {
                     stats.close()
@@ -96,7 +115,7 @@ object AppBuckets {
                 }
             }
         }
-        return if (queried) out else null
+        return AppBucketFetchResult(out, queried, errors)
     }
 
     /**

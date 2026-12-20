@@ -329,6 +329,21 @@ pub struct Snapshot {
     pub since_label: String,
     /// Vrai quand aucun relevé récent n'arrive : le démon n'est pas lancé.
     pub apps_stale: bool,
+    /// Provenance des octets par application sur Android (`networkstats`, `stale`, `trafficstats`).
+    #[serde(default)]
+    pub apps_source: String,
+    /// Heure ISO du dernier relevé NetworkStats (Android).
+    #[serde(default)]
+    pub apps_updated_at: String,
+    /// Granularité des buckets NetworkStats en secondes (Android).
+    #[serde(default)]
+    pub apps_bucket_seconds: u64,
+    /// Cause d'une liste d'applications incomplète (Android), vide si OK.
+    #[serde(default)]
+    pub apps_problem: String,
+    /// Libellé lisible associé à `apps_problem`.
+    #[serde(default)]
+    pub apps_error: String,
     /// Problème de collecte à afficher (vide si tout va bien).
     pub data_problem: String,
     /// Vrai quand une ancienne valeur est réutilisée après un échec.
@@ -1662,6 +1677,11 @@ fn collect(view: &View) -> Snapshot {
         attr_tx,
         since_label,
         apps_stale,
+        apps_source: String::new(),
+        apps_updated_at: String::new(),
+        apps_bucket_seconds: 0,
+        apps_problem: String::new(),
+        apps_error: String::new(),
         apps_period,
         apps_period_total,
         apps_period_days: period,

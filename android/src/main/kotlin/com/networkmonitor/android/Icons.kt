@@ -53,15 +53,22 @@ class Icons(context: Context) {
         val cached = uidToName[uid]
         if (cached != null) return cached
         return try {
-            val packages = pm.getPackagesForUid(uid) ?: return null
-            val pkg = packages.firstOrNull() ?: return null
-            val label = packageToLabel[pkg] ?: try {
-                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-            } catch (_: Throwable) {
-                pkg
+            val packages = pm.getPackagesForUid(uid)
+            if (packages == null || packages.isEmpty()) return null
+            for (raw in packages) {
+                val pkg = raw?.trim().orEmpty()
+                if (pkg.isEmpty()) continue
+                val label = packageToLabel[pkg] ?: try {
+                    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString().trim().ifEmpty { pkg }
+                } catch (_: Throwable) {
+                    pkg
+                }
+                packageToLabel[pkg] = label
+                if (!labelToPackage.containsKey(label)) labelToPackage[label] = pkg
+                uidToName[uid] = label
+                return label
             }
-            uidToName[uid] = label
-            label
+            null
         } catch (_: Throwable) {
             null
         }

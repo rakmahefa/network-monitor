@@ -937,6 +937,31 @@ fn App() -> Element {
         snapshot.apps_period_total,
         if snapshot.apps_period_total > 1 { "s" } else { "" }
     );
+    let apps_bucket_label = if snapshot.apps_bucket_seconds >= 3600 && snapshot.apps_bucket_seconds % 3600 == 0 {
+        format!("{} h", snapshot.apps_bucket_seconds / 3600)
+    } else if snapshot.apps_bucket_seconds >= 60 {
+        format!("{} min", (snapshot.apps_bucket_seconds + 59) / 60)
+    } else if snapshot.apps_bucket_seconds > 0 {
+        format!("{} s", snapshot.apps_bucket_seconds)
+    } else {
+        String::new()
+    };
+    let period_sub = if snapshot.apps_source == "networkstats" && !apps_bucket_label.is_empty() {
+        format!("{period_sub} · granularité {apps_bucket_label}")
+    } else {
+        period_sub
+    };
+    let apps_empty_text = if snapshot.apps_problem == "permission_denied" {
+        "Accès aux données d'utilisation requis pour lister les applications.".to_string()
+    } else if snapshot.apps_problem == "refreshing" {
+        "Lecture des statistiques par application…".to_string()
+    } else if !snapshot.apps_error.is_empty() {
+        format!("Applications indisponibles : {}", snapshot.apps_error)
+    } else if needle.is_empty() {
+        "Aucune application mesurée sur la période.".to_string()
+    } else {
+        "Aucune application ne correspond.".to_string()
+    };
 
     // Appareils filtrés par la recherche, avec les octets TCP observés du jour.
     let device_needle = devices_query().trim().to_lowercase();
@@ -1583,8 +1608,8 @@ fn App() -> Element {
                 }
             }
             if !snapshot.usage_access_granted {
-                div { class: "datanote",
-                    "Accès aux données d'utilisation non accordé : seules les données de cette application sont visibles."
+                div { class: "datanote error",
+                    "Accès aux données d'utilisation non accordé : seule Network Monitor est mesurable. Accordez l'accès pour voir les autres applications."
                     button { class: "clear", onclick: move |_| {
                         let _ = companion::start_action(
                             "usage",
@@ -2462,6 +2487,29 @@ fn App() -> Element {
                         span { class: "pagesub", "{period_sub}" }
                         Info { tip: "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que la mesure par socket n'attribue à personne : système, noyau, UDP et connexions trop courtes. L'historique par application est gardé 30 jours.".to_string() }
                     }
+                    if snapshot.apps_source == "stale" {
+                        div { class: "datanote error",
+                            if snapshot.apps_error.is_empty() {
+                                "Données par application figées : la mise à jour a échoué."
+                            } else {
+                                "Données par application figées : {snapshot.apps_error}."
+                            }
+                            if !snapshot.apps_updated_at.is_empty() {
+                                " Dernier relevé : {snapshot.apps_updated_at}."
+                            }
+                        }
+                    } else if snapshot.apps_problem == "refreshing" {
+                        div { class: "datanote info",
+                            "Lecture des statistiques par application…"
+                        }
+                    } else if !snapshot.apps_problem.is_empty()
+                        && snapshot.apps_problem != "permission_denied"
+                        && snapshot.apps_problem != "collect_failed"
+                    {
+                        div { class: "datanote error",
+                            "Liste des applications incomplète : {snapshot.apps_error}."
+                        }
+                    }
                     div { class: "perchips",
                         for (days, text) in [("1", "Aujourd'hui"), ("7", "7 jours"), ("30", "30 jours")] {
                             {
@@ -2481,7 +2529,7 @@ fn App() -> Element {
                         }
                     }
                     AppList { apps: all_apps.clone(), top: top_period,
-                        empty: "Aucune application ne correspond.".to_string(),
+                        empty: apps_empty_text.clone(),
                         on_open: move |name| open_app.set(Some(name)) }
                     OtherRow { other_rx: snapshot.apps_period_other_rx, other_tx: snapshot.apps_period_other_tx,
                         top: top_period, since: snapshot.apps_period_label.clone() }
