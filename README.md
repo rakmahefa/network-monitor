@@ -74,7 +74,11 @@ tranches de 3 h ; les vues 7 et 30 jours affichent une barre par jour, avec
 le détail par application.
 
 L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
-configuration.
+configuration. Chaque contrat est gardé en mémoire avec son empreinte
+(`mtime`, taille) : un cycle de rafraîchissement ne relit un fichier que s'il a
+changé, et les agrégats dérivés (`app-days.json`, `app-hours.json`,
+`ip-hours.json`, `events.jsonl`) ne sont recalculés qu'à ce moment-là. Le jour
+courant vient de `localtime_r`, sans sous-processus.
 
 L'historique global vient de `vnstat`. Les appareils viennent de `ip neigh`,
 complété par un balayage `nmap -sn` sans privilèges. Le SSID vient de `nmcli`,

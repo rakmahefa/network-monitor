@@ -5,15 +5,16 @@
 //! bloque jamais sur `systemctl`, `notify-send`, `nmap` ou la découverte LAN.
 
 use serde_json::Value;
+use std::collections::HashMap;
 #[cfg(not(target_os = "android"))]
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "android"))]
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(not(target_os = "android"))]
 use std::time::Instant;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// Version des documents partagés (`contract.py`).
 pub const CONTRACT_VERSION: u64 = 1;
@@ -34,6 +35,11 @@ pub fn read_contract(path: &std::path::Path, kind: &str) -> Result<Value, String
         .map_err(|error| format!("{} illisible : {error}", path.display()))?;
     let value: Value =
         serde_json::from_str(&text).map_err(|error| format!("{} invalide : {error}", path.display()))?;
+    check_contract(&value, path, kind)?;
+    Ok(value)
+}
+
+fn check_contract(value: &Value, path: &Path, kind: &str) -> Result<(), String> {
     if value["version"].as_u64() != Some(CONTRACT_VERSION) {
         return Err(format!(
             "{} : version {:?}, attendu {CONTRACT_VERSION}",
@@ -48,6 +54,84 @@ pub fn read_contract(path: &std::path::Path, kind: &str) -> Result<Value, String
             value["kind"]
         ));
     }
+    Ok(())
+}
+
+/// Empreinte d'un fichier : date de modification et taille.
+///
+/// Le compagnon remplace ses fichiers d'un bloc (`os.replace`) : deux lectures
+/// qui voient la même empreinte ont lu le même contenu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    modified: SystemTime,
+    len: u64,
+}
+
+/// Empreinte du fichier, ou `None` s'il manque ou n'a pas de date lisible.
+pub fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(Stamp { modified: meta.modified().ok()?, len: meta.len() })
+}
+
+/// Valeur dérivée d'un document, gardée tant que le fichier ne change pas.
+pub type Memo<T> = OnceLock<Mutex<Option<(Stamp, Arc<T>)>>>;
+
+struct CachedJson {
+    stamp: Stamp,
+    kind: String,
+    value: Arc<Value>,
+}
+
+type JsonCache = HashMap<PathBuf, CachedJson>;
+
+fn json_cache() -> &'static Mutex<JsonCache> {
+    static CACHE: OnceLock<Mutex<JsonCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Lit un contrat sans le relire ni le reparser si `(mtime, taille)` n'ont pas bougé.
+pub fn read_contract_cached(path: &Path, kind: &str) -> Result<Arc<Value>, String> {
+    let Some(stamp) = stamp(path) else {
+        json_cache().lock().unwrap().remove(path);
+        return Err(format!("{} illisible", path.display()));
+    };
+    {
+        let cache = json_cache().lock().unwrap();
+        if let Some(entry) = cache.get(path) {
+            if entry.stamp == stamp && entry.kind == kind {
+                return Ok(entry.value.clone());
+            }
+        }
+    }
+    let value = Arc::new(read_contract(path, kind)?);
+    json_cache().lock().unwrap().insert(
+        path.to_path_buf(),
+        CachedJson { stamp, kind: kind.to_string(), value: value.clone() },
+    );
+    Ok(value)
+}
+
+/// Recalcule une valeur dérivée seulement quand le fichier a changé.
+pub fn memoized<T>(
+    slot: &'static Memo<T>,
+    path: &Path,
+    build: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<Arc<T>, String> {
+    let cell = slot.get_or_init(|| Mutex::new(None));
+    let Some(stamp) = stamp(path) else {
+        *cell.lock().unwrap() = None;
+        return Err(format!("{} illisible", path.display()));
+    };
+    {
+        let cached = cell.lock().unwrap();
+        if let Some((seen, value)) = cached.as_ref() {
+            if *seen == stamp {
+                return Ok(value.clone());
+            }
+        }
+    }
+    let value = Arc::new(build(path)?);
+    *cell.lock().unwrap() = Some((stamp, value.clone()));
     Ok(value)
 }
 
@@ -265,6 +349,13 @@ pub fn take_report() -> Option<ActionReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nm-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn version_is_checked() {
@@ -277,6 +368,61 @@ mod tests {
 
         std::fs::write(&path, r#"{"version":9,"kind":"devices"}"#).unwrap();
         assert!(read_contract(&path, "devices").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn cached_contract_is_reused_until_the_file_changes() {
+        let dir = scratch("cache");
+        let path = dir.join("devices.json");
+        std::fs::write(&path, r#"{"version":1,"kind":"devices","devices":[]}"#).unwrap();
+
+        let first = read_contract_cached(&path, "devices").unwrap();
+        let second = read_contract_cached(&path, "devices").unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "le fichier inchangé doit être réutilisé");
+
+        std::fs::write(&path, r#"{"version":1,"kind":"devices","devices":[{"name":"box"}]}"#).unwrap();
+        let third = read_contract_cached(&path, "devices").unwrap();
+        assert!(!Arc::ptr_eq(&first, &third), "le fichier modifié doit être relu");
+        assert_eq!(third["devices"][0]["name"], "box");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn invalid_contract_is_not_cached() {
+        let dir = scratch("invalid");
+        let path = dir.join("devices.json");
+        std::fs::write(&path, r#"{"version":9,"kind":"devices"}"#).unwrap();
+        assert!(read_contract_cached(&path, "devices").is_err());
+
+        std::fs::write(&path, r#"{"version":1,"kind":"devices","devices":[]}"#).unwrap();
+        assert!(read_contract_cached(&path, "devices").is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn memoized_rebuilds_only_when_the_file_changes() {
+        static SLOT: Memo<usize> = OnceLock::new();
+        static BUILDS: AtomicUsize = AtomicUsize::new(0);
+        let dir = scratch("memo");
+        let path = dir.join("app-days.json");
+        std::fs::write(&path, "12").unwrap();
+
+        let build = |path: &Path| {
+            BUILDS.fetch_add(1, Ordering::Relaxed);
+            let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+            Ok(text.len())
+        };
+        let first = memoized(&SLOT, &path, build).unwrap();
+        let second = memoized(&SLOT, &path, build).unwrap();
+        assert_eq!(*first, 2);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(BUILDS.load(Ordering::Relaxed), 1);
+
+        std::fs::write(&path, "123456").unwrap();
+        let third = memoized(&SLOT, &path, build).unwrap();
+        assert_eq!(*third, 6);
+        assert_eq!(BUILDS.load(Ordering::Relaxed), 2);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

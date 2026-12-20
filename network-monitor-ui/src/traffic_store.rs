@@ -11,6 +11,7 @@
 use crate::companion;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 pub const KIND: &str = "traffic-store";
 #[allow(dead_code)]
@@ -202,12 +203,16 @@ impl TrafficStore {
 }
 
 /// Lit le contrat `traffic.json` (écrit par le compagnon).
-pub fn read() -> TrafficStore {
+///
+/// Le magasin 90 jours n'est reconstruit que lorsque le fichier change : les
+/// cycles de collecte suivants réutilisent la même valeur.
+pub fn read() -> Arc<TrafficStore> {
+    static CACHE: companion::Memo<TrafficStore> = OnceLock::new();
     let path = companion::state_dir().join("traffic.json");
-    match companion::read_contract(&path, KIND) {
-        Ok(value) => from_json(&value),
-        Err(error) => TrafficStore { error, ..Default::default() },
-    }
+    companion::memoized(&CACHE, &path, |path| {
+        Ok(from_json(&companion::read_contract(path, KIND)?))
+    })
+    .unwrap_or_else(|error| Arc::new(TrafficStore { error, ..Default::default() }))
 }
 
 fn digits(bytes: &[u8]) -> bool {

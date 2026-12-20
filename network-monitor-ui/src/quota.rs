@@ -96,7 +96,7 @@ impl Settings {
 /// Lit `quota.json` (contrat du compagnon).
 pub fn read() -> Quota {
     let path = companion::state_dir().join("quota.json");
-    match companion::read_contract(&path, "quota") {
+    match companion::read_contract_cached(&path, "quota") {
         Ok(value) => from_json(&value),
         Err(error) => Quota { error, ..Default::default() },
     }

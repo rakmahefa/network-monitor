@@ -36,7 +36,7 @@ impl Tracking {
 /// Lit `tracking.json` (contrat du compagnon).
 pub fn read() -> Tracking {
     let path = companion::state_dir().join("tracking.json");
-    match companion::read_contract(&path, "tracking") {
+    match companion::read_contract_cached(&path, "tracking") {
         Ok(value) => from_json(&value),
         Err(error) => Tracking { error, ..Default::default() },
     }

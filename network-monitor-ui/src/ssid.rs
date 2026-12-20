@@ -50,7 +50,7 @@ pub struct SsidView {
 /// Lit le contrat `ssid.json` (écrit par le compagnon).
 pub fn read() -> SsidView {
     let path = companion::state_dir().join("ssid.json");
-    match companion::read_contract(&path, "ssid-traffic") {
+    match companion::read_contract_cached(&path, "ssid-traffic") {
         Ok(value) => from_json(&value),
         Err(error) => SsidView { error, ..Default::default() },
     }
