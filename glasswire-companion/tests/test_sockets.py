@@ -1,3 +1,5 @@
+import os
+import socket
 import unittest
 
 from glasswire import sockets
@@ -51,6 +53,32 @@ ESTAB 0 0 10.0.0.20:40001 203.0.113.11:443 users:(\"firefox\",pid=1,fd=4) ino:11
         ]
         totals = sockets.by_ip(rows, previous)
         self.assertEqual(totals, {"192.168.1.5": (60, 0)})
+
+
+class OwnersCacheTests(unittest.TestCase):
+    def test_owners_limits_the_scan_to_wanted_inodes(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            inode = os.fstat(sock.fileno()).st_ino
+            owners = sockets.owners({inode})
+        self.assertEqual(set(owners), {inode})
+        self.assertEqual(owners[inode][0], os.getpid())
+        self.assertTrue(owners[inode][1])
+
+    def test_owners_reuses_the_cache_and_purges_closed_inodes(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            inode = os.fstat(sock.fileno()).st_ino
+            cache = {}
+            self.assertIn(inode, sockets.owners({inode}, cache))
+            self.assertIn(inode, cache)
+            self.assertEqual(sockets.owners(set(), cache), {})
+            self.assertEqual(cache, {})
+
+    def test_owners_remembers_invisible_inodes(self):
+        missing = 2**63 - 1
+        cache = {}
+        self.assertEqual(sockets.owners({missing}, cache), {})
+        self.assertIsNone(cache[missing])
+        self.assertEqual(sockets.owners({missing}, cache), {})
 
 
 if __name__ == "__main__":

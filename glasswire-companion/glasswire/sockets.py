@@ -160,15 +160,18 @@ def start_ticks(pid):
         return None
 
 
-def owners():
-    """{inode de socket: (pid, nom)} pour les processus visibles (même UID)."""
+def _scan_owners(wanted=None):
+    """Parcourt /proc et renvoie {inode: (pid, nom)} pour `wanted` (tous si None)."""
     mapping = {}
+    remaining = set(wanted) if wanted is not None else None
     try:
         procs = os.scandir("/proc")
     except OSError:
         return mapping
     with procs:
         for entry in procs:
+            if remaining is not None and not remaining:
+                break
             if not entry.name.isdigit():
                 continue
             pid = int(entry.name)
@@ -189,7 +192,53 @@ def owners():
                         inode = int(link[8:-1])
                     except ValueError:
                         continue
+                    if remaining is not None and inode not in remaining:
+                        continue
                     if name is None:
                         name = process_name(pid)
                     mapping[inode] = (pid, name)
+                    if remaining is not None:
+                        remaining.discard(inode)
+                        if not remaining:
+                            break
     return mapping
+
+
+def owners(wanted=None, cache=None):
+    """{inode de socket: (pid, nom)} pour les processus visibles (même UID).
+
+    `wanted` limite le parcours aux inodes demandés et s'arrête dès qu'ils sont
+    tous trouvés ; sans lui, tout /proc est parcouru. `cache`, tenu par
+    l'appelant entre deux relevés, évite de reparcourir /proc pour les sockets
+    déjà résolues. Un inode introuvable y est mémorisé à `None` : la
+    propriété d'une socket ne change pas, et les sockets d'un autre UID
+    resteraient invisibles à chaque cycle. Les inodes absents de `wanted` sont
+    purgés pour garder une taille bornée.
+    """
+    if wanted is None:
+        mapping = _scan_owners()
+        if cache is not None:
+            cache.clear()
+            cache.update(mapping)
+        return mapping
+    wanted = set(wanted)
+    found = {}
+    if cache is not None:
+        for inode in wanted:
+            owner = cache.get(inode)
+            if owner is not None:
+                found[inode] = owner
+        missing = {inode for inode in wanted if inode not in cache}
+    else:
+        missing = wanted
+    if missing:
+        scanned = _scan_owners(missing)
+        found.update(scanned)
+        if cache is not None:
+            cache.update(scanned)
+            for inode in missing - scanned.keys():
+                cache[inode] = None
+    if cache is not None:
+        for inode in [key for key in cache if key not in wanted]:
+            del cache[inode]
+    return found

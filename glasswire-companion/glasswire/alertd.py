@@ -105,11 +105,13 @@ class SocketTrafficReader(threading.Thread):
         own_start = sockets.start_ticks(os.getpid()) or 0
         starts = {}
         last = {}
+        owners_cache = {}
         last_sample = time.monotonic()
         while not self._stop.is_set():
             started = time.monotonic()
             totals = sockets.read()
-            owners = sockets.owners()
+            wanted = {row[0] for row in totals if len(row) >= 3}
+            owners = sockets.owners(wanted, owners_cache)
             window = {}
             by_interface = {}
             by_address = {}
