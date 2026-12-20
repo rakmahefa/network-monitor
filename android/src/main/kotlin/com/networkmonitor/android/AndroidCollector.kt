@@ -1,6 +1,8 @@
 package com.networkmonitor.android
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.telephony.TelephonyManager
 import android.os.Build
@@ -46,6 +48,9 @@ private data class AppBucketCache(
     val uidCount: Int,
     val days: Map<String, Map<String, Pair<Long, Long>>>,
     val hours: Map<String, Map<Int, Map<String, Pair<Long, Long>>>>,
+    /** Totaux absolus par type de réseau (Wi-Fi / mobile), jour et heure. */
+    val typeDays: Map<Int, Map<String, Pair<Long, Long>>>,
+    val typeHours: Map<Int, Map<String, Map<Int, Pair<Long, Long>>>>,
 )
 
 /**
@@ -553,6 +558,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 uidCount = uids.size,
                 days = days,
                 hours = hours,
+                typeDays = attribution.typeDayTotals,
+                typeHours = attribution.typeHourTotals,
             )
             val doneMs = System.currentTimeMillis()
             var installed = false
@@ -1107,30 +1114,72 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             ifaceLabels.put(name, label)
         }
 
-        val allDays = collectDays(trafficStore)
+        val yesterdayDay = CalendarUtil.addDays(today, -1L)
+        val ssidRequested = !view.ssid.isNullOrEmpty()
+        val bucketTypes = bucketTypesFor(only, state)
+        val cacheDays = if (cache != null) {
+            cache.typeDays.values.flatMap { it.keys }.toSet()
+        } else {
+            emptySet()
+        }
+        val allDays = (collectDays(trafficStore) + cacheDays).distinct().sorted()
         val maxOffset = max(allDays.size - 1, 0).toLong()
         val offset = view.dayOffset.coerceIn(0L, maxOffset)
         val target = if (allDays.isEmpty()) today else allDays[(allDays.size - 1 - offset.toInt()).coerceAtLeast(0)]
         val shownDay = if (offset == 0L) today else target
 
-        val bins = binsForDay(trafficStore, target, only)
+        val activeCache = if (cache != null && cache.day == today && !ssidRequested &&
+            (bucketTypes == null || bucketTypes.isNotEmpty())
+        ) {
+            cache
+        } else {
+            null
+        }
+        var bins = binsForDay(trafficStore, target, only)
+        if (activeCache != null && (target == today || target == yesterdayDay)) {
+            val cacheHours = cacheHourTotals(activeCache, target, bucketTypes)
+            val rx = LongArray(8)
+            val tx = LongArray(8)
+            for ((hour, value) in cacheHours) {
+                val slot = min(max(hour, 0) / 3, 7)
+                rx[slot] += value.first
+                tx[slot] += value.second
+            }
+            bins = bins.mapIndexed { index, bucket -> bucket.copy(rx = rx[index], tx = tx[index]) }
+        }
         val periodRx = bins.sumOf { it.rx }
         val periodTx = bins.sumOf { it.tx }
         val dateLabel = CalendarUtil.labelFromDate(shownDay)
 
-        val dayTotals = dayTotalsByDay(trafficStore, allDays, only)
-        val allDayTotals = dayTotals.all
+        val dayTotalsBase = dayTotalsByDay(trafficStore, allDays, only)
+        val allOverrides = if (activeCache != null) cacheDayOverrides(activeCache, null) else emptyMap()
+        val filteredOverrides = if (activeCache != null) {
+            cacheDayOverrides(activeCache, bucketTypes)
+        } else {
+            emptyMap()
+        }
+        val allDayTotals = dayTotalsBase.all + allOverrides
+        val filteredDayTotals = dayTotalsBase.filtered + filteredOverrides
         val dayUses = allDays.reversed().map { day ->
-            val sums = dayTotals.filtered[day] ?: Pair(0L, 0L)
+            val sums = filteredDayTotals[day] ?: Pair(0L, 0L)
             DayUse(day, CalendarUtil.labelFromDate(day), sums.first, sums.second)
         }
 
-        val months = buildMonths(trafficStore, only)
-        val globalMonths = if (only == null) months else buildMonths(trafficStore, null)
+        val months = buildMonths(trafficStore, only, filteredOverrides)
+        val globalMonths = if (only == null) {
+            months
+        } else {
+            buildMonths(trafficStore, null, allOverrides)
+        }
         val total12m = globalMonths.sumOf { it.rx + it.tx }
 
-        val todayRx = max(deviceRx - baseRx, 0L)
-        val todayTx = max(deviceTx - baseTx, 0L)
+        val bucketToday = if (cache != null && cache.day == today) {
+            cacheDayTotal(cache, today, null)
+        } else {
+            null
+        }
+        val todayRx = bucketToday?.first ?: max(deviceRx - baseRx, 0L)
+        val todayTx = bucketToday?.second ?: max(deviceTx - baseTx, 0L)
         val attrRx = totalsApps.values.sumOf { it.first }
         val attrTx = totalsApps.values.sumOf { it.second }
         val otherRx = max(todayRx - attrRx, 0L)
@@ -1546,6 +1595,67 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         listOf("enabled", "bytes", "period", "start", "end", "interface")
             .joinToString("|") { settings.raw(it)?.toString() ?: "" }
 
+    /** Types de réseau `NetworkStats` correspondant à une interface filtrée. */
+    @Suppress("DEPRECATION")
+    private fun bucketTypesFor(only: String?, state: NetworkState): Set<Int>? {
+        if (only == null) return null
+        if (NetworkUtil.isWifiName(only) ||
+            (only == state.activeIface && state.transport == NetworkCapabilities.TRANSPORT_WIFI)
+        ) {
+            return setOf(ConnectivityManager.TYPE_WIFI)
+        }
+        if (NetworkUtil.isMobileName(only) ||
+            (only == state.activeIface && state.transport == NetworkCapabilities.TRANSPORT_CELLULAR)
+        ) {
+            return setOf(ConnectivityManager.TYPE_MOBILE)
+        }
+        return emptySet()
+    }
+
+    private fun cacheDayTotal(
+        cache: AppBucketCache,
+        day: String,
+        types: Set<Int>?,
+    ): Pair<Long, Long> {
+        var rx = 0L
+        var tx = 0L
+        for ((type, days) in cache.typeDays) {
+            if (types != null && type !in types) continue
+            val value = days[day] ?: continue
+            rx += value.first
+            tx += value.second
+        }
+        return Pair(rx, tx)
+    }
+
+    private fun cacheHourTotals(
+        cache: AppBucketCache,
+        day: String,
+        types: Set<Int>?,
+    ): Map<Int, Pair<Long, Long>> {
+        val out = HashMap<Int, Pair<Long, Long>>()
+        for ((type, days) in cache.typeHours) {
+            if (types != null && type !in types) continue
+            val hours = days[day] ?: continue
+            for ((hour, value) in hours) {
+                val previous = out[hour] ?: Pair(0L, 0L)
+                out[hour] = Pair(previous.first + value.first, previous.second + value.second)
+            }
+        }
+        return out
+    }
+
+    private fun cacheDayOverrides(
+        cache: AppBucketCache,
+        types: Set<Int>?,
+    ): Map<String, Pair<Long, Long>> {
+        val days = HashSet<String>()
+        for (byDay in cache.typeDays.values) days.addAll(byDay.keys)
+        val out = HashMap<String, Pair<Long, Long>>()
+        for (day in days) out[day] = cacheDayTotal(cache, day, types)
+        return out
+    }
+
     private fun binsForDay(store: TrafficStore, day: String, only: String?): List<Bucket> {
         val bins = (0 until 8).map { Bucket(String.format(Locale.US, "%02dh", it * 3), 0L, 0L) }.toMutableList()
         val rx = LongArray(8)
@@ -1562,19 +1672,32 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         return bins.mapIndexed { index, bucket -> bucket.copy(rx = rx[index], tx = tx[index]) }
     }
 
-    private fun buildMonths(store: TrafficStore, only: String?): List<Bucket> {
-        val merged = TreeMap<String, Pair<Long, Long>>()
+    private fun buildMonths(
+        store: TrafficStore,
+        only: String?,
+        dayOverrides: Map<String, Pair<Long, Long>> = emptyMap(),
+    ): List<Bucket> {
+        val byDay = TreeMap<String, Pair<Long, Long>>()
         for (bucket in store.days) {
             if (bucket.key.length < 7) continue
-            val monthKey = bucket.key.substring(0, 7)
-            val previous = merged[monthKey] ?: Pair(0L, 0L)
-            var rx = previous.first
-            var tx = previous.second
+            var rx = 0L
+            var tx = 0L
             for (fact in factsFor(bucket.facts, only)) {
                 rx += fact.rx
                 tx += fact.tx
             }
-            merged[monthKey] = Pair(rx, tx)
+            val previous = byDay[bucket.key] ?: Pair(0L, 0L)
+            byDay[bucket.key] = Pair(previous.first + rx, previous.second + tx)
+        }
+        for ((day, value) in dayOverrides) {
+            if (day.length < 7) continue
+            byDay[day] = value
+        }
+        val merged = TreeMap<String, Pair<Long, Long>>()
+        for ((day, value) in byDay) {
+            val monthKey = day.substring(0, 7)
+            val previous = merged[monthKey] ?: Pair(0L, 0L)
+            merged[monthKey] = Pair(previous.first + value.first, previous.second + value.second)
         }
         val list = merged.entries.map { (key, value) ->
             val month = key.substring(5, 7).toIntOrNull() ?: 1

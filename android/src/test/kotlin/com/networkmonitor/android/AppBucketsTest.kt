@@ -151,4 +151,34 @@ class AppBucketsTest {
         assertEquals(0, result.bucketCount)
         assertEquals(0L, result.bucketSeconds)
     }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun totalsAreAggregatedByTypeAndDay() {
+        val mobile = android.net.ConnectivityManager.TYPE_MOBILE
+        val result = AppBuckets.attribute(
+            listOf(
+                bucket(10001, at(10), at(11), rx = 1000L, tx = 100L),
+                AppBucket(10002, at(10), at(11), 500L, 50L, mobile),
+            ),
+            fromMs = dayStart,
+            toMs = dayStart + 24 * hour,
+            nowMs = dayStart + 24 * hour,
+        )
+
+        assertEquals(Pair(1500L, 150L), result.dayTotals[day])
+        assertEquals(Pair(1500L, 150L), result.hourTotals[day]?.get(10))
+        assertEquals(
+            mapOf(day to Pair(1000L, 100L)),
+            result.typeDayTotals[android.net.ConnectivityManager.TYPE_WIFI],
+        )
+        assertEquals(
+            mapOf(day to Pair(500L, 50L)),
+            result.typeDayTotals[mobile],
+        )
+        assertEquals(
+            Pair(500L, 50L),
+            result.typeHourTotals[mobile]?.get(day)?.get(10),
+        )
+    }
 }

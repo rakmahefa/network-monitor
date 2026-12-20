@@ -95,6 +95,11 @@ Rust considère `apps_available = true`.
   `trafficstats`), `apps_updated_at`, `apps_bucket_seconds`, `apps_problem`
   (`permission_denied`, `query_failed`, `no_buckets`,
   `uid_resolution_failed`, `refreshing`, `collect_failed`) et `apps_error`.
+- Quand les buckets sont disponibles, les totaux et la série du jour de
+  l'Aperçu (graphique, anneau, historique, mois) utilisent ces mêmes totaux
+  absolus, filtrés par type de réseau (Wi-Fi/mobile) selon l'interface
+  choisie. La liste des applications et le graphique restent ainsi cohérents
+  même si l'application vient d'être lancée.
 - Un UID sans compteur exploitable, ou une application système sans trafic,
   n'apparaît pas.
 - Les octets par application sont ajoutés dans `traffic.json` (heures et

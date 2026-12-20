@@ -35,6 +35,14 @@ data class BucketAttribution(
     val hours: Map<String, Map<Int, Map<Int, Pair<Long, Long>>>>,
     val bucketCount: Int,
     val bucketSeconds: Long,
+    /** Totaux par jour, tous UID et tous types de réseau confondus. */
+    val dayTotals: Map<String, Pair<Long, Long>> = emptyMap(),
+    /** Totaux par heure, tous UID et tous types de réseau confondus. */
+    val hourTotals: Map<String, Map<Int, Pair<Long, Long>>> = emptyMap(),
+    /** Totaux par type de réseau puis par jour. */
+    val typeDayTotals: Map<Int, Map<String, Pair<Long, Long>>> = emptyMap(),
+    /** Totaux par type de réseau, puis par jour et par heure. */
+    val typeHourTotals: Map<Int, Map<String, Map<Int, Pair<Long, Long>>>> = emptyMap(),
 )
 
 /**
@@ -133,6 +141,10 @@ object AppBuckets {
         nowMs: Long = toMs,
     ): BucketAttribution {
         val hours = HashMap<String, MutableMap<Int, MutableMap<Int, Pair<Long, Long>>>>()
+        val dayTotals = HashMap<String, Pair<Long, Long>>()
+        val hourTotals = HashMap<String, MutableMap<Int, Pair<Long, Long>>>()
+        val typeDayTotals = HashMap<Int, MutableMap<String, Pair<Long, Long>>>()
+        val typeHourTotals = HashMap<Int, MutableMap<String, MutableMap<Int, Pair<Long, Long>>>>()
         var longest = 0L
         var counted = 0
         for (bucket in buckets) {
@@ -161,6 +173,10 @@ object AppBuckets {
                     val dayHours = hours.getOrPut(day) { HashMap() }
                     val appHours = dayHours.getOrPut(hour) { HashMap() }
                     add(appHours, bucket.uid, rx, tx)
+                    addTotal(dayTotals, day, rx, tx)
+                    addDayHourTotal(hourTotals, day, hour, rx, tx)
+                    addTotal(typeDayTotals.getOrPut(bucket.networkType) { HashMap() }, day, rx, tx)
+                    addTypeHourTotal(typeHourTotals.getOrPut(bucket.networkType) { HashMap() }, day, hour, rx, tx)
                 }
                 cursor = next
             }
@@ -173,7 +189,50 @@ object AppBuckets {
             }
             if (apps.isNotEmpty()) days[day] = apps
         }
-        return BucketAttribution(days, hours, counted, max(longest / 1000L, 0L))
+        return BucketAttribution(
+            days = days,
+            hours = hours,
+            bucketCount = counted,
+            bucketSeconds = max(longest / 1000L, 0L),
+            dayTotals = dayTotals,
+            hourTotals = hourTotals,
+            typeDayTotals = typeDayTotals,
+            typeHourTotals = typeHourTotals,
+        )
+    }
+
+    private fun addTotal(
+        target: MutableMap<String, Pair<Long, Long>>,
+        day: String,
+        rx: Long,
+        tx: Long,
+    ) {
+        val previous = target[day] ?: Pair(0L, 0L)
+        target[day] = Pair(previous.first + rx, previous.second + tx)
+    }
+
+    private fun addDayHourTotal(
+        target: MutableMap<String, MutableMap<Int, Pair<Long, Long>>>,
+        day: String,
+        hour: Int,
+        rx: Long,
+        tx: Long,
+    ) {
+        val dayHours = target.getOrPut(day) { HashMap() }
+        val previous = dayHours[hour] ?: Pair(0L, 0L)
+        dayHours[hour] = Pair(previous.first + rx, previous.second + tx)
+    }
+
+    private fun addTypeHourTotal(
+        target: MutableMap<String, MutableMap<Int, Pair<Long, Long>>>,
+        day: String,
+        hour: Int,
+        rx: Long,
+        tx: Long,
+    ) {
+        val dayHours = target.getOrPut(day) { HashMap() }
+        val previous = dayHours[hour] ?: Pair(0L, 0L)
+        dayHours[hour] = Pair(previous.first + rx, previous.second + tx)
     }
 
     private fun add(target: MutableMap<Int, Pair<Long, Long>>, uid: Int, rx: Long, tx: Long) {

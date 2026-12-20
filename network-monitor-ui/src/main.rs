@@ -1622,6 +1622,7 @@ fn App() -> Element {
             }
 
             if current_tab == "apercu" {
+            div { class: "tabpage overviewpage",
             // Sélecteurs
             div { class: "controls",
                 div { class: "periodpick",
@@ -2083,6 +2084,7 @@ fn App() -> Element {
                 div { class: "note",
                     "Les applications montrent le trafic mesuré {since_note}, pas celui du {snapshot.date_label} : la mesure ne garde pas d'historique par application."
                 }
+            }
             }
             }
 
@@ -2664,7 +2666,7 @@ body { background: #fff; color: var(--ink);
 .ringcell { gap: 0; }
 .ring { display: block; }
 
-.applist { flex: 1; overflow-y: auto; min-height: 60px; }
+.applist { min-height: 0; }
 .empty { padding: 28px 18px; color: var(--faint); font-size: 14px; text-align: center; }
 .approw { display: flex; align-items: center; gap: 14px; padding: 11px 16px;
   cursor: pointer; }
