@@ -175,7 +175,7 @@ def test_notification():
         [
             "notify-send",
             "--app-name=GlassWire",
-            "--icon=network-wired",
+            "--icon=network-monitor",
             "Network Monitor",
             "Les notifications fonctionnent.",
         ],

@@ -73,7 +73,7 @@ def open_quota_page():
         pass
 
 
-def notify(summary, body, icon="network-wired", urgency="normal", dry_run=False, action=None):
+def notify(summary, body, icon="network-monitor", urgency="normal", dry_run=False, action=None):
     if dry_run:
         suffix = f" [action: {action}]" if action else ""
         print(f"[notification] {summary} — {body}{suffix}", flush=True)
@@ -406,7 +406,7 @@ class AlertDaemon:
             notify(
                 action.get("title", ""),
                 action.get("body", ""),
-                icon=action.get("icon", "network-wired"),
+                icon=action.get("icon", "network-monitor"),
                 urgency=action.get("urgency", "normal"),
                 dry_run=self.dry_run,
                 action="Gérer",
@@ -451,7 +451,7 @@ class AlertDaemon:
         command = [
             "notify-send",
             "--app-name=GlassWire",
-            "--icon=network-wired",
+            "--icon=network-monitor",
             "--urgency=low",
             "--expire-time=0",
             "--print-id",
@@ -675,7 +675,7 @@ class AlertDaemon:
         notify(
             "Pic de trafic réseau",
             f"↓ {fmt_rate(rx)}   ↑ {fmt_rate(tx)}  (seuil {float(self.alerts.get('spike_mb_per_s', 0)):.1f} Mo/s)",
-            icon="network-transmit-receive",
+            icon="network-monitor",
             dry_run=self.dry_run,
         )
 
@@ -692,7 +692,7 @@ class AlertDaemon:
         notify(
             "Nouvelle application connectée",
             f"{name} utilise le réseau ({fmt_bytes(total)} en 2 s)",
-            icon="network-wired",
+            icon="network-monitor",
             dry_run=self.dry_run,
         )
 

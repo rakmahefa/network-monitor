@@ -104,11 +104,12 @@ def body_for(event_type, doc):
 
 
 def icon_for(event_type):
-    return {
-        TYPE_WARNING: "dialog-warning",
-        TYPE_EXCEEDED: "dialog-error",
-        TYPE_REMINDER: "dialog-warning",
-    }.get(event_type, "network-wired")
+    """Icône Network Monitor pour toutes les alertes de quota.
+
+    La sévérité reste portée par l'urgence (normale ou critique) ; la couleur
+    jaune/rouge est appliquée côté Android par `setColor`.
+    """
+    return "network-monitor"
 
 
 def urgency_for(event_type):

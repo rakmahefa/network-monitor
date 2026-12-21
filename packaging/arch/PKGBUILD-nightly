@@ -36,6 +36,11 @@ package() {
     printf '#!/bin/sh\nexec /usr/lib/network-monitor/run "$@"\n' \
         | install -Dm755 /dev/stdin "$pkgdir/usr/bin/glasswire-companion"
 
+    install -d "$pkgdir/usr/share/icons/hicolor"
+    cp -r glasswire-companion/icons/hicolor/. "$pkgdir/usr/share/icons/hicolor/"
+    install -Dm644 glasswire-companion/icons/network-monitor.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/network-monitor.svg"
+
     install -Dm644 packaging/arch/network-monitor.desktop \
         "$pkgdir/usr/share/applications/network-monitor.desktop"
     install -Dm644 packaging/arch/glasswire-alertd.service \

@@ -151,6 +151,15 @@ class QuotaStateMachineTests(unittest.TestCase):
         exceeded = quota_notify.summary_body(quota_doc(1200), 0, 0, "10:30")
         self.assertIn("Quota dépassé : 120 %", exceeded)
 
+    def test_quota_notifications_use_the_network_monitor_icon(self):
+        for event_type in (
+            quota_notify.TYPE_WARNING,
+            quota_notify.TYPE_EXCEEDED,
+            quota_notify.TYPE_REMINDER,
+            "inconnu",
+        ):
+            self.assertEqual(quota_notify.icon_for(event_type), "network-monitor")
+
 
 class AlertSettingsQuotaReminderTests(unittest.TestCase):
     def test_quota_reminder_defaults_to_true_and_is_saved(self):

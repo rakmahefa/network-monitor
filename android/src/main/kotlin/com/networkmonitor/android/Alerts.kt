@@ -476,7 +476,7 @@ object Alerts {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
         ensureChannels(manager)
         val notification = newBuilder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_stat_monitor)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
@@ -501,9 +501,7 @@ object Alerts {
         val body = bodyFor(alert.type, alert.consumed, alert.bytes, alert.over, alert.percent)
         val warning = alert.type == TYPE_WARNING
         val builder = newBuilder(context, CHANNEL_QUOTA_ID)
-            .setSmallIcon(
-                if (warning) android.R.drawable.stat_sys_warning else android.R.drawable.stat_notify_error,
-            )
+            .setSmallIcon(R.drawable.ic_stat_monitor)
             .setColor(if (warning) 0xFFFFA000.toInt() else 0xFFD32F2F.toInt())
             .setContentTitle(title)
             .setContentText(body)
@@ -532,7 +530,7 @@ object Alerts {
         val body = summaryBody(quota, mobile, wifi, clock)
         val firstLine = body.lineSequence().firstOrNull() ?: SUMMARY_TITLE
         val builder = newBuilder(context, CHANNEL_STATUS_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_stat_monitor)
             .setContentTitle(SUMMARY_TITLE)
             .setContentText(firstLine)
             .setStyle(Notification.BigTextStyle().bigText(body))

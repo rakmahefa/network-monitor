@@ -11,6 +11,7 @@ PREFIX="${HOME}/.local"
 LIB="${PREFIX}/lib/glasswire-companion"
 BIN="${PREFIX}/bin"
 APPLICATIONS="${PREFIX}/share/applications"
+ICONS="${PREFIX}/share/icons"
 UNITS="${HOME}/.config/systemd/user"
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
@@ -30,6 +31,17 @@ exec "${LIB}/run" "\$@"
 EOF
 chmod +x "${BIN}/glasswire-companion"
 
+say "Icône Network Monitor"
+for size in 16 22 24 32 48 64 128 256; do
+    install -Dm644 "${HERE}/icons/hicolor/${size}x${size}/apps/network-monitor.png" \
+        "${ICONS}/hicolor/${size}x${size}/apps/network-monitor.png"
+done
+install -Dm644 "${HERE}/icons/network-monitor.svg" \
+    "${ICONS}/hicolor/scalable/apps/network-monitor.svg"
+if command -v gtk-update-icon-cache >/dev/null; then
+    gtk-update-icon-cache -q -t -f "${ICONS}/hicolor" >/dev/null 2>&1 || true
+fi
+
 say "Entrée de menu Network Monitor"
 rm -f "${APPLICATIONS}/glasswire-companion.desktop"
 cat > "${APPLICATIONS}/network-monitor.desktop" <<EOF
@@ -39,7 +51,7 @@ Name=Network Monitor
 GenericName=Surveillance réseau
 Comment=Trafic par application, appareils, historique et alertes
 Exec=network-monitor
-Icon=network-wired
+Icon=network-monitor
 Terminal=false
 Categories=System;Monitor;
 Keywords=network;trafic;glasswire;vnstat;alertes;
