@@ -1,9 +1,10 @@
 """Trafic par Wi-Fi (SSID) : accumulation des octets mesurés et état partagé.
 
 Le démon additionne les octets réellement mesurés sur l'interface Wi-Fi et les
-attribue au SSID observé. Le trafic des autres interfaces va dans « Hors Wi-Fi »
-et celui d'une interface Wi-Fi sans SSID lisible dans « SSID masqué ».
-L'historique vnstat n'est jamais réattribué à un SSID.
+attribue au SSID observé. Le trafic d'une interface cellulaire va dans
+« Données mobiles », celui des autres interfaces dans « Hors Wi-Fi » et celui
+d'une interface Wi-Fi sans SSID lisible dans « SSID masqué ». L'historique
+vnstat n'est jamais réattribué à un SSID.
 
 `ssid.json` (contrat version 1, `kind: "ssid-traffic"`) contient la connexion
 en cours, l'archive par jour (30 jours) et les totaux prêts pour l'interface.
@@ -23,6 +24,10 @@ from .util import now_iso
 SSID_KIND = "ssid-traffic"
 HORS_WIFI = "Hors Wi-Fi"
 SSID_MASQUE = "SSID masqué"
+DONNEES_MOBILES = "Données mobiles"
+# Préfixes des interfaces cellulaires, alignés sur `NetworkUtil.isMobileName`
+# côté Android (modem intégré, USB, PPP).
+MOBILE_PREFIXES = ("wwan", "rmnet", "pdp", "ppp", "ccmni", "seth")
 KEEP_DAYS = 30
 SSID_SAVE_SECONDS = 30.0
 PERIODS = (
@@ -36,10 +41,17 @@ def ssid_path():
     return cfg.STATE_DIR / "ssid.json"
 
 
+def is_mobile_name(name):
+    """Vrai pour une interface cellulaire (wwan0, rmnet0, ppp0, modem USB…)."""
+    return str(name or "").lower().startswith(MOBILE_PREFIXES)
+
+
 def label_for(name, ssid="", ssid_interface="", wireless=()):
-    """Libellé réseau d'une interface : SSID, « SSID masqué » ou « Hors Wi-Fi »."""
+    """Libellé réseau : SSID, « Données mobiles », « SSID masqué » ou « Hors Wi-Fi »."""
     if ssid and name == ssid_interface:
         return ssid
+    if is_mobile_name(name):
+        return DONNEES_MOBILES
     if name in set(wireless or ()):
         return SSID_MASQUE
     return HORS_WIFI

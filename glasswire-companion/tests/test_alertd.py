@@ -66,6 +66,40 @@ ESTAB 0 0 10.0.0.20:40001 203.0.113.11:443 users:(\"firefox\",pid=1,fd=4) ino:11
         )
 
 
+class MobileSummaryTotalsTests(unittest.TestCase):
+    def test_today_totals_separate_mobile_from_other_networks(self):
+        doc = {
+            "days": {
+                "2026-12-18": [
+                    {"app": "a", "network": "Données mobiles", "iface": "wwan0", "rx": 100, "tx": 20},
+                    {"app": "a", "network": "Maison", "iface": "wlan0", "rx": 10, "tx": 1},
+                    {"app": "a", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 5, "tx": 0},
+                ]
+            }
+        }
+        with (
+            mock.patch.object(alertd, "Store", return_value=_RecordingStore()),
+            mock.patch.object(alertd.prefs, "publish_tracking"),
+            mock.patch.object(alertd.prefs, "publish_quota"),
+            mock.patch.object(alertd.lan, "current_ssid", return_value=("", "")),
+            mock.patch.object(alertd.lan, "wireless_interfaces", return_value=[]),
+            mock.patch.object(alertd.lan, "interface_addresses", return_value={}),
+        ):
+            daemon = alertd.AlertDaemon(dry_run=True)
+            try:
+                with (
+                    mock.patch.object(traffic_store, "read", return_value=doc),
+                    mock.patch.object(
+                        daemon._sharing_tracker, "exclude_interfaces", return_value=()
+                    ),
+                ):
+                    mobile, wifi = daemon._today_network_totals("2026-12-18")
+            finally:
+                daemon._writer.close()
+        self.assertEqual(mobile, 120)
+        self.assertEqual(wifi, 16)
+
+
 class _RecordingStore:
     """Store minimal : enregistre les ajouts et interdit toute écriture."""
 

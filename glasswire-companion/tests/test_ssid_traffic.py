@@ -19,6 +19,34 @@ class SsidTrafficTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_label_for_separates_mobile_interfaces(self):
+        for name in ("wwan0", "rmnet0", "ppp0", "pdp0", "ccmni0", "seth0", "WWAN1"):
+            self.assertEqual(
+                ssid_traffic.label_for(name, wireless=()), "Données mobiles", name
+            )
+        for name in ("eth0", "wlan0", "lo", ""):
+            self.assertNotEqual(
+                ssid_traffic.label_for(name, wireless=()), "Données mobiles", name
+            )
+
+    def test_mobile_bytes_are_not_folded_into_off_wifi(self):
+        tracker = ssid_traffic.SsidTracker(path=self.path, save_seconds=0.0)
+        doc = tracker.record(
+            {"wlan0": (100.0, 20.0), "eth0": (50.0, 10.0), "wwan0": (30.0, 6.0)},
+            elapsed=2.0,
+            ssid="Maison",
+            ssid_interface="wlan0",
+            wireless=["wlan0"],
+            moment=epoch(2026, 12, 18),
+        )
+        day = list(doc["days"].values())[0]
+        self.assertEqual(day["Données mobiles"], {"rx": 60, "tx": 12})
+        self.assertEqual(day["Hors Wi-Fi"], {"rx": 100, "tx": 20})
+        self.assertEqual(day["Maison"], {"rx": 200, "tx": 40})
+        # Le SSID courant ne compte que les octets Wi-Fi.
+        self.assertEqual(doc["current"]["rx"], 200)
+        self.assertEqual(doc["current"]["tx"], 40)
+
     def test_attributes_wifi_bytes_to_ssid_and_others_separately(self):
         tracker = ssid_traffic.SsidTracker(path=self.path, save_seconds=0.0)
         doc = tracker.record(

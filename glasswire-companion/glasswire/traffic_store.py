@@ -18,14 +18,14 @@ from pathlib import Path
 
 from . import config as cfg
 from . import contract
-from .ssid_traffic import HORS_WIFI, SSID_MASQUE, label_for
+from .ssid_traffic import DONNEES_MOBILES, HORS_WIFI, SSID_MASQUE, label_for
 from .util import now_iso
 
 KIND = "traffic-store"
 APP_OTHER = "Non attribué"
 NET_OFF_WIFI = HORS_WIFI
 NET_WIFI_HIDDEN = SSID_MASQUE
-NET_MOBILE = "Données mobiles"
+NET_MOBILE = DONNEES_MOBILES
 KEEP_DAYS = 90
 SAVE_SECONDS = 30.0
 HOUR_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}$")
