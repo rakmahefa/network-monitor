@@ -68,6 +68,18 @@ class AlertSettingsTests(unittest.TestCase):
             self.assertEqual(written["alerts"]["spike_mb_per_s"], 1.5)
             self.assertFalse((Path(tmp) / "config.tmp").exists())
 
+    def test_load_config_does_not_mutate_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_file = Path(tmp) / "config.json"
+            with mock.patch.object(cfg, "CONFIG_DIR", Path(tmp)), \
+                    mock.patch.object(cfg, "CONFIG_FILE", config_file):
+                config = cfg.load_config()
+                config["alerts"]["enabled"] = False
+                config["tracking"]["excluded_apps"].append("steam")
+                self.assertTrue(cfg.DEFAULTS["alerts"]["enabled"])
+                self.assertEqual(cfg.DEFAULTS["tracking"]["excluded_apps"], [])
+                self.assertTrue(cfg.load_config()["alerts"]["enabled"])
+
     def test_clear_events_replaces_the_journal(self):
         with tempfile.TemporaryDirectory() as tmp:
             events = Path(tmp) / "events.jsonl"

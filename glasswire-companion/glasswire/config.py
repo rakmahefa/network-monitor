@@ -1,5 +1,6 @@
 """Configuration et chemins du compagnon GlassWire."""
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -42,12 +43,12 @@ DEFAULTS = {
 
 
 def _merge(base, override):
-    result = dict(base)
+    result = copy.deepcopy(base)
     for key, value in (override or {}).items():
         if isinstance(value, dict) and isinstance(result.get(key), dict):
             result[key] = _merge(result[key], value)
         else:
-            result[key] = value
+            result[key] = copy.deepcopy(value)
     return result
 
 
