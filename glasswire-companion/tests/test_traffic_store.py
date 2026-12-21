@@ -161,6 +161,24 @@ class TrafficTrackerTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_mobile_interface_becomes_its_own_network(self):
+        tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        doc = tracker.record(
+            {"wwan0": (100.0, 20.0), "eth0": (50.0, 0.0)},
+            elapsed=2.0,
+            moment=epoch(2026, 12, 18, 14),
+        )
+        cells = doc["hours"]["2026-12-18T14"]
+        self.assertEqual(traffic_store.NET_MOBILE, "Données mobiles")
+        self.assertEqual(
+            cells,
+            [
+                {"app": "Non attribué", "network": "Données mobiles", "iface": "wwan0", "rx": 200, "tx": 40},
+                {"app": "Non attribué", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 100, "tx": 0},
+            ],
+        )
+        self.assertEqual(doc["days"]["2026-12-18"], cells)
+
     def test_apps_and_unattributed_interface_bytes(self):
         tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
         doc = tracker.record(

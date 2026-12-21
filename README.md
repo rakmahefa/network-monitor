@@ -73,8 +73,10 @@ temporaire puis `os.replace`).
 | `sharing.json` | partage Wi-Fi (point d'accès) : volume du jour, interfaces AP et archive 90 jours, hors quota |
 
 Le démon écrit `traffic.json` (kind `traffic-store`) : les octets mesurés par
-interface sont classés par réseau (SSID, « Hors Wi-Fi », « SSID masqué ») et
-par interface. Pour les applications, l'adresse locale de chaque socket TCP
+interface sont classés par réseau (SSID, « Données mobiles », « Hors Wi-Fi »,
+« SSID masqué ») et par interface. Une interface cellulaire (`wwan*`,
+`rmnet*`, `pdp*`, `ppp*`, `ccmni*`, `seth*`) va dans « Données mobiles », comme
+sur Android. Pour les applications, l'adresse locale de chaque socket TCP
 détermine d'abord son interface ; le SSID n'est utilisé que si cette interface
 est le Wi-Fi correspondant. Une interface introuvable n'est pas devinée ni
 rangée sous le SSID. Le reste des octets de chaque interface va dans
@@ -254,8 +256,10 @@ premier plan ; le désactiver arrête le service et retire la notification.
 - **SSID :** le SSID courant est lu toutes les 10 s et jamais réattribué à
   l'historique vnstat. `ssid-samples.json` garde les variations avec
   l'interface et le SSID. `ssid.json` additionne les octets réellement mesurés
-  sur l'interface Wi-Fi : le trafic Ethernet va dans « Hors Wi-Fi » et un Wi-Fi
-  sans SSID lisible dans « SSID masqué ». Le suivi commence à l'activation.
+  sur l'interface Wi-Fi : le trafic d'une interface cellulaire va dans
+  « Données mobiles », celui des autres interfaces dans « Hors Wi-Fi » et un
+  Wi-Fi sans SSID lisible dans « SSID masqué ». Le suivi commence à
+  l'activation.
 - **App × SSID :** les octets par application viennent des sockets TCP et sont
   rangés selon l'interface de leur adresse locale, puis sous le SSID de cette
   interface Wi-Fi. Ethernet reste « Hors Wi-Fi ». L'interface d'une socket
