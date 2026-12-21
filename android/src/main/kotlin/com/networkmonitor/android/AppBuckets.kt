@@ -59,6 +59,12 @@ data class AppBucketFetchResult(
     val errors: List<String>,
 )
 
+/** Cause d'un rafraîchissement NetworkStats non installable. */
+data class FetchFailure(
+    val problem: String,
+    val message: String,
+)
+
 object AppBuckets {
     /**
      * Interroge `queryDetails` pour Wi-Fi et mobile.
@@ -128,6 +134,36 @@ object AppBuckets {
             }
         }
         return AppBucketFetchResult(out, queried, errors)
+    }
+
+    /**
+     * Types de réseau dont la requête a échoué, extraits des messages de
+     * `fetch` (`"mobile: SecurityException: …"` → `"mobile"`).
+     */
+    fun failedTypes(errors: List<String>): List<String> =
+        errors.map { it.substringBefore(':').trim() }.filter { it.isNotEmpty() }.distinct()
+
+    /**
+     * Cause d'un rafraîchissement non installable, `null` quand le résultat
+     * couvre tous les types.
+     *
+     * Un type en erreur rend le cache partiel : `TrafficStore.replaceDays`
+     * supprime tous les faits du jour avant d'ajouter les fournis, donc
+     * l'installer effacerait le trafic du type qui n'a pas répondu.
+     */
+    fun fetchFailure(fetched: AppBucketFetchResult): FetchFailure? {
+        val failed = failedTypes(fetched.errors)
+        return when {
+            failed.isNotEmpty() -> FetchFailure(
+                AppsStatusResolver.PROBLEM_QUERY_FAILED,
+                "requête NetworkStats incomplète (${failed.joinToString(", ")}), cache précédent conservé",
+            )
+            fetched.queriedTypes == 0 ->
+                FetchFailure(AppsStatusResolver.PROBLEM_QUERY_FAILED, "requête NetworkStats refusée")
+            fetched.buckets.isEmpty() ->
+                FetchFailure(AppsStatusResolver.PROBLEM_NO_BUCKETS, "aucun bucket NetworkStats")
+            else -> null
+        }
     }
 
     /**
