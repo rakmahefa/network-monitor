@@ -70,6 +70,7 @@ class ContractStore(context: Context) {
                 .put("cooldown_s", 300)
                 .put("notify_new_apps", true)
                 .put("quota_reminder", true)
+                .put("continuous", false)
                 .put("min_app_bytes", 4096)
                 .put("ignore_interfaces", JSONArray().put("lo")))
             .put("devices", JSONObject().put("refresh_s", 30))

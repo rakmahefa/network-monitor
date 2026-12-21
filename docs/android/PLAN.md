@@ -46,6 +46,9 @@ racine du dépôt (`android/`) joue donc à la fois le rôle de :
 │     ├── readSettingsJson(): String                           │
 │     ├── executeActionJson(argsJson): String                  │
 │     └── readIconJson(name): String                           │
+│   MonitorRuntime (collecteur et store partagés du processus)  │
+│     ├── MonitorService (foreground specialUse, tick 60 s)     │
+│     └── BootReceiver (relance si alerts.continuous)           │
 │                                                              │
 │   ContractStore  → fichiers versionnés, écriture atomique     │
 │   AndroidCollector → compteurs, SSID, applis, appareils       │
@@ -103,7 +106,10 @@ valide et écrit les contrats, puis renvoie un résultat uniforme
 | `SsidTraffic.kt` | document `ssid-traffic`, périodes jour/semaine/mois, libellés réservés |
 | `Quota.kt` | validation, bornes de période, calcul vnstat remplacé par l'historique local, `quota.json` |
 | `Tracking.kt` | `tracking.json`, validation des exclusions, sauvegarde de `config.json` |
-| `Alerts.kt` | réglages, validation, sauvegarde, test de notification Android, vidage du journal, état « service » |
+| `Alerts.kt` | réglages, validation, sauvegarde, notifications quota/résumé, test de notification Android, vidage du journal, état « service » |
+| `MonitorRuntime.kt` | singleton partagé `ContractStore` + `AndroidCollector`, état du service |
+| `MonitorService.kt` | service de premier plan opt-in `specialUse` (tick 60 s, résumé `ongoing`, `START_STICKY`) |
+| `BootReceiver.kt` | relance du service au boot et après mise à jour si `alerts.continuous` |
 | `Devices.kt` | lecture `/proc/net/arp`, passerelle, noms DNS, balayage local limité, document `devices.json` |
 | `NetworkUtil.kt` | interfaces, compteurs, route par défaut, libellés réseau, SSID |
 | `AndroidActions.kt` | exécution des actions `alerts`, `tracking`, `quota`, `devices` et message uniforme |
@@ -148,7 +154,7 @@ Détail des champs : voir [`CONTRATS.md`](CONTRATS.md).
 | `ip -o link` | `NetworkInterface.getNetworkInterfaces()` et `ConnectivityManager` |
 | `ip neigh` | `/proc/net/arp`, passerelle de `LinkProperties` |
 | `nmcli` / `iw` | `WifiManager.connectionInfo` (SSID), avec repli « SSID masqué » |
-| `systemctl` service | état local « actif / activé » du collecteur embarqué |
+| `systemctl` service | état local du collecteur embarqué et du service « Suivi continu » opt-in |
 | `notify-send` | `NotificationManager` + canal Android |
 | icônes de thème Linux | icônes `PackageManager` encodées en base64 |
 | vnstat pour le quota | somme des jours locaux du magasin de trafic |
@@ -215,6 +221,15 @@ déduction des octets déjà attribués à cette interface.
   `dx`, build APK et artefact.
 - [x] Vérifier que le job CI ne dépend d'aucun outil Android local.
 
+### Phase 6 bis — suivi continu Android (opt-in)
+
+- [x] `MonitorRuntime` partagé entre l'interface et le service.
+- [x] `MonitorService` `specialUse` (`START_STICKY`, tick 60 s, résumé `ongoing`).
+- [x] `BootReceiver` + permissions `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_SPECIAL_USE` et `RECEIVE_BOOT_COMPLETED`.
+- [x] Réglage `alerts.continuous` dans l'onglet Alertes (désactivé par défaut).
+- [ ] Validation sur appareil réel (démarrage, reboot, permission refusée, Doze).
+
 ### Phase 6 — validation
 
 - [x] `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`
@@ -232,7 +247,7 @@ déduction des octets déjà attribués à cette interface.
 | API Android différentes selon la version | `Build.VERSION.SDK_INT` et replis silencieux ; jamais de crash si une permission manque |
 | compteurs par UID indisponibles | repli sur « Non attribué », jamais de crash |
 | SSID illisible sans permission de localisation | libellé `SSID masqué`, pas d'invention de réseau |
-| absence de service en arrière-plan | collecte pendant l'ouverture de l'app ; limites documentées |
+| absence de service en arrière-plan | service de premier plan opt-in `specialUse` + `BootReceiver` en meilleur effort ; sinon collecte pendant l'ouverture de l'app ; limites documentées |
 | chemins/contrats divergents | tests de validation et mêmes noms de fichiers |
 | compilation Android impossible en local | job CI dédié, `dx build --platform android --release --target aarch64-linux-android`, artefact APK |
 | `cargo --locked` cassé par les nouvelles dépendances | mise à jour de `Cargo.lock` avant la CI |

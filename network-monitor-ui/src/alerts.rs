@@ -19,6 +19,7 @@ pub struct Settings {
     pub cooldown_s: i64,
     pub notify_new_apps: bool,
     pub quota_reminder: bool,
+    pub continuous: bool,
     pub min_app_bytes: i64,
 }
 
@@ -31,6 +32,7 @@ impl Default for Settings {
             cooldown_s: 300,
             notify_new_apps: true,
             quota_reminder: true,
+            continuous: false,
             min_app_bytes: 4096,
         }
     }
@@ -68,6 +70,7 @@ pub fn read_settings() -> Result<Settings, String> {
             cooldown_s: alerts["cooldown_s"].as_i64().unwrap_or(300),
             notify_new_apps: alerts["notify_new_apps"].as_bool().unwrap_or(true),
             quota_reminder: alerts["quota_reminder"].as_bool().unwrap_or(true),
+            continuous: alerts["continuous"].as_bool().unwrap_or(false),
             min_app_bytes: alerts["min_app_bytes"].as_i64().unwrap_or(4096),
         })
     }
@@ -76,13 +79,14 @@ pub fn read_settings() -> Result<Settings, String> {
 impl Settings {
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"enabled\":{},\"spike_mb_per_s\":{},\"spike_samples\":{},\"cooldown_s\":{},\"notify_new_apps\":{},\"quota_reminder\":{},\"min_app_bytes\":{}}}",
+            "{{\"enabled\":{},\"spike_mb_per_s\":{},\"spike_samples\":{},\"cooldown_s\":{},\"notify_new_apps\":{},\"quota_reminder\":{},\"continuous\":{},\"min_app_bytes\":{}}}",
             self.enabled,
             self.spike_mb_per_s,
             self.spike_samples,
             self.cooldown_s,
             self.notify_new_apps,
             self.quota_reminder,
+            self.continuous,
             self.min_app_bytes
         )
     }
@@ -128,6 +132,7 @@ mod tests {
             cooldown_s: 120,
             notify_new_apps: false,
             quota_reminder: false,
+            continuous: true,
             min_app_bytes: 2048,
         };
         let value: Value = serde_json::from_str(&settings.to_json()).unwrap();
@@ -135,5 +140,6 @@ mod tests {
         assert_eq!(value["spike_mb_per_s"], 1.5);
         assert_eq!(value["min_app_bytes"], 2048);
         assert_eq!(value["quota_reminder"], false);
+        assert_eq!(value["continuous"], true);
     }
 }

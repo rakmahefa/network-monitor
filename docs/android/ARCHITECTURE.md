@@ -107,11 +107,40 @@ lever une exception Java.
 | `SsidTraffic` | document `ssid-traffic`, périodes et libellés Wi-Fi |
 | `Quota` | validation, bornes de période, calcul et sauvegarde du quota |
 | `Tracking` | document `tracking`, exclusions et sauvegarde |
-| `Alerts` | réglages, service local, test de notification, vidage des événements |
+| `Alerts` | réglages, validation, sauvegarde, notifications (quota et résumé), test, vidage des événements |
+| `MonitorRuntime` | singleton du processus : `ContractStore` et `AndroidCollector` partagés, état du service |
+| `MonitorService` | service de premier plan opt-in `specialUse` (`START_STICKY`, tick 60 s, résumé `ongoing`) |
+| `BootReceiver` | relance `MonitorService` au boot ou après mise à jour si `alerts.continuous` |
 | `Devices` | lecture des voisins réseau et document `devices.json` |
 | `Formatters` | octets/débits en unités binaires françaises |
 | `CalendarUtil.kt` | dates, fenêtres calendaires et libellés français |
 | `Icons` | icônes `PackageManager` en `data:` base64 |
+
+## Suivi continu Android
+
+Par défaut, le collecteur n'est appelé que par l'interface (toutes les 2 à
+5 s). Le réglage `alerts.continuous` (case « Suivi continu » dans l'onglet
+Alertes, désactivé par défaut) active un service de premier plan :
+
+- `MonitorService` est déclaré `android:foregroundServiceType="specialUse"`
+  avec les permissions `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_SPECIAL_USE` et `RECEIVE_BOOT_COMPLETED` ; il est
+  démarré par `startForegroundService` et renvoie `START_STICKY`.
+- Il utilise le même `AndroidCollector` que l'interface via `MonitorRuntime`
+  (accès sérialisés par `@Synchronized`) et appelle `collect(ViewState(),
+  forceSummary = true)` toutes les 60 s : écriture des contrats, évaluation
+  des seuils de quota et mise à jour du résumé.
+- La notification du résumé (ID `1000`) devient `ongoing` tant que le service
+  tourne. À l'arrêt, `stopForeground` et `cancelSummary` la retirent.
+- `BootReceiver` relaie `BOOT_COMPLETED` et `MY_PACKAGE_REPLACED` vers
+  `MonitorService.start` si `alerts.continuous` est vrai. C'est un meilleur
+  effort : Android 12+ encadre les démarrages en arrière-plan et certains
+  constructeurs exigent une autorisation de démarrage automatique.
+- Aucun wake lock n'est pris : Doze retarde les ticks et les buckets
+  `NetworkStats` rattrapent au réveil. Le SSID lu en arrière-plan peut être
+  indisponible selon la permission de localisation (« SSID masqué »).
+- L'activité redémarre aussi le service à l'ouverture si le réglage est actif
+  et le service arrêté (repli si le boot n'a pas fonctionné).
 
 ## Adaptations Rust
 

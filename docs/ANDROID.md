@@ -66,6 +66,17 @@ précédentes (`mipmap-*/ic_monitor.png`). Le manifeste de l'application est
 `network-monitor-ui/Dioxus.toml` ; il reprend les permissions et l'activité
 principale et pointe vers `@mipmap/ic_monitor`.
 
+## Suivi continu
+
+Par défaut, la collecte s'arrête avec l'application. Le réglage opt-in
+« Suivi continu » (`alerts.continuous`, onglet Alertes) démarre un service de
+premier plan `specialUse` (`MonitorService`) qui collecte toutes les 60 s,
+met à jour le résumé « Données utilisées aujourd'hui » en notification
+`ongoing` et évalue les seuils de quota application fermée. `BootReceiver` le
+relance au démarrage si le réglage est actif (meilleur effort selon le
+constructeur) ; sans ce réglage, l'application reste seule à collecter.
+Désactiver le réglage arrête le service et retire la notification.
+
 ## Journal de diagnostic
 
 Au démarrage, l'application écrit un journal dans

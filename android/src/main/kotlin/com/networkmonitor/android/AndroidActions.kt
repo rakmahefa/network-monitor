@@ -99,14 +99,26 @@ object AndroidActions {
                 return JSONObject()
                     .put("ok", false)
                     .put("errors", jsonArrayOfStrings(listOf(parseError ?: "JSON invalide")))
-                    .put("service", Alerts.serviceState())
+                    .put("service", Alerts.serviceState(store))
             }
             val result = Alerts.saveSettings(store, payload)
-            if (result.bool("ok", false) &&
-                store.loadConfig().obj("alerts")?.bool("enabled", true) == true &&
-                !Permissions.notificationGranted(context)
-            ) {
-                Permissions.requestNotificationPermission()
+            if (result.bool("ok", false)) {
+                val alerts = store.loadConfig().obj("alerts")
+                val continuous = alerts?.bool("continuous", false) == true
+                if (continuous) {
+                    if (!Permissions.notificationGranted(context)) {
+                        Permissions.requestNotificationPermission()
+                    }
+                    MonitorService.start(context)
+                } else {
+                    MonitorService.stop(context)
+                }
+                result.put("service", Alerts.serviceState(store))
+                if (alerts?.bool("enabled", true) == true &&
+                    !Permissions.notificationGranted(context)
+                ) {
+                    Permissions.requestNotificationPermission()
+                }
             }
             return result
         }
@@ -122,7 +134,7 @@ object AndroidActions {
             .put("ok", true)
             .put("errors", JSONArray())
             .put("alerts", Alerts.settingsFromConfig(config))
-            .put("service", Alerts.serviceState())
+            .put("service", Alerts.serviceState(store))
             .put("events", alertsJson(Alerts.recentAlerts(events, 80)))
     }
 

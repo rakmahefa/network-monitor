@@ -13,8 +13,8 @@ import org.json.JSONObject
 class NetworkMonitorPlugin(activity: Activity) {
     private val activity = activity
     private val context = activity.applicationContext
-    private val store = ContractStore(context)
-    private val collector = AndroidCollector(context, store)
+    private val store = MonitorRuntime.store(context)
+    private val collector = MonitorRuntime.collector(context)
     private var snapshots = 0
 
     init {

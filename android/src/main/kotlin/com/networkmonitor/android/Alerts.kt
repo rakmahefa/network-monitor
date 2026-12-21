@@ -148,8 +148,13 @@ object Alerts {
             .put("cooldown_s", alerts.i64("cooldown_s", 300L))
             .put("notify_new_apps", alerts.bool("notify_new_apps", true))
             .put("quota_reminder", alerts.bool("quota_reminder", true))
+            .put("continuous", alerts.bool("continuous", false))
             .put("min_app_bytes", alerts.i64("min_app_bytes", 4096L))
     }
+
+    /** Suivi continu opt-in (service de premier plan Android). */
+    fun continuousEnabled(store: ContractStore): Boolean =
+        store.loadConfig().obj("alerts")?.bool("continuous", false) == true
 
     fun readSettingsJson(store: ContractStore): JSONObject {
         if (!store.configFile.exists()) {
@@ -199,12 +204,12 @@ object Alerts {
                 clean.put(key, asLong)
             }
         }
-        for (key in listOf("enabled", "notify_new_apps", "quota_reminder")) {
+        for (key in listOf("enabled", "notify_new_apps", "quota_reminder", "continuous")) {
             if (!source.has(key)) {
-                if (key == "quota_reminder") {
-                    clean.put(key, true)
-                } else {
-                    errors.add("$key manquant")
+                when (key) {
+                    "quota_reminder" -> clean.put(key, true)
+                    "continuous" -> clean.put(key, false)
+                    else -> errors.add("$key manquant")
                 }
             } else {
                 clean.put(key, source.bool(key, false))
@@ -213,11 +218,15 @@ object Alerts {
         return Pair(clean, errors)
     }
 
-    fun serviceState(): JSONObject = JSONObject()
-        .put("active", "actif")
-        .put("enabled", "activé")
-        .put("ok", true)
-        .put("error", "")
+    fun serviceState(store: ContractStore? = null): JSONObject {
+        val continuous = store?.let { continuousEnabled(it) } ?: false
+        val running = MonitorRuntime.serviceActive
+        return JSONObject()
+            .put("active", if (running) "actif" else "arrêté")
+            .put("enabled", if (continuous) "activé" else "désactivé")
+            .put("ok", true)
+            .put("error", "")
+    }
 
     fun saveSettings(store: ContractStore, payload: JSONObject): JSONObject {
         val (clean, errors) = validate(payload)
@@ -225,7 +234,7 @@ object Alerts {
             return JSONObject()
                 .put("ok", false)
                 .put("errors", jsonArrayOfStrings(errors))
-                .put("service", serviceState())
+                .put("service", serviceState(store))
         }
         val config = store.loadConfig()
         val before = config.obj("alerts")?.copyObject() ?: JSONObject()
@@ -238,14 +247,14 @@ object Alerts {
             return JSONObject()
                 .put("ok", false)
                 .put("errors", jsonArrayOfStrings(listOf("écriture impossible : ${error.message}")))
-                .put("service", serviceState())
+                .put("service", serviceState(store))
         }
         // Sur Android le collecteur est embarqué : le « redémarrage » réussit toujours.
         return JSONObject()
             .put("ok", true)
             .put("errors", JSONArray())
             .put("saved", clean)
-            .put("service", serviceState())
+            .put("service", serviceState(store))
     }
 
     // ------------------------------------------------------- quota (pur)
@@ -512,16 +521,14 @@ object Alerts {
         return true
     }
 
-    fun updateSummary(
+    private fun buildSummary(
         context: Context,
         quota: QuotaSnapshot,
         mobile: Long,
         wifi: Long,
         clock: String,
-    ): Boolean {
-        if (!canNotify(context)) return false
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
-        ensureChannels(manager)
+        ongoing: Boolean,
+    ): Notification {
         val body = summaryBody(quota, mobile, wifi, clock)
         val firstLine = body.lineSequence().firstOrNull() ?: SUMMARY_TITLE
         val builder = newBuilder(context, CHANNEL_STATUS_ID)
@@ -533,12 +540,59 @@ object Alerts {
             .setGroupSummary(true)
             .setOnlyAlertOnce(true)
             .setAutoCancel(false)
+            .setOngoing(ongoing)
         addQuotaAction(builder, context)
         if (Build.VERSION.SDK_INT < 26) {
             builder.setPriority(Notification.PRIORITY_LOW)
         }
-        manager.notify(SUMMARY_ID, builder.build())
+        return builder.build()
+    }
+
+    /** Notification de premier plan affichée dès le démarrage du service. */
+    fun ongoingNotification(context: Context): Notification {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        if (manager != null) ensureChannels(manager)
+        var quota = QuotaSnapshot.fromDoc(Quota.emptyDoc())
+        var mobile = 0L
+        var wifi = 0L
+        try {
+            val store = MonitorRuntime.store(context)
+            if (store.quotaFile.exists()) {
+                quota = QuotaSnapshot.fromDoc(JSONObject(store.readText(store.quotaFile)))
+            }
+            val bucket = TrafficStore.read(store).day(CalendarUtil.localDay())
+            if (bucket != null) {
+                for (fact in bucket.facts) {
+                    val total = fact.rx + fact.tx
+                    if (fact.network == TrafficStore.NET_MOBILE) mobile += total else wifi += total
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return buildSummary(context, quota, mobile, wifi, CalendarUtil.localClock(), true)
+    }
+
+    fun updateSummary(
+        context: Context,
+        quota: QuotaSnapshot,
+        mobile: Long,
+        wifi: Long,
+        clock: String,
+        ongoing: Boolean = MonitorRuntime.serviceActive,
+    ): Boolean {
+        if (!canNotify(context)) return false
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        ensureChannels(manager)
+        manager.notify(SUMMARY_ID, buildSummary(context, quota, mobile, wifi, clock, ongoing))
         return true
+    }
+
+    fun cancelSummary(context: Context) {
+        try {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            manager.cancel(SUMMARY_ID)
+        } catch (_: Exception) {
+        }
     }
 
     fun clearQuotaAlerts(context: Context) {

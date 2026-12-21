@@ -25,5 +25,8 @@ min_sdk = 24
 "android.permission.ACCESS_FINE_LOCATION" = { description = "Lire le SSID du Wi-Fi actif sur Android 8.1 et versions suivantes." }
 "android.permission.NEARBY_WIFI_DEVICES" = { description = "Lire le Wi-Fi actif sur Android 13 et versions suivantes." }
 "android.permission.PACKAGE_USAGE_STATS" = { description = "Accéder en lecture aux statistiques d'utilisation réseau (permission spéciale)." }
-"android.permission.POST_NOTIFICATIONS" = { description = "Afficher les alertes et la notification de test." }
+"android.permission.POST_NOTIFICATIONS" = { description = "Afficher les alertes, le résumé du jour et la notification du suivi continu." }
+"android.permission.FOREGROUND_SERVICE" = { description = "Exécuter le suivi continu en service de premier plan." }
+"android.permission.FOREGROUND_SERVICE_SPECIAL_USE" = { description = "Type specialUse du service de suivi continu." }
+"android.permission.RECEIVE_BOOT_COMPLETED" = { description = "Relancer le suivi continu au démarrage si activé." }
 "android.permission.QUERY_ALL_PACKAGES" = { description = "Associer le trafic réseau aux applications installées et à leurs icônes." }

@@ -2,12 +2,24 @@
 
 Sur Android, le compagnon Python n'est pas lancé. La collecte est assurée par
 `AndroidCollector` dans le module `android/`, à chaque appel du snapshot
-(toutes les 2 à 5 s selon l'état de l'interface).
+(toutes les 2 à 5 s selon l'état de l'interface), et par le service de suivi
+continu opt-in toutes les 60 s.
 
 ## Contraintes Android
 
-- Pas de démon en arrière-plan : la collecte s'arrête quand le processus de
-  l'application est tué.
+- Par défaut, pas de démon en arrière-plan : la collecte s'arrête quand le
+  processus de l'application est tué. Le réglage `alerts.continuous`
+  (« Suivi continu ») démarre un service de premier plan `specialUse`
+  (`MonitorService`, `START_STICKY`, tick de 60 s) qui utilise le même
+  `AndroidCollector` partagé via `MonitorRuntime`, met à jour le résumé
+  `ongoing` et évalue les seuils de quota application fermée. Le service est
+  relancé au boot par `BootReceiver` en meilleur effort (Android 12+ encadre
+  les démarrages en arrière-plan ; certains constructeurs coupent les services
+  sans autorisation de démarrage automatique ni désactivation de
+  l'optimisation de batterie).
+- Aucun wake lock n'est pris : Doze retarde les ticks du service et les
+  buckets `NetworkStats` rattrapent au réveil. En arrière-plan, la lecture du
+  SSID peut être refusée et retomber sur `SSID masqué`.
 - Les API `TrafficStats` donnent des compteurs cumulés depuis le démarrage
   pour l'appareil ou par UID ; seuls les deltas entre deux appels sont
   enregistrés.

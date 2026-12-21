@@ -2451,6 +2451,13 @@ fn App() -> Element {
                             onclick: move |_| { let mut form = alert_form(); form.quota_reminder = !form.quota_reminder; alert_form.set(form); },
                             if alert_form().quota_reminder { "Rappel quotidien : oui" } else { "Rappel quotidien : non" }
                         }
+                        if cfg!(target_os = "android") {
+                            button { class: if alert_form().continuous { "chip on" } else { "chip" },
+                                "title": "Démarrer le suivi continu en arrière-plan (service de premier plan et notification permanente)",
+                                onclick: move |_| { let mut form = alert_form(); form.continuous = !form.continuous; alert_form.set(form); },
+                                if alert_form().continuous { "Suivi continu : oui" } else { "Suivi continu : non" }
+                            }
+                        }
                         label { class: "field",
                             span { "Seuil de pic (Mo/s)" }
                             input { class: "forminput", r#type: "number", step: "0.5", min: "0.1", max: "1000",
@@ -2524,8 +2531,14 @@ fn App() -> Element {
                     if !alert_msg().is_empty() {
                         div { class: if alert_busy() { "datanote" } else if alert_ok() { "datanote info" } else { "datanote error" }, "{alert_msg}" }
                     }
-                    div { class: "notice",
-                        "Les réglages sont validés puis écrits d'un bloc par le compagnon. Le redémarrage et la notification passent par systemctl et notify-send, hors du fil de l'interface."
+                    if cfg!(target_os = "android") {
+                        div { class: "notice",
+                            "Le suivi continu démarre un service de premier plan (notification « Données utilisées aujourd'hui ») et se relance au redémarrage si le constructeur le permet. Pour fiabiliser l'arrière-plan, autorisez le démarrage automatique et désactivez l'optimisation de batterie pour Network Monitor."
+                        }
+                    } else {
+                        div { class: "notice",
+                            "Les réglages sont validés puis écrits d'un bloc par le compagnon. Le redémarrage et la notification passent par systemctl et notify-send, hors du fil de l'interface."
+                        }
                     }
                     div { class: "secthead", "Événements récents" }
                     if snapshot.recent_alerts.is_empty() {

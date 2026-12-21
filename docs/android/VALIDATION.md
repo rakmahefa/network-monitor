@@ -37,6 +37,11 @@ adb shell appops set com.networkmonitor.app GET_USAGE_STATS ignore
 | Wi-Fi et mobile | Générer du trafic sur chaque type de réseau, vérifier le journal | Une seule requête par type, pas de double comptage `subscriberId`/`null`, erreurs par type détaillées si un type échoue | À exécuter sur appareil |
 | Fluidité | Naviguer pendant un rafraîchissement | Aucun blocage de l'interface, pas de pic de débit par application, graphique temps réel inchangé | À exécuter sur appareil |
 | Échec de requête | Refuser l'accès ou simuler l'absence de buckets | `apps_problem` vaut `permission_denied`, `query_failed`, `no_buckets` ou `uid_resolution_failed` ; message lisible et journal `networkstats:` | Vérifié par tests unitaires (`AppsStatusTest`) |
+| Suivi continu | Onglet Alertes, activer « Suivi continu », enregistrer | Permission de notification demandée si besoin, service de premier plan actif, notification « Données utilisées aujourd'hui » `ongoing`, résumé mis à jour toutes les 60 s | À exécuter sur appareil |
+| Seuils app fermée | Suivi continu actif, fermer l'application, franchir 90 % puis 100 % du quota | Alertes jaune puis rouge et événements journalisés sans l'interface ouverte | À exécuter sur appareil |
+| Désactivation | Couper « Suivi continu » puis enregistrer | Service arrêté, notification `ongoing` retirée, aucun crash | À exécuter sur appareil |
+| Redémarrage | Suivi continu actif, redémarrer l'appareil | Service relancé si le constructeur l'autorise ; sinon repli sur ouverture manuelle de l'application | À exécuter sur appareil |
+| Permission refusée | Refuser `POST_NOTIFICATIONS`, activer le suivi continu | Service sans crash, résumé non affiché, alertes de quota journalisées | À exécuter sur appareil |
 
 ## Vérifications locales exécutées
 

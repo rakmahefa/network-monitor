@@ -26,8 +26,8 @@ Cinq destinations :
   7 jours, 30 jours) ;
 - **Historique** — totaux du jour, d'hier, du mois et de 12 mois, jours et mois
   vnstat ;
-- **Alertes** — événements, état du service, réglages, test de notification et
-  vidage du journal.
+- **Alertes** — événements, état du service, réglages (dont le suivi continu
+  sur Android), test de notification et vidage du journal.
 
 La période est partagée entre l'Aperçu, Applications et le filtre SSID :
 **Aujourd'hui** couvre le jour courant, **Semaine** le lundi → aujourd'hui et
@@ -195,6 +195,7 @@ ensuite le service avec `systemctl --user restart`.
 | `alerts.cooldown_s` | `300` | délai minimal entre deux alertes |
 | `alerts.notify_new_apps` | `true` | alerter sur une nouvelle application |
 | `alerts.quota_reminder` | `true` | rappel quotidien tant que le quota est dépassé |
+| `alerts.continuous` | `false` | suivi continu Android (service de premier plan, relance au boot si le constructeur le permet) |
 | `alerts.min_app_bytes` | `4096` | trafic minimal pour suivre une application |
 | `alerts.ignore_interfaces` | `["lo"]` | interfaces ignorées |
 | `devices.refresh_s` | `30` | rafraîchissement de la liste des appareils |
@@ -218,7 +219,9 @@ selon le serveur ; Android : extra `open=quota`). Le résumé « Données
 utilisées aujourd'hui » est mis à jour au plus toutes les 60 s : notification
 remplaçable sur bureau (`--print-id` / `--replace-id`), résumé du groupe
 `network-monitor` sur Android (canaux `network-monitor`,
-`network-monitor-quota` et `network-monitor-status`).
+`network-monitor-quota` et `network-monitor-status`). Quand le suivi continu
+Android est actif, ce résumé devient la notification `ongoing` du service de
+premier plan ; le désactiver arrête le service et retire la notification.
 
 ## Mesure et limites
 
@@ -248,8 +251,15 @@ remplaçable sur bureau (`--print-id` / `--replace-id`), résumé du groupe
 - **Changement d'heure :** les heures sont locales. À l'automne, l'heure
   répétée est fusionnée ; au printemps, l'heure sautée est absente.
 - Le pare-feu est en lecture seule.
-- **Android :** il n'y a pas de démon en arrière-plan, la collecte s'arrête
-  quand l'application est tuée. Les octets par application viennent des
+- **Android :** par défaut, la collecte s'arrête quand l'application est tuée.
+  Le réglage opt-in « Suivi continu » (`alerts.continuous`) démarre un service
+  de premier plan (`specialUse`, tick de 60 s, sans wake lock) qui met à jour
+  le résumé et évalue les seuils de quota application fermée, et se relance
+  au redémarrage via `BootReceiver` en meilleur effort. Android 12+ encadre
+  les démarrages depuis l'arrière-plan et certains constructeurs coupent les
+  services sauf si le démarrage automatique est autorisé et l'optimisation de
+  batterie désactivée ; Doze décale les ticks et le SSID en arrière-plan peut
+  devenir « SSID masqué ». Les octets par application viennent des
   buckets `NetworkStatsManager.queryDetails` (Wi-Fi et mobile) lorsque
   l'accès « Utilisation des données » est accordé ; sans cet accès, le repli
   `TrafficStats` par UID ne mesure en pratique que Network Monitor et

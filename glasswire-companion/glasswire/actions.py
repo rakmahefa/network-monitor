@@ -60,6 +60,7 @@ def read_state(limit=80):
             "cooldown_s": int(float(alerts.get("cooldown_s", 300))),
             "notify_new_apps": bool(alerts.get("notify_new_apps", True)),
             "quota_reminder": bool(alerts.get("quota_reminder", True)),
+            "continuous": bool(alerts.get("continuous", False)),
             "min_app_bytes": int(alerts.get("min_app_bytes", 4096)),
         },
         "service": service_state(),
@@ -128,10 +129,12 @@ def validate(payload):
             errors.append(f"{key} hors bornes ({low} à {high})")
             continue
         clean[key] = round(value, 2) if key == "spike_mb_per_s" else value
-    for key in ("enabled", "notify_new_apps", "quota_reminder"):
+    for key in ("enabled", "notify_new_apps", "quota_reminder", "continuous"):
         if key not in source:
             if key == "quota_reminder":
                 clean[key] = True
+            elif key == "continuous":
+                clean[key] = False
             else:
                 errors.append(f"{key} manquant")
         else:

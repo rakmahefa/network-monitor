@@ -139,9 +139,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var lastSpikeElapsedMs: Long? = null
 
     @Synchronized
-    fun collect(view: ViewState): String {
+    fun collect(view: ViewState, forceSummary: Boolean = false): String {
         return try {
-            buildSnapshot(view).toString()
+            buildSnapshot(view, forceSummary).toString()
         } catch (error: Throwable) {
             NetworkMonitorLog.error("collecteur: buildSnapshot en échec", error)
             fallbackSnapshot(view, "collecte Android indisponible : ${error.message ?: error.javaClass.simpleName}").toString()
@@ -911,7 +911,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         return map
     }
 
-    private fun buildSnapshot(view: ViewState): JSONObject {
+    private fun buildSnapshot(view: ViewState, forceSummary: Boolean = false): JSONObject {
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         val today = CalendarUtil.localDay(nowWall)
@@ -1237,7 +1237,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             }
             lastQuotaSaveMs = nowElapsed
         }
-        evaluateQuotaNotifications(quotaDoc, model, settings, today, nowWall, nowElapsed)
+        evaluateQuotaNotifications(quotaDoc, model, settings, today, nowWall, nowElapsed, forceSummary)
 
         // 9. Débits en direct (battement de cœur).
         val liveDoc = buildLiveDoc(rates, appRates, state, activeNetwork, activeIface, nowWall)
@@ -1524,7 +1524,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("ssid_month", bucketsJson(ssidMonth))
             .put("ssid_week_apps", appsJson(ssidWeekApps))
             .put("ssid_month_apps", appsJson(ssidMonthApps))
-            .put("service", JSONObject().put("active", "actif").put("enabled", "activé").put("error", ""))
+            .put("service", Alerts.serviceState(store))
             .put("recent_alerts", alertsJson(recentAlerts))
             .put("live", liveView)
             .put("slice_apps", appsJson(sliceApps))
@@ -1805,6 +1805,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         today: String,
         nowWall: Long,
         nowElapsed: Long,
+        forceSummary: Boolean = false,
     ) {
         val snapshot = QuotaSnapshot.fromDoc(quotaDoc)
         val previous = quotaNotifyState ?: Alerts.loadQuotaState(store).also { quotaNotifyState = it }
@@ -1837,11 +1838,17 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             Alerts.postQuotaAlert(appContext, action)
             refreshSummary = true
         }
-        if (refreshSummary || lastSummaryMs == 0L || nowElapsed - lastSummaryMs >= 60_000L) {
+        if (forceSummary || refreshSummary || lastSummaryMs == 0L || nowElapsed - lastSummaryMs >= 60_000L) {
             val (mobile, wifi) = todayNetworkTotals(model, today)
-            if (Alerts.updateSummary(appContext, snapshot, mobile, wifi, CalendarUtil.localClock(nowWall))) {
-                lastSummaryMs = nowElapsed
-            }
+            val posted = Alerts.updateSummary(
+                appContext,
+                snapshot,
+                mobile,
+                wifi,
+                CalendarUtil.localClock(nowWall),
+                ongoing = MonitorRuntime.serviceActive,
+            )
+            if (posted) lastSummaryMs = nowElapsed
         }
     }
 
@@ -2242,6 +2249,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 .put("cooldown_s", 300L)
                 .put("notify_new_apps", true)
                 .put("quota_reminder", true)
+                .put("continuous", false)
                 .put("min_app_bytes", 4096L))
             .put("tracking", Tracking.defaultView())
             .put("quota", Quota.emptyDoc())
@@ -2257,7 +2265,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("ssid_month", JSONArray())
             .put("ssid_week_apps", JSONArray())
             .put("ssid_month_apps", JSONArray())
-            .put("service", JSONObject().put("active", "actif").put("enabled", "activé").put("error", ""))
+            .put("service", Alerts.serviceState(store))
             .put("recent_alerts", JSONArray())
             .put("live", JSONObject()
                 .put("rx_bps", 0.0)

@@ -180,6 +180,22 @@ class AlertSettingsQuotaReminderTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertFalse(clean["quota_reminder"])
 
+    def test_continuous_defaults_to_false_and_is_saved(self):
+        base = {
+            "enabled": True,
+            "spike_mb_per_s": 3.0,
+            "spike_samples": 2,
+            "cooldown_s": 300,
+            "notify_new_apps": True,
+            "min_app_bytes": 4096,
+        }
+        clean, errors = actions.validate(base)
+        self.assertEqual(errors, [])
+        self.assertFalse(clean["continuous"])
+        clean, errors = actions.validate({**base, "continuous": True})
+        self.assertEqual(errors, [])
+        self.assertTrue(clean["continuous"])
+
     def test_format_events_labels_quota_events(self):
         formatted = actions._format_events(
             [

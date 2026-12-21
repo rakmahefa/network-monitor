@@ -74,6 +74,7 @@ Valeurs par défaut, fusion récursive avec le fichier existant :
     "cooldown_s": 300,
     "notify_new_apps": true,
     "quota_reminder": true,
+    "continuous": false,
     "min_app_bytes": 4096,
     "ignore_interfaces": ["lo"]
   },
@@ -119,8 +120,8 @@ Messages :
 ```
 
 `spike_mb_per_s` est arrondi à deux décimales. `enabled`,
-`notify_new_apps` et `quota_reminder` sont des booléens ; `quota_reminder`
-absent vaut `true`.
+`notify_new_apps`, `quota_reminder` et `continuous` sont des booléens ;
+`quota_reminder` absent vaut `true`, `continuous` absent vaut `false`.
 
 ### Résultat de `alerts --save`
 
@@ -146,13 +147,20 @@ local et réussit ; la configuration est écrite avant.
 ### Service
 
 Sur Linux, `service_state()` interroge `systemctl --user`. Sur Android, le
-collecteur est embarqué dans l'application :
+collecteur est embarqué dans l'application et le service de premier plan
+« Suivi continu » est opt-in :
 
 ```json
 { "active": "actif", "enabled": "activé", "ok": true, "error": "" }
 ```
 
-Les champs `active` et `enabled` restent des chaînes affichables.
+`active` vaut `actif` si le service tourne, sinon `arrêté` ; `enabled` vaut
+`activé` si `alerts.continuous` est vrai, sinon `désactivé`. Les champs
+`active` et `enabled` restent des chaînes affichables. À l'enregistrement des
+alertes, `continuous` vrai demande `POST_NOTIFICATIONS` si besoin et démarre
+`MonitorService` ; `continuous` faux arrête le service et retire la
+notification de résumé. Le démarrage peut échouer sans crash (permission
+refusée, restriction constructeur) et reste réessayable depuis l'application.
 
 ### Notification de test
 
@@ -217,7 +225,9 @@ du quota + heure du dernier relevé, `setGroupSummary`, `setOnlyAlertOnce`,
 `BigTextStyle`), avertissement `1101`, dépassement `1102`, rappel `1103`,
 alertes existantes `1001`. Les notifications de quota et le résumé portent
 l'action « Gérer » qui ouvre l'application avec l'extra `open=quota` (page
-« Volume de données »).
+« Volume de données »). Quand le service de suivi continu tourne, le résumé
+`1000` est la notification `ongoing` du service (`setOngoing(true)`), mise à
+jour à chaque tick de 60 s ; il est annulé à l'arrêt du service.
 
 Seuils fixes : avertissement à 90 %, dépassement à 100 %. Une seule alerte de
 chaque type par période (`period + start + end`), un saut direct au-delà de

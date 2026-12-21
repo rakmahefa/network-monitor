@@ -2,6 +2,9 @@ package dev.dioxus.main
 
 import android.content.Intent
 import android.os.Bundle
+import com.networkmonitor.android.Alerts
+import com.networkmonitor.android.MonitorRuntime
+import com.networkmonitor.android.MonitorService
 import com.networkmonitor.android.NetworkMonitorLog
 import com.networkmonitor.android.OpenTarget
 
@@ -27,6 +30,14 @@ class MainActivity : WryActivity() {
         } catch (error: Throwable) {
             NetworkMonitorLog.crash("MainActivity.onCreate", error)
             throw error
+        }
+        try {
+            val app = applicationContext
+            if (Alerts.continuousEnabled(MonitorRuntime.store(app))) {
+                MonitorService.start(app)
+            }
+        } catch (error: Throwable) {
+            NetworkMonitorLog.error("MainActivity: suivi continu", error)
         }
     }
 
