@@ -116,11 +116,11 @@ class AlertsQuotaTest {
 
     @Test
     fun summaryBodyMatchesCompanionFormat() {
-        val body = Alerts.summaryBody(doc(500L), 300L, 700L, "10:30")
+        val body = Alerts.summaryBody(doc(500L), 300L, 700L, 0L, "10:30")
         assertTrue(body.contains("Mobile : 300 o · Wi-Fi : 700 o"))
         assertTrue(body.contains("Quota : 50 %"))
         assertTrue(body.contains("10:30"))
-        val exceeded = Alerts.summaryBody(doc(1200L), 0L, 0L, "10:30")
+        val exceeded = Alerts.summaryBody(doc(1200L), 0L, 0L, 0L, "10:30")
         assertTrue(exceeded.contains("Quota dépassé : 120 %"))
     }
 }

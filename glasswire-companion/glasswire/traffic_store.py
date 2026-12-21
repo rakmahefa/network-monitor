@@ -315,6 +315,7 @@ class TrafficTracker:
         apps=None,
         moment=None,
         force=False,
+        exclude_interfaces=(),
     ):
         """Ajoute une fenêtre mesurée et renvoie le document écrit, ou None."""
         self._ensure()
@@ -338,8 +339,11 @@ class TrafficTracker:
         # 2. Octets par interface : le réseau vient de l'interface, moins les
         #    octets déjà comptés pour les applications de ce même réseau.
         groups = {}
+        excluded = set(exclude_interfaces or ())
         if elapsed and elapsed > 0 and isinstance(rates, dict):
             for name, pair in rates.items():
+                if name in excluded:
+                    continue
                 try:
                     rx_bps, tx_bps = float(pair[0]), float(pair[1])
                 except (TypeError, ValueError, IndexError):

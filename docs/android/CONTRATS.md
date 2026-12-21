@@ -26,6 +26,7 @@ context.filesDir/glasswire-companion/
 | `ssid-samples.json` | `ssid-samples` | 1 | échantillons de débit et SSID |
 | `tracking.json` | `tracking` | 1 | applications connues/exclues |
 | `quota.json` | `quota` | 1 | volume virtuel et consommation |
+| `sharing.json` | `wifi-sharing` | 1 | partage Wi-Fi (point d'accès), volume du jour |
 | `ssid.json` | `ssid-traffic` | 1 | trafic mesuré par Wi-Fi |
 | `traffic.json` | `traffic-store` | 1 | magasin de trafic unifié |
 
@@ -220,10 +221,13 @@ Canaux Android :
   dépassement et rappel ;
 - `network-monitor-status` (importance basse, silencieux) : résumé du jour.
 
-Groupe `network-monitor`. IDs : résumé `1000` (Mobile / Wi-Fi du jour + état
-du quota + heure du dernier relevé, `setGroupSummary`, `setOnlyAlertOnce`,
-`BigTextStyle`), avertissement `1101`, dépassement `1102`, rappel `1103`,
-alertes existantes `1001`. Les notifications de quota et le résumé portent
+Groupe `network-monitor`. IDs : résumé `1000` (Mobile / Wi-Fi / Partage Wi-Fi
+du jour + état du quota + heure du dernier relevé, `setGroupSummary`,
+`setOnlyAlertOnce`, `BigTextStyle`), avertissement `1101`, dépassement `1102`,
+rappel `1103`, alertes existantes `1001`. Toutes les notifications utilisent
+la petite icône monochrome `R.drawable.ic_stat_monitor` (Network Monitor) ;
+les alertes de quota gardent la couleur jaune (`0xFFFFA000`) ou rouge
+(`0xFFD32F2F`) appliquée par `setColor`. Les notifications de quota et le résumé portent
 l'action « Gérer » qui ouvre l'application avec l'extra `open=quota` (page
 « Volume de données »). Quand le service de suivi continu tourne, le résumé
 `1000` est la notification `ongoing` du service (`setOngoing(true)`), mise à
@@ -312,9 +316,48 @@ Bornes de période :
 - `custom` : dates fournies, libellé `jusqu'au JJ/MM/AAAA`.
 
 La consommation Android additionne les jours du magasin `traffic.json` dans
-la fenêtre, filtrés par interface si elle est renseignée. Les seuils 90/100 %,
-le rappel quotidien et les événements associés sont décrits dans la section
-« Alertes » ci-dessus.
+la fenêtre, filtrés par interface si elle est renseignée et en excluant les
+interfaces de partage Wi-Fi connues (`known_interfaces` de `sharing.json`).
+Les seuils 90/100 %, le rappel quotidien et les événements associés sont
+décrits dans la section « Alertes » ci-dessus.
+
+## Partage Wi-Fi (`sharing.json`)
+
+Trafic des appareils connectés au point d'accès de l'appareil. Contrat séparé
+de `traffic.json` pour ne pas polluer le filtre SSID ni les applications ; il
+est purement informatif et exclu du quota.
+
+```json
+{
+  "version": 1,
+  "kind": "wifi-sharing",
+  "ts": "...",
+  "active": true,
+  "interface": "ap0",
+  "interfaces": ["ap0"],
+  "known_interfaces": ["ap0"],
+  "today": "2026-12-21",
+  "today_rx": 300,
+  "today_tx": 700,
+  "today_total": 1000,
+  "days": {
+    "2026-12-21": { "rx": 300, "tx": 700 }
+  },
+  "error": ""
+}
+```
+
+- `active` vaut vrai quand une interface AP est détectée ; `interface` est la
+  première, `interfaces` la liste triée des interfaces AP actives.
+- `known_interfaces` accumule toutes les interfaces AP déjà vues (y compris
+  inactives) pour les exclure du quota et du magasin de trafic.
+- `today*` décrit le jour local courant ; `days` conserve 90 jours.
+- Détection Android : `/proc/net/dev` et `NetworkUtil` (noms `ap*`, `uap*`,
+  `swlan*`, `softap*`, ou interface Wi-Fi avec adresse locale distincte du
+  Wi-Fi connecté et du réseau actif ; `p2p*` et `lo` exclus). Bureau : `iw dev`
+  (type `AP`), repli sur les mêmes noms dans `/sys/class/net`.
+- Un volume d'un autre jour est affiché à zéro par l'interface Rust jusqu'au
+  prochain relevé.
 
 ## Trafic par Wi-Fi (`ssid.json`)
 
@@ -458,7 +501,7 @@ couverture (`X h mesurées sur 2`).
 Le snapshot Kotlin reprend exactement les champs de `data::Snapshot` en
 `snake_case` : interface, jours, mois, applications, alertes, appareils,
 réglages, suivi, quota, SSID, service, direct, tranche, IP, totaux et système.
-Les sections `devices`, `alert_settings`, `tracking`, `quota` et
+Les sections `devices`, `alert_settings`, `tracking`, `quota`, `sharing` et
 `ssid_traffic` embarquent les contrats ci-dessus (sans leur enveloppe si le
 champ Rust correspondant n'en a pas besoin).
 

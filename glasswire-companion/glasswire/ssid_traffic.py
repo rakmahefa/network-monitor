@@ -154,7 +154,17 @@ class SsidTracker:
             self.current = state["current"]
             self._loaded = True
 
-    def record(self, rates, elapsed, ssid="", ssid_interface="", wireless=(), moment=None, force=False):
+    def record(
+        self,
+        rates,
+        elapsed,
+        ssid="",
+        ssid_interface="",
+        wireless=(),
+        moment=None,
+        force=False,
+        exclude_interfaces=(),
+    ):
         """Ajoute une fenêtre mesurée et renvoie le document écrit, ou None."""
         self._ensure()
         moment = time.time() if moment is None else moment
@@ -178,9 +188,12 @@ class SsidTracker:
             changed = True
 
         wireless_set = set(wireless or ())
+        excluded = set(exclude_interfaces or ())
         if elapsed and elapsed > 0 and isinstance(rates, dict):
             buckets = self.days.setdefault(day_key, {})
             for name, pair in rates.items():
+                if name in excluded:
+                    continue
                 try:
                     rx_bps, tx_bps = float(pair[0]), float(pair[1])
                 except (TypeError, ValueError, IndexError):

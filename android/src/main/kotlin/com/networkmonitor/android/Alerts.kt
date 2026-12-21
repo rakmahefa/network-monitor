@@ -282,11 +282,18 @@ object Alerts {
         return "$base · $suffix"
     }
 
-    fun summaryBody(quota: QuotaSnapshot, mobile: Long, wifi: Long, clock: String): String {
+    fun summaryBody(
+        quota: QuotaSnapshot,
+        mobile: Long,
+        wifi: Long,
+        shared: Long,
+        clock: String,
+    ): String {
         val lines = ArrayList<String>()
         lines.add(
             "Mobile : ${Formatters.fmtBytes(max(mobile, 0L))} · " +
-                "Wi-Fi : ${Formatters.fmtBytes(max(wifi, 0L))}",
+                "Wi-Fi : ${Formatters.fmtBytes(max(wifi, 0L))} · " +
+                "Partage Wi-Fi : ${Formatters.fmtBytes(max(shared, 0L))}",
         )
         val limit = max(quota.bytes, 0L)
         val consumed = max(quota.consumed, 0L)
@@ -524,10 +531,11 @@ object Alerts {
         quota: QuotaSnapshot,
         mobile: Long,
         wifi: Long,
+        shared: Long,
         clock: String,
         ongoing: Boolean,
     ): Notification {
-        val body = summaryBody(quota, mobile, wifi, clock)
+        val body = summaryBody(quota, mobile, wifi, shared, clock)
         val firstLine = body.lineSequence().firstOrNull() ?: SUMMARY_TITLE
         val builder = newBuilder(context, CHANNEL_STATUS_ID)
             .setSmallIcon(R.drawable.ic_stat_monitor)
@@ -553,21 +561,28 @@ object Alerts {
         var quota = QuotaSnapshot.fromDoc(Quota.emptyDoc())
         var mobile = 0L
         var wifi = 0L
+        var shared = 0L
+        val today = CalendarUtil.localDay()
         try {
             val store = MonitorRuntime.store(context)
             if (store.quotaFile.exists()) {
                 quota = QuotaSnapshot.fromDoc(JSONObject(store.readText(store.quotaFile)))
             }
-            val bucket = TrafficStore.read(store).day(CalendarUtil.localDay())
+            val sharingSet = Sharing.knownInterfaces(store)
+            if (store.sharingFile.exists()) {
+                shared = Sharing.todayTotal(JSONObject(store.readText(store.sharingFile)), today)
+            }
+            val bucket = TrafficStore.read(store).day(today)
             if (bucket != null) {
                 for (fact in bucket.facts) {
+                    if (fact.iface in sharingSet) continue
                     val total = fact.rx + fact.tx
                     if (fact.network == TrafficStore.NET_MOBILE) mobile += total else wifi += total
                 }
             }
         } catch (_: Throwable) {
         }
-        return buildSummary(context, quota, mobile, wifi, CalendarUtil.localClock(), true)
+        return buildSummary(context, quota, mobile, wifi, shared, CalendarUtil.localClock(), true)
     }
 
     fun updateSummary(
@@ -575,13 +590,14 @@ object Alerts {
         quota: QuotaSnapshot,
         mobile: Long,
         wifi: Long,
+        shared: Long,
         clock: String,
         ongoing: Boolean = MonitorRuntime.serviceActive,
     ): Boolean {
         if (!canNotify(context)) return false
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
         ensureChannels(manager)
-        manager.notify(SUMMARY_ID, buildSummary(context, quota, mobile, wifi, clock, ongoing))
+        manager.notify(SUMMARY_ID, buildSummary(context, quota, mobile, wifi, shared, clock, ongoing))
         return true
     }
 

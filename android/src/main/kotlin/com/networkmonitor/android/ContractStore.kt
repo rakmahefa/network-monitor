@@ -33,6 +33,7 @@ class ContractStore(context: Context) {
     val trackingFile = File(dir, "tracking.json")
     val quotaFile = File(dir, "quota.json")
     val notifyStateFile = File(dir, "notify-state.json")
+    val sharingFile = File(dir, "sharing.json")
 
     init {
         ensureDefaults()

@@ -251,7 +251,7 @@ object AndroidActions {
         val settings = Quota.settingsFromConfig(config)
         val today = nowDay()
         val traffic = TrafficStore.read(store)
-        val doc = Quota.compute(traffic, settings, today)
+        val doc = Quota.compute(traffic, settings, today, Sharing.knownInterfaces(store))
         val bounds = Quota.periodBounds(settings, today)
         val interfaces = JSONArray()
         val names = traffic.days.flatMap { bucket -> bucket.facts.map { it.iface } }

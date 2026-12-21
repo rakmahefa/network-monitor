@@ -148,7 +148,12 @@ object Quota {
         }
     }
 
-    fun compute(store: TrafficStore, settings: JSONObject, today: String): JSONObject {
+    fun compute(
+        store: TrafficStore,
+        settings: JSONObject,
+        today: String,
+        excludedInterfaces: Set<String> = emptySet(),
+    ): JSONObject {
         val bounds = periodBounds(settings, today)
         val bytesLimit = max(toLong(settings.raw("bytes")), 0L)
         val enabled = settings.bool("enabled", false)
@@ -162,6 +167,7 @@ object Quota {
                 for (bucket in store.days) {
                     if (bucket.key < bounds.start || bucket.key > bounds.end) continue
                     for (fact in bucket.facts) {
+                        if (fact.iface in excludedInterfaces) continue
                         if (interfaceName.isNotEmpty() && fact.iface != interfaceName) continue
                         consumed += fact.rx + fact.tx
                     }
@@ -230,7 +236,7 @@ object Quota {
 
     fun publish(store: ContractStore, traffic: TrafficStore, config: JSONObject, today: String): JSONObject {
         val settings = settingsFromConfig(config)
-        val doc = compute(traffic, settings, today)
+        val doc = compute(traffic, settings, today, Sharing.knownInterfaces(store))
         try {
             store.atomicWrite(store.quotaFile, doc)
         } catch (_: Exception) {

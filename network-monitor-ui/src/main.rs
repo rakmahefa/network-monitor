@@ -23,6 +23,7 @@ mod icons;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod logfile;
 mod quota;
+mod sharing;
 mod ssid;
 mod traffic_store;
 mod tracking;
@@ -743,6 +744,30 @@ fn App() -> Element {
         }
     } else {
         snapshot.live.error.clone()
+    };
+
+    // Partage Wi-Fi : volume du jour, purement informatif (hors quota).
+    let sharing = &snapshot.sharing;
+    let sharing_text = if !sharing.error.is_empty() {
+        "—".to_string()
+    } else {
+        fmt_bytes(sharing.today_total)
+    };
+    let sharing_tip = if !sharing.error.is_empty() {
+        format!("Partage Wi-Fi indisponible : {}", sharing.error)
+    } else if sharing.is_active() {
+        format!(
+            "Partage Wi-Fi actif sur {} — aujourd'hui reçu {}, envoyé {} (total {}, hors quota)",
+            sharing.interface,
+            fmt_bytes(sharing.today_rx),
+            fmt_bytes(sharing.today_tx),
+            fmt_bytes(sharing.today_total)
+        )
+    } else {
+        format!(
+            "Partage Wi-Fi inactif — volume du jour {} (hors quota)",
+            sharing_text
+        )
     };
 
     // Graphe du trafic en direct : points des 5 dernières minutes.
@@ -1985,20 +2010,32 @@ fn App() -> Element {
                 }
             }
 
-            // Chiffres du jour
+            // Chiffres du jour : 5 cellules strictement sur une ligne.
             div { class: "statsrow",
-                                    div { class: "stat",
-                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
+                div { class: "stat", "title": "Téléchargé sur {scope_label}",
+                    svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
                         stroke: CYAN, stroke_width: "2", stroke_linecap: "round",
                         line { x1: "12", y1: "4", x2: "12", y2: "20" }
                         polyline { points: "6,14 12,20 18,14" }
                     }
-                    div { class: "val", "title": "Reçu sur {scope_label}",
+                    div { class: "val",
                         if vnstat_missing { "—" } else { "{fmt_bytes(shown_rx)}" }
                     }
+                    span { class: "statlabel", "Téléch." }
+                }
+                div { class: "stat", "title": "Envoyé sur {scope_label}",
+                    svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
+                        stroke: GREEN, stroke_width: "2.2", stroke_linecap: "round",
+                        line { x1: "12", y1: "20", x2: "12", y2: "4" }
+                        polyline { points: "6,10 12,4 18,10" }
+                    }
+                    div { class: "val",
+                        if vnstat_missing { "—" } else { "{fmt_bytes(shown_tx)}" }
+                    }
+                    span { class: "statlabel", "Envoyé" }
                 }
                 div { class: "stat ringcell", "title": "{ring_title}",
-                    svg { view_box: "0 0 120 120", class: "ring", "title": "{ring_title}", width: "112", height: "112",
+                    svg { view_box: "0 0 120 120", class: "ring", "title": "{ring_title}", width: "64", height: "64",
                         circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: "#dceef7",
                             stroke_width: "9" }
                         circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: CYAN,
@@ -2012,20 +2049,31 @@ fn App() -> Element {
                             stroke_dasharray: "{green_len:.1} {circumference:.1}",
                             stroke_dashoffset: "-{cyan_len:.1}" }
                         text { x: "60", y: "58", text_anchor: "middle", fill: INK,
-                            font_size: "23", font_weight: "600", "{ring_value}" }
-                        text { x: "60", y: "74", text_anchor: "middle", fill: MUTED,
-                            font_size: "11", "{ring_unit}" }
+                            font_size: "27", font_weight: "600", "{ring_value}" }
+                        text { x: "60", y: "75", text_anchor: "middle", fill: MUTED,
+                            font_size: "14", "{ring_unit}" }
                     }
+                    span { class: "statlabel", "Volume" }
                 }
-                div { class: "stat",
-                    svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
-                        stroke: GREEN, stroke_width: "2.2", stroke_linecap: "round",
-                        line { x1: "12", y1: "20", x2: "12", y2: "4" }
-                        polyline { points: "6,10 12,4 18,10" }
+                div { class: "stat", "title": "{sharing_tip}",
+                    svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
+                        stroke: MUTED, stroke_width: "1.9", stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        path { d: "M5 12.5a10 10 0 0 1 14 0" }
+                        path { d: "M8.5 15.5a5.5 5.5 0 0 1 7 0" }
+                        circle { cx: "12", cy: "18.5", r: "1.2", fill: MUTED, stroke: "none" }
                     }
-                    div { class: "val", "title": "Envoyé sur {scope_label}",
-                        if vnstat_missing { "—" } else { "{fmt_bytes(shown_tx)}" }
+                    div { class: "val", "{sharing_text}" }
+                    span { class: "statlabel", "Partage Wi-Fi" }
+                }
+                div { class: if live_ok { "stat liveok" } else { "stat livestale" }, "title": "{live_tip}",
+                    svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
+                        stroke: "currentColor", stroke_width: "2", stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        polyline { points: "2,12 6,12 9,5 13,19 16,10 18,12 22,12" }
                     }
+                    div { class: "val", "{live_text}" }
+                    span { class: "statlabel", "Temps réel" }
                 }
             }
 
@@ -2739,13 +2787,21 @@ body { background: #fff; color: var(--ink);
 .xlabels { display: flex; justify-content: space-between; font-size: 11px;
   color: var(--muted); padding: 8px 6px 2px; }
 
-.statsrow { display: grid; grid-template-columns: 1fr 1.4fr 1fr;
-  align-items: center; padding: 10px 6px; border-bottom: 1px solid #e9f1f6; }
+.statsrow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px; align-items: center; padding: 8px 2px;
+  border-bottom: 1px solid #e9f1f6; }
 .dayrow .daybar { max-width: 140px; }
-.stat { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.stat .val { font-size: 14px; color: var(--ink); }
-.ringcell { gap: 0; }
-.ring { display: block; }
+.stat { display: flex; flex-direction: column; align-items: center; gap: 3px;
+  min-width: 0; max-width: 100%; }
+.stat svg { flex: none; }
+.stat .val { font-size: clamp(10px, 2.7vw, 13px); color: var(--ink);
+  white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.statlabel { font-size: clamp(8px, 2.2vw, 10px); color: var(--muted);
+  white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.ringcell { gap: 2px; }
+.ring { display: block; width: 100%; max-width: 64px; height: auto; }
+.stat.liveok .val { color: var(--rx); }
+.stat.livestale .val { color: var(--muted); }
 
 .applist { min-height: 0; }
 .empty { padding: 28px 18px; color: var(--faint); font-size: 14px; text-align: center; }

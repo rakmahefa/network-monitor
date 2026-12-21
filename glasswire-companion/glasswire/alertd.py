@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config as cfg
-from . import lan, live, prefs, quota_notify, sockets, ssid_traffic, traffic_store, writer
+from . import lan, live, prefs, quota_notify, sharing, sockets, ssid_traffic, traffic_store, writer
 from .netstats import RateSampler
 from .store import Store
 from .util import fmt_bytes, fmt_rate, now_iso
@@ -312,6 +312,8 @@ class AlertDaemon:
         self.debug = debug
         self._quota_state = quota_notify.load_state()
         self._quota_state_lock = threading.Lock()
+        self._writer = writer.Writer()
+        self._sharing_tracker = sharing.SharingTracker(writer=self._writer)
         self._publish_prefs()
         self.sampler = RateSampler(self.alerts.get("ignore_interfaces", ["lo"]))
         self._pending = {}
@@ -319,7 +321,6 @@ class AlertDaemon:
         self._known = cfg.load_known_apps()
         self._seeded = self._known is not None
         self._known = self._known or {}
-        self._writer = writer.Writer()
         self._store = Store()
         self._started = time.monotonic()
         self._last_spike = 0.0
@@ -419,10 +420,13 @@ class AlertDaemon:
         except Exception:
             return 0, 0
         bucket = (doc.get("days") or {}).get(today) or []
+        excluded = set(self._sharing_tracker.exclude_interfaces())
         mobile = 0
         wifi = 0
         for fact in bucket:
             if not isinstance(fact, dict):
+                continue
+            if fact.get("iface") in excluded:
                 continue
             total = int(fact.get("rx") or 0) + int(fact.get("tx") or 0)
             if fact.get("network") == traffic_store.NET_MOBILE:
@@ -433,8 +437,10 @@ class AlertDaemon:
 
     def _update_summary(self, doc):
         now = datetime.now().astimezone()
-        mobile, wifi = self._today_network_totals(now.date().isoformat())
-        body = quota_notify.summary_body(doc, mobile, wifi, now.strftime("%H:%M"))
+        today = now.date().isoformat()
+        mobile, wifi = self._today_network_totals(today)
+        shared = self._sharing_tracker.today_total(now.date())
+        body = quota_notify.summary_body(doc, mobile, wifi, now.strftime("%H:%M"), shared)
         if self.dry_run:
             print(f"[notification] {quota_notify.SUMMARY_TITLE} — {body}", flush=True)
             return
@@ -580,6 +586,8 @@ class AlertDaemon:
         # Les débits en direct sont publiés même si les alertes sont coupées.
         rx, tx, dt = self.sampler.sample()
         ssid, ssid_interface = self._current_ssid()
+        self._sharing_tracker.record(self.sampler.rates, dt, moment=time.time())
+        sharing_ifaces = self._sharing_tracker.exclude_interfaces()
         with self._lock:
             app_live_pending, self._app_live_pending = self._app_live_pending, {}
             app_live_elapsed, self._app_live_elapsed = self._app_live_elapsed, 0.0
@@ -607,6 +615,7 @@ class AlertDaemon:
                 ssid_interface=ssid_interface,
                 wireless=self._wireless,
                 moment=time.time(),
+                exclude_interfaces=sharing_ifaces,
             )
             with self._lock:
                 app_cells = self._app_pending
@@ -619,6 +628,7 @@ class AlertDaemon:
                 wireless=self._wireless,
                 apps=app_cells,
                 moment=time.time(),
+                exclude_interfaces=sharing_ifaces,
             )
 
         # Persistance demandée depuis le fil principal : le fil d'échantillonnage
@@ -722,6 +732,7 @@ class AlertDaemon:
             self._ssid_recorder.flush()
             self._ssid_tracker.flush()
             self._traffic_tracker.flush()
+            self._sharing_tracker.flush()
             self._store.flush(writer=self._writer)
             prefs.publish_quota(self.config)
             # Vide la file et attend les écritures en cours avant de rendre la main.

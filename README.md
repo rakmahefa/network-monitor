@@ -15,9 +15,10 @@ Cinq destinations :
 
 - **Aperçu** — graphique en douze tranches de 2 h (Aujourd'hui), semaine en
   cours lundi → aujourd'hui ou mois en cours 1er → aujourd'hui (une barre par
-  jour), anneau du volume, colonnes ↓ / ↑, débit TCP actuel en Ko/s à droite
-  de chaque application, filtre par SSID partageant la même période et son
-  détail par application ;
+  jour), ligne de statistiques à cinq cellules sur une seule ligne (Téléch.,
+  Envoyé, anneau Volume, Partage Wi-Fi du jour, Trafic temps réel), colonnes
+  ↓ / ↑, débit TCP actuel en Ko/s à droite de chaque application, filtre par
+  SSID partageant la même période et son détail par application ;
 - **Applications** — liste sur Aujourd'hui, Semaine en cours ou Mois en cours
   et détail par application ;
 - **Appareils** — nom, IP, MAC, interface, état, SSID observé et recherche ;
@@ -52,8 +53,8 @@ compteurs d'interface avec `/proc/net/dev`.
 
 Les fichiers d'échange sont dans
 `${XDG_STATE_HOME:-~/.local/state}/glasswire-companion/`. Les contrats partagés
-(`devices`, `live-rate`, `app-hours`, `ip-hours`, `ssid-samples`, `ssid` et
-`traffic-store`) portent `version: 1` et un `kind`. Les fichiers internes au Store n'ont pas de `kind` :
+(`devices`, `live-rate`, `app-hours`, `ip-hours`, `ssid-samples`, `ssid`,
+`traffic-store` et `wifi-sharing`) portent `version: 1` et un `kind`. Les fichiers internes au Store n'ont pas de `kind` :
 `app-days.json` est en version 1 et `app-totals.json` utilise son propre schéma
 version 2. Le compagnon valide les fichiers et les remplace d'un bloc (fichier
 temporaire puis `os.replace`).
@@ -69,6 +70,7 @@ temporaire puis `os.replace`).
 | `devices.json` | appareils du réseau local et SSID observé |
 | `ssid.json` | trafic mesuré par Wi-Fi (SSID), par jour et par période |
 | `traffic.json` | magasin de trafic unifié : cellules (app, réseau, interface) par heure et par jour, 90 jours |
+| `sharing.json` | partage Wi-Fi (point d'accès) : volume du jour, interfaces AP et archive 90 jours, hors quota |
 
 Le démon écrit `traffic.json` (kind `traffic-store`) : les octets mesurés par
 interface sont classés par réseau (SSID, « Hors Wi-Fi », « SSID masqué ») et
@@ -80,6 +82,12 @@ rangée sous le SSID. Le reste des octets de chaque interface va dans
 30 s et à l'arrêt. Dans l'Aperçu, « Aujourd'hui » regroupe les heures en
 tranches de 2 h ; les vues Semaine (lundi → aujourd'hui) et Mois (1er →
 aujourd'hui) affichent une barre par jour, avec le détail par application.
+
+Le trafic des appareils connectés au point d'accès de la machine (partage
+Wi-Fi) est suivi à part dans `sharing.json` : interfaces détectées via `iw dev`
+(mode AP) ou leurs noms (`ap*`, `uap*`, `swlan*`, `softap*`), volume du jour et
+archive 90 jours. Il est purement informatif : il n'entre ni dans le quota de
+données, ni dans `traffic.json`, ni dans `ssid.json`.
 
 L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
 configuration. Chaque contrat est gardé en mémoire avec son empreinte
@@ -215,10 +223,13 @@ l'onglet Alertes. L'état interne est conservé dans `notify-state.json`.
 
 Les notifications portent une action « Gérer » qui ouvre la page « Volume de
 données » (bureau : `notify-send --action` dans un fil dédié, meilleur effort
-selon le serveur ; Android : extra `open=quota`). Le résumé « Données
-utilisées aujourd'hui » est mis à jour au plus toutes les 60 s : notification
-remplaçable sur bureau (`--print-id` / `--replace-id`), résumé du groupe
-`network-monitor` sur Android (canaux `network-monitor`,
+selon le serveur ; Android : extra `open=quota`). Toutes portent l'icône
+Network Monitor (`network-monitor` sur bureau, `ic_stat_monitor` sur Android) ;
+sur Android, les alertes de quota gardent la couleur jaune/rouge via
+`setColor`. Le résumé « Données utilisées aujourd'hui » indique Mobile, Wi-Fi
+et Partage Wi-Fi du jour, et est mis à jour au plus toutes les 60 s :
+notification remplaçable sur bureau (`--print-id` / `--replace-id`), résumé du
+groupe `network-monitor` sur Android (canaux `network-monitor`,
 `network-monitor-quota` et `network-monitor-status`). Quand le suivi continu
 Android est actif, ce résumé devient la notification `ongoing` du service de
 premier plan ; le désactiver arrête le service et retire la notification.

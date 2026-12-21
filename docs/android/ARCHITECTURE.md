@@ -106,8 +106,9 @@ lever une exception Java.
 | `TrafficStore` | document `traffic-store`, nettoyage et agrégats par jour/heure |
 | `SsidTraffic` | document `ssid-traffic`, périodes et libellés Wi-Fi |
 | `Quota` | validation, bornes de période, calcul et sauvegarde du quota |
+| `Sharing` | partage Wi-Fi (point d'accès) : détection, volume du jour et document `sharing.json` |
 | `Tracking` | document `tracking`, exclusions et sauvegarde |
-| `Alerts` | réglages, validation, sauvegarde, notifications (quota et résumé), test, vidage des événements |
+| `Alerts` | réglages, validation, sauvegarde, notifications (quota et résumé, icône `ic_stat_monitor`, couleur jaune/rouge pour le quota), test, vidage des événements |
 | `MonitorRuntime` | singleton du processus : `ContractStore` et `AndroidCollector` partagés, état du service |
 | `MonitorService` | service de premier plan opt-in `specialUse` (`START_STICKY`, tick 60 s, résumé `ongoing`) |
 | `BootReceiver` | relance `MonitorService` au boot ou après mise à jour si `alerts.continuous` |
@@ -131,7 +132,8 @@ Alertes, désactivé par défaut) active un service de premier plan :
   forceSummary = true)` toutes les 60 s : écriture des contrats, évaluation
   des seuils de quota et mise à jour du résumé.
 - La notification du résumé (ID `1000`) devient `ongoing` tant que le service
-  tourne. À l'arrêt, `stopForeground` et `cancelSummary` la retirent.
+  tourne ; elle indique Mobile, Wi-Fi et Partage Wi-Fi du jour. À l'arrêt,
+  `stopForeground` et `cancelSummary` la retirent.
 - `BootReceiver` relaie `BOOT_COMPLETED` et `MY_PACKAGE_REPLACED` vers
   `MonitorService.start` si `alerts.continuous` est vrai. C'est un meilleur
   effort : Android 12+ encadre les démarrages en arrière-plan et certains
@@ -189,6 +191,7 @@ context.filesDir/
     ├── devices.json
     ├── ssid.json
     ├── traffic.json
+    ├── sharing.json
     ├── tracking.json
     ├── notify-state.json
     └── quota.json

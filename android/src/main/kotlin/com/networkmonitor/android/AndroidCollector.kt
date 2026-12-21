@@ -98,6 +98,14 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var quotaNotifyState: QuotaNotifyState? = null
     private var lastSsidSaveMs = 0L
     private var lastDevicesWriteMs = 0L
+    private var sharingLoaded = false
+    private var sharingDays: MutableMap<String, Pair<Long, Long>> = TreeMap()
+    private var sharingKnown: MutableList<String> = ArrayList()
+    private var sharingActive: List<String> = emptyList()
+    private var sharingDetectMs = 0L
+    private var lastSharingSaveMs = 0L
+    private var sharingDirty = false
+    private var sharingDay = ""
 
     private var storeCacheRevision = -1L
     private var storeCache: TrafficStore? = null
@@ -181,6 +189,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             currentSsid = SsidTraffic.readCurrent(store)
             ssidLoaded = true
         }
+        ensureSharingLoaded()
         if (!store.appHoursFile.exists()) {
             saveAppHours(today)
         }
@@ -893,6 +902,14 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
 
     // --------------------------------------------------------------- snapshot
 
+    private fun ensureSharingLoaded() {
+        if (sharingLoaded) return
+        val loaded = Sharing.load(store)
+        sharingDays = loaded.first
+        sharingKnown = loaded.second
+        sharingLoaded = true
+    }
+
     private fun loadSeenInterfaces(): MutableMap<String, String> {
         seenInterfaces?.let { return it }
         val map = LinkedHashMap<String, String>()
@@ -959,6 +976,60 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val txRateTotal = rates.values.sumOf { it.second }
         lastCounters = counters
         lastSampleElapsedMs = nowElapsed
+
+        // 1 bis. Partage Wi-Fi (point d'accès) : volume du jour, hors quota.
+        ensureSharingLoaded()
+        if (sharingDay != today) {
+            sharingDay = today
+            sharingDirty = true
+        }
+        if (sharingDetectMs == 0L || nowElapsed - sharingDetectMs >= Sharing.DETECT_MS) {
+            val withAddress = NetworkUtil.localAddresses().values.toSet()
+            val detected = Sharing.detect(counters, state, withAddress)
+            if (detected != sharingActive) {
+                sharingActive = detected
+                sharingDirty = true
+            }
+            for (name in detected) {
+                if (!sharingKnown.contains(name)) {
+                    sharingKnown.add(name)
+                    sharingDirty = true
+                }
+            }
+            sharingKnown.sort()
+            sharingDetectMs = nowElapsed
+        }
+        if (sharingActive.isNotEmpty()) {
+            var sharingRx = 0L
+            var sharingTx = 0L
+            for (name in sharingActive) {
+                val delta = deltaBytes[name] ?: continue
+                sharingRx += delta.first
+                sharingTx += delta.second
+            }
+            if (sharingRx + sharingTx > 0L) {
+                val previous = sharingDays[today] ?: Pair(0L, 0L)
+                sharingDays[today] = Pair(previous.first + sharingRx, previous.second + sharingTx)
+                sharingDirty = true
+            }
+        }
+        val sharingDaysBefore = sharingDays.size
+        Sharing.prune(sharingDays, today)
+        if (sharingDays.size != sharingDaysBefore) sharingDirty = true
+        val sharingDoc = Sharing.buildDoc(today, sharingActive, sharingKnown, sharingDays)
+        val sharingDue = lastSharingSaveMs == 0L || nowElapsed - lastSharingSaveMs >= Sharing.SAVE_MS
+        if ((sharingDirty || !store.sharingFile.exists()) && (sharingDue || !store.sharingFile.exists())) {
+            try {
+                store.atomicWrite(store.sharingFile, sharingDoc)
+            } catch (_: Throwable) {
+            }
+            lastSharingSaveMs = nowElapsed
+            sharingDirty = false
+        }
+        val sharingSet = sharingKnown.toSet()
+        val sharingTodayRx = sharingDays[today]?.first ?: 0L
+        val sharingTodayTx = sharingDays[today]?.second ?: 0L
+        val sharingTodayTotal = sharingTodayRx + sharingTodayTx
 
         // 2. Base du jour et bascule de journée.
         if (totalsDay != today) {
@@ -1133,6 +1204,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         // 4. Reste par interface, puis cellules « Non attribué ».
         if (!bucketActive) {
             for ((name, delta) in deltaBytes) {
+                if (name in sharingSet) continue
                 if (delta.first + delta.second == 0L) continue
                 val network = if (name == activeIface) {
                     activeNetwork
@@ -1228,7 +1300,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
 
         // 8. Quota.
         val quotaSettings = Quota.settingsFromConfig(config)
-        val quotaDoc = cachedQuotaDoc(trafficStore, model, quotaSettings, today)
+        val quotaDoc = cachedQuotaDoc(trafficStore, model, quotaSettings, today, sharingSet)
         if (lastQuotaSaveMs == 0L || nowElapsed - lastQuotaSaveMs >= 30_000L || !store.quotaFile.exists()) {
             try {
                 quotaDoc.put("ts", Formatters.nowIso())
@@ -1237,7 +1309,17 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             }
             lastQuotaSaveMs = nowElapsed
         }
-        evaluateQuotaNotifications(quotaDoc, model, settings, today, nowWall, nowElapsed, forceSummary)
+        evaluateQuotaNotifications(
+            quotaDoc,
+            model,
+            settings,
+            today,
+            nowWall,
+            nowElapsed,
+            sharingTodayTotal,
+            sharingSet,
+            forceSummary,
+        )
 
         // 9. Débits en direct (battement de cœur).
         val liveDoc = buildLiveDoc(rates, appRates, state, activeNetwork, activeIface, nowWall)
@@ -1385,8 +1467,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         } else {
             null
         }
-        val todayRx = bucketToday?.first ?: max(deviceRx - baseRx, 0L)
-        val todayTx = bucketToday?.second ?: max(deviceTx - baseTx, 0L)
+        val todayRx = bucketToday?.first ?: max(max(deviceRx - baseRx, 0L) - sharingTodayRx, 0L)
+        val todayTx = bucketToday?.second ?: max(max(deviceTx - baseTx, 0L) - sharingTodayTx, 0L)
         val attrRx = totalsApps.values.sumOf { it.first }
         val attrTx = totalsApps.values.sumOf { it.second }
         val otherRx = max(todayRx - attrRx, 0L)
@@ -1512,6 +1594,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("alert_settings", settings)
             .put("tracking", trackingView)
             .put("quota", quotaDoc)
+            .put("sharing", Sharing.viewFromDoc(sharingDoc, today))
             .put("ssid_traffic", SsidTraffic.viewFromDoc(ssidDoc))
             .put("ssid_selected", ssidSelected)
             .put("ssid_name", ssidName)
@@ -1780,8 +1863,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         model: TrafficModel,
         settings: JSONObject,
         today: String,
+        excludedInterfaces: Set<String>,
     ): JSONObject {
-        val key = quotaFingerprint(settings)
+        val key = quotaFingerprint(settings) + "|" + excludedInterfaces.sorted().joinToString(",")
         val cached = quotaCacheDoc
         if (cached != null &&
             quotaCacheRevision == model.revision &&
@@ -1790,7 +1874,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         ) {
             return cached
         }
-        val doc = Quota.compute(trafficStore, settings, today)
+        val doc = Quota.compute(trafficStore, settings, today, excludedInterfaces)
         quotaCacheDoc = doc
         quotaCacheRevision = model.revision
         quotaCacheToday = today
@@ -1805,6 +1889,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         today: String,
         nowWall: Long,
         nowElapsed: Long,
+        sharingToday: Long,
+        excludedInterfaces: Set<String>,
         forceSummary: Boolean = false,
     ) {
         val snapshot = QuotaSnapshot.fromDoc(quotaDoc)
@@ -1839,12 +1925,13 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             refreshSummary = true
         }
         if (forceSummary || refreshSummary || lastSummaryMs == 0L || nowElapsed - lastSummaryMs >= 60_000L) {
-            val (mobile, wifi) = todayNetworkTotals(model, today)
+            val (mobile, wifi) = todayNetworkTotals(model, today, excludedInterfaces)
             val posted = Alerts.updateSummary(
                 appContext,
                 snapshot,
                 mobile,
                 wifi,
+                sharingToday,
                 CalendarUtil.localClock(nowWall),
                 ongoing = MonitorRuntime.serviceActive,
             )
@@ -1852,11 +1939,16 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
     }
 
-    private fun todayNetworkTotals(model: TrafficModel, today: String): Pair<Long, Long> {
+    private fun todayNetworkTotals(
+        model: TrafficModel,
+        today: String,
+        excludedInterfaces: Set<String>,
+    ): Pair<Long, Long> {
         var mobile = 0L
         var wifi = 0L
         val cells = model.days[today] ?: return Pair(0L, 0L)
         for (fact in cells.values) {
+            if (fact.iface in excludedInterfaces) continue
             val total = fact.rx + fact.tx
             if (fact.network == TrafficStore.NET_MOBILE) mobile += total else wifi += total
         }
@@ -2253,6 +2345,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 .put("min_app_bytes", 4096L))
             .put("tracking", Tracking.defaultView())
             .put("quota", Quota.emptyDoc())
+            .put("sharing", Sharing.defaultView())
             .put("ssid_traffic", SsidTraffic.defaultView())
             .put("ssid_selected", false)
             .put("ssid_name", "")

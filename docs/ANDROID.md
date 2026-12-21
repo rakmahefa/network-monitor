@@ -64,7 +64,14 @@ couleur `values/colors.xml`) et images PNG de repli pour Android 7 et versions
 précédentes (`mipmap-*/ic_monitor.png`). Le manifeste de l'application est
 `android/AppManifest.xml`, déclaré par `android_manifest` dans
 `network-monitor-ui/Dioxus.toml` ; il reprend les permissions et l'activité
-principale et pointe vers `@mipmap/ic_monitor`.
+principale et pointe vers `@mipmap/ic_monitor`. Les notifications utilisent la
+petite icône monochrome `drawable/ic_stat_monitor.xml` (même motif réseau,
+blanc opaque sur fond transparent) ; les alertes de quota gardent leur couleur
+jaune/rouge via `setColor`.
+
+Le trafic des appareils connectés au point d'accès (partage Wi-Fi) est suivi
+dans `sharing.json` et affiché dans la cellule « Partage Wi-Fi » de l'Aperçu et
+dans le résumé de notification ; il reste hors quota.
 
 ## Suivi continu
 

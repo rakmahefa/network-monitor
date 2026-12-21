@@ -378,6 +378,8 @@ pub struct Snapshot {
     pub tracking: tracking::Tracking,
     /// Volume de données et consommation (contrat `quota.json`).
     pub quota: quota::Quota,
+    /// Partage Wi-Fi (point d'accès) du jour (contrat `sharing.json`).
+    pub sharing: crate::sharing::WifiSharing,
     /// Trafic par Wi-Fi (contrat `ssid.json`).
     pub ssid_traffic: ssid::SsidView,
     /// Vrai quand l'Aperçu est filtré sur un réseau du magasin `traffic.json`.
@@ -773,7 +775,7 @@ fn system_firewall() -> Fetched<Firewall> {
 }
 
 /// Jour local courant, sans lancer de sous-processus.
-fn today() -> String {
+pub(crate) fn today() -> String {
     let Ok(since) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return String::new();
     };
@@ -1807,6 +1809,7 @@ fn collect(view: &View) -> Snapshot {
         alert_settings,
         tracking,
         quota: quota_state,
+        sharing: crate::sharing::read(),
         ssid_traffic,
         ssid_selected,
         ssid_name,

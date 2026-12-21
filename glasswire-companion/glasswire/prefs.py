@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 
 from . import config as cfg
 from . import contract
+from . import sharing
 from .util import now_iso
 
 TRACKING_KIND = "tracking"
@@ -186,8 +187,12 @@ def vnstat_days():
     return out
 
 
-def compute_quota(quota, today=None, days=None):
-    """Document `quota.json` : consommé et restant sur la période choisie."""
+def compute_quota(quota, today=None, days=None, exclude_interfaces=()):
+    """Document `quota.json` : consommé et restant sur la période choisie.
+
+    Les interfaces de partage Wi-Fi (`sharing.json`) sont exclues : le trafic
+    des appareils connectés au point d'accès reste informatif.
+    """
     quota = quota or {}
     today = today or date.today()
     start, end, label, period = period_bounds(quota, today)
@@ -202,7 +207,10 @@ def compute_quota(quota, today=None, days=None):
         except QuotaError as exc:
             entries = []
             error = str(exc)
+        excluded = set(exclude_interfaces or ())
         for name, day, rx, tx in entries:
+            if name in excluded:
+                continue
             if start <= day <= end and (not interface or name == interface):
                 consumed += rx + tx
     days_total = max((end - start).days + 1, 1)
@@ -233,7 +241,9 @@ def compute_quota(quota, today=None, days=None):
 
 def publish_quota(config=None, path=None, today=None):
     config = config or cfg.load_config()
-    doc = compute_quota(config.get("quota"), today=today)
+    doc = compute_quota(
+        config.get("quota"), today=today, exclude_interfaces=sharing.known_interfaces()
+    )
     try:
         contract.atomic_write(path or quota_path(), doc)
     except OSError:
@@ -311,7 +321,7 @@ def read_quota_state():
     quota = config.get("quota") or {}
     start, end, label, period = period_bounds(quota)
     interfaces = sorted({name for name, _day, _rx, _tx in _safe_days()})
-    doc = compute_quota(quota)
+    doc = compute_quota(quota, exclude_interfaces=sharing.known_interfaces())
     return {
         "ok": True,
         "quota": doc,

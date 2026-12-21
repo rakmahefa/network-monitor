@@ -196,6 +196,16 @@ retirés. Les buckets ne donnant pas le SSID, le trafic Wi-Fi antérieur à un
 changement de réseau ne peut pas être ventilé entre plusieurs SSID : il est
 rattaché au SSID courant ou à `SSID masqué`.
 
+### Partage Wi-Fi (point d'accès)
+
+Le trafic des appareils connectés au point d'accès est accumulé depuis les
+deltas de `/proc/net/dev` des interfaces AP détectées (noms `ap*`, `uap*`,
+`swlan*`, `softap*`, ou interface Wi-Fi avec adresse locale distincte du Wi-Fi
+connecté ; `p2p*` et `lo` exclus). Il est écrit dans `sharing.json` (contrat
+`wifi-sharing`, sauvegarde toutes les 30 s, rétention 90 jours) et exposé dans
+le snapshot (`sharing`). Il est exclu de `traffic.json`, de `ssid.json` et du
+quota ; le résumé de notification affiche le volume partagé du jour.
+
 ### Volume de données
 
 Le quota utilise les jours du magasin `traffic.json` comme équivalent local
@@ -204,6 +214,7 @@ jour courant quand ils sont disponibles) :
 
 - somme `rx + tx` des jours dans `[start, end]` ;
 - filtre optionnel sur `interface` ;
+- exclusion des interfaces de partage Wi-Fi connues (`sharing.json`) ;
 - si `enabled` est faux, `consumed = 0` et pas d'erreur ;
 - si aucune donnée n'est disponible, `consumed = 0` sans inventer de volume.
 
