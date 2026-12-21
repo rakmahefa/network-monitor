@@ -247,8 +247,10 @@ premier plan ; le désactiver arrête le service et retire la notification.
   d'applications vient des heures réellement mesurées. La couverture affichée
   (« X h mesurées sur 2 ») ne cache pas les heures manquantes.
 - **Mois vnstat :** les données d'applications par mois ne sont pas collectées.
-  La vue Mois en cours (SSID et Aperçu) vient du magasin unifié par jour ;
-  les 12 mois de l'Historique viennent de vnstat.
+  La vue Mois en cours (SSID) vient du magasin unifié par jour ; les barres
+  Semaine/Mois de l'Aperçu viennent des totaux quotidiens de vnstat (62 jours,
+  au-delà de la rétention horaire de 4 jours) et les 12 mois de l'Historique
+  viennent de vnstat.
 - **SSID :** le SSID courant est lu toutes les 10 s et jamais réattribué à
   l'historique vnstat. `ssid-samples.json` garde les variations avec
   l'interface et le SSID. `ssid.json` additionne les octets réellement mesurés
