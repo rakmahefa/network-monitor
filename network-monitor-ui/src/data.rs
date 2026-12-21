@@ -717,6 +717,20 @@ fn day_list(points: &[HourPoint]) -> Vec<DayUse> {
         .collect()
 }
 
+/// Totaux par jour du quotidien vnstat, du plus récent au plus ancien.
+fn day_uses_from_daily(points: &[DayPoint]) -> Vec<DayUse> {
+    points
+        .iter()
+        .rev()
+        .map(|(day, rx, tx)| DayUse {
+            label: label_from_date(day),
+            day: day.clone(),
+            rx: *rx,
+            tx: *tx,
+        })
+        .collect()
+}
+
 fn read_links() -> Option<Vec<Link>> {
     let out = run("ip", &["-o", "link", "show"], COMMAND_TIMEOUT)?;
     if !out.status.success() {
@@ -1041,6 +1055,59 @@ fn hourly_points(data: &Value, only: Option<&str>) -> Vec<HourPoint> {
     points
 }
 
+/// Une journée de trafic : (jour local, octets reçus, envoyés).
+type DayPoint = (String, u64, u64);
+
+/// Totaux journaliers lus dans `vnstat --json d`.
+///
+/// C'est le seul historique assez long pour les vues calendaires : vnstat garde
+/// 62 jours de quotidien contre 4 jours d'horaire par défaut.
+fn daily_points(data: &Value, only: Option<&str>) -> Vec<DayPoint> {
+    let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
+    for (_, iface) in interfaces(data, only) {
+        let entries = iface["traffic"]["day"].as_array().cloned().unwrap_or_default();
+        for entry in entries {
+            let date = &entry["date"];
+            let day = format!(
+                "{:04}-{:02}-{:02}",
+                date["year"].as_i64().unwrap_or(0),
+                date["month"].as_i64().unwrap_or(0),
+                date["day"].as_i64().unwrap_or(0),
+            );
+            let slot = totals.entry(day).or_insert((0, 0));
+            slot.0 += entry["rx"].as_u64().unwrap_or(0);
+            slot.1 += entry["tx"].as_u64().unwrap_or(0);
+        }
+    }
+    let mut points: Vec<DayPoint> =
+        totals.into_iter().map(|(day, (rx, tx))| (day, rx, tx)).collect();
+    points.sort_by(|left, right| left.0.cmp(&right.0));
+    points
+}
+
+/// Totaux journaliers reconstruits depuis l'historique horaire.
+fn day_points_from_hours(points: &[HourPoint]) -> Vec<DayPoint> {
+    let mut totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for (day, _, _, rx, tx) in points {
+        let slot = totals.entry(day.clone()).or_insert((0, 0));
+        slot.0 += rx;
+        slot.1 += tx;
+    }
+    totals.into_iter().map(|(day, (rx, tx))| (day, rx, tx)).collect()
+}
+
+/// Totaux journaliers des vues calendaires et de « Autre ».
+///
+/// Le quotidien fait foi ; l'horaire ne sert que de repli quand `vnstat --json d`
+/// est indisponible, pour ne pas vider les barres Semaine/Mois.
+fn calendar_day_points(daily: &[DayPoint], hourly: &[HourPoint]) -> Vec<DayPoint> {
+    if daily.is_empty() {
+        day_points_from_hours(hourly)
+    } else {
+        daily.to_vec()
+    }
+}
+
 fn label_from_date(day: &str) -> String {
     let mut parts = day.split('-');
     let _year = parts.next();
@@ -1077,29 +1144,25 @@ fn bins_for_day(points: &[HourPoint], day: &str) -> Vec<Bucket> {
 }
 
 /// Totaux journaliers d'une série de jours, du plus ancien au plus récent.
-fn daily_buckets(points: &[HourPoint], days: &[String], compact: bool) -> Vec<Bucket> {
-    let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
-    for point in points {
-        let slot = totals.entry(point.0.clone()).or_insert((0, 0));
-        slot.0 += point.3;
-        slot.1 += point.4;
-    }
+fn daily_buckets(points: &[DayPoint], days: &[String], compact: bool) -> Vec<Bucket> {
+    let totals: HashMap<&str, (u64, u64)> =
+        points.iter().map(|(day, rx, tx)| (day.as_str(), (*rx, *tx))).collect();
     days.iter()
         .rev()
         .map(|day| {
-            let (rx, tx) = totals.get(day).copied().unwrap_or((0, 0));
+            let (rx, tx) = totals.get(day.as_str()).copied().unwrap_or((0, 0));
             Bucket { label: day_bar_label(day, compact), rx, tx }
         })
         .collect()
 }
 
 /// Trafic de la semaine en cours (lundi → `end_day`), du plus ancien au plus récent.
-fn week_for_day(points: &[HourPoint], end_day: &str) -> Vec<Bucket> {
+fn week_for_day(points: &[DayPoint], end_day: &str) -> Vec<Bucket> {
     daily_buckets(points, &period_window(end_day, 7), false)
 }
 
 /// Trafic du mois en cours (1er → `end_day`), du plus ancien au plus récent.
-fn month_days_for(points: &[HourPoint], end_day: &str) -> Vec<Bucket> {
+fn month_days_for(points: &[DayPoint], end_day: &str) -> Vec<Bucket> {
     daily_buckets(points, &period_window(end_day, 30), true)
 }
 
@@ -1549,6 +1612,17 @@ fn collect(view: &View) -> Snapshot {
         .map(|data| hourly_points(data, only.as_deref()))
         .unwrap_or_default();
 
+    // Barres calendaires et « Autre » : le quotidien vnstat (62 j) couvre des
+    // jours que l'horaire (4 j) a déjà oubliés.
+    let day_points = calendar_day_points(
+        &day_data.as_ref().map(|data| daily_points(data, only.as_deref())).unwrap_or_default(),
+        &points,
+    );
+    let all_day_points = calendar_day_points(
+        &day_data.as_ref().map(|data| daily_points(data, None)).unwrap_or_default(),
+        &all_points,
+    );
+
     let mut days: Vec<String> = points.iter().map(|point| point.0.clone()).collect();
     days.sort();
     days.dedup();
@@ -1573,8 +1647,8 @@ fn collect(view: &View) -> Snapshot {
 
     // La semaine et le mois en cours s'arrêtent toujours à aujourd'hui.
     let current_day = today();
-    let week = week_for_day(&points, &current_day);
-    let month_days = month_days_for(&points, &current_day);
+    let week = week_for_day(&day_points, &current_day);
+    let month_days = month_days_for(&day_points, &current_day);
     let bins = bins_for_day(&points, &target);
     let period_rx = bins.iter().map(|bin| bin.rx).sum();
     let period_tx = bins.iter().map(|bin| bin.tx).sum();
@@ -1625,7 +1699,7 @@ fn collect(view: &View) -> Snapshot {
 
     // ---- Période partagée : 1, 7 ou 30 (fenêtre calendaire en cours) ----
     let chart_days = day_list(&points);
-    let all_day_uses = day_list(&all_points);
+    let all_day_uses = day_uses_from_daily(&all_day_points);
     let archive = read_archive();
     let aggregate = aggregate_period(
         &today_str,
@@ -2006,11 +2080,11 @@ mod tests {
     #[test]
     fn preview_week_and_month_series_are_calendar_based() {
         let points = vec![
-            ("2026-12-14".to_string(), 9, 0, 10, 2),
-            ("2026-12-16".to_string(), 9, 0, 20, 4),
-            ("2026-12-13".to_string(), 9, 0, 99, 99),
-            ("2026-11-30".to_string(), 9, 0, 77, 77),
-            ("2026-12-01".to_string(), 9, 0, 5, 1),
+            ("2026-12-14".to_string(), 10, 2),
+            ("2026-12-16".to_string(), 20, 4),
+            ("2026-12-13".to_string(), 99, 99),
+            ("2026-11-30".to_string(), 77, 77),
+            ("2026-12-01".to_string(), 5, 1),
         ];
         let week = week_for_day(&points, "2026-12-16");
         assert_eq!(week.len(), 3);
@@ -2026,6 +2100,89 @@ mod tests {
         assert_eq!((month[0].rx, month[0].tx), (5, 1));
         assert_eq!(month[15].label, "16");
         assert_eq!((month[15].rx, month[15].tx), (20, 4));
+    }
+
+    /// `vnstat --json d` couvre 62 jours alors que `--json h` n'en garde que 4 :
+    /// les barres Semaine/Mois et « Autre » doivent survivre à la rétention horaire.
+    #[test]
+    fn calendar_views_survive_hourly_retention() {
+        let days: Vec<String> = (5..=14).map(|day| format!("2026-12-{day:02}")).collect();
+        let day_entries: Vec<Value> = days
+            .iter()
+            .map(|day| {
+                let mut parts = day.split('-');
+                parts.next();
+                let month: u64 = parts.next().unwrap().parse().unwrap();
+                let date: u64 = parts.next().unwrap().parse().unwrap();
+                json!({"date": {"year": 2026, "month": month, "day": date},
+                       "rx": 100, "tx": 10})
+            })
+            .collect();
+        // Horaire limité aux trois derniers jours, comme avec `HourlyDays 4`.
+        let hour_entries: Vec<Value> = days
+            .iter()
+            .rev()
+            .take(3)
+            .map(|day| {
+                let mut parts = day.split('-');
+                parts.next();
+                let month: u64 = parts.next().unwrap().parse().unwrap();
+                let date: u64 = parts.next().unwrap().parse().unwrap();
+                json!({"date": {"year": 2026, "month": month, "day": date},
+                       "time": {"hour": 10}, "timestamp": 1765620000,
+                       "rx": 100, "tx": 10})
+            })
+            .collect();
+        let data = json!({"interfaces": [
+            {"name": "wlan0", "traffic": {"day": day_entries, "hour": hour_entries}}
+        ]});
+
+        let daily = daily_points(&data, None);
+        let hourly = hourly_points(&data, None);
+        assert_eq!(daily.len(), 10);
+        assert_eq!(hourly.len(), 3);
+
+        let day_points = calendar_day_points(&daily, &hourly);
+        let month = month_days_for(&day_points, "2026-12-14");
+        assert_eq!(month.len(), 14);
+        assert_eq!(month.iter().filter(|bar| bar.rx + bar.tx > 0).count(), 10);
+        // Les barres antérieures à la rétention horaire ne sont plus vides.
+        assert_eq!(month[4].label, "05");
+        assert_eq!((month[4].rx, month[4].tx), (100, 10));
+
+        let mut archive = Archive::new();
+        for day in &days {
+            archive.extend(archive_with(day, "firefox", 60, 6));
+        }
+        let aggregate = aggregate_period(
+            "2026-12-20",
+            30,
+            &archive,
+            &day_uses_from_daily(&day_points),
+            &[],
+            (0, 0),
+            (0, 0),
+            false,
+        );
+        assert_eq!(aggregate.covered, 10);
+        // « Autre » est calculé pour chaque jour couvert : 10 × (100 − 60).
+        assert_eq!(aggregate.other_rx, 400);
+        assert_eq!(aggregate.other_tx, 40);
+    }
+
+    #[test]
+    fn calendar_points_fall_back_to_hours_without_daily_data() {
+        let hourly = vec![
+            ("2026-12-13".to_string(), 9, 0, 40, 4),
+            ("2026-12-13".to_string(), 10, 0, 60, 6),
+            ("2026-12-12".to_string(), 9, 0, 7, 1),
+        ];
+        let day_points = calendar_day_points(&[], &hourly);
+        assert_eq!(day_points, vec![
+            ("2026-12-12".to_string(), 7, 1),
+            ("2026-12-13".to_string(), 100, 10),
+        ]);
+        assert_eq!(week_for_day(&day_points, "2026-12-13").last().unwrap().rx, 100);
     }
 
     #[test]
