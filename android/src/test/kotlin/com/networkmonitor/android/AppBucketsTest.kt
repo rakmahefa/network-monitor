@@ -1,6 +1,8 @@
 package com.networkmonitor.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -192,5 +194,68 @@ class AppBucketsTest {
             mapOf(10002 to Pair(500L, 50L)),
             result.typeAppHours[mobile]?.get(day)?.get(10),
         )
+    }
+
+    private fun fetch(
+        buckets: List<AppBucket>,
+        queriedTypes: Int,
+        errors: List<String>,
+    ) = AppBucketFetchResult(buckets, queriedTypes, errors)
+
+    @Test
+    fun partialFetchWithMobileErrorIsNotInstallable() {
+        // Wi-Fi répond, mobile échoue : installer ce cache effacerait le mobile.
+        val failure = AppBuckets.fetchFailure(
+            fetch(
+                listOf(bucket(10001, at(10), at(11), rx = 1000L)),
+                queriedTypes = 1,
+                errors = listOf("mobile: SecurityException: abonnement inconnu"),
+            ),
+        )
+
+        assertNotNull(failure)
+        assertEquals(AppsStatusResolver.PROBLEM_QUERY_FAILED, failure!!.problem)
+        assertTrue(failure.message.contains("mobile"))
+        assertEquals(listOf("mobile"), AppBuckets.failedTypes(listOf("mobile: SecurityException: x")))
+    }
+
+    @Test
+    fun partialFetchWithWifiErrorIsNotInstallable() {
+        // Cas inverse : mobile répond, Wi-Fi échoue.
+        val failure = AppBuckets.fetchFailure(
+            fetch(
+                listOf(bucket(10002, at(10), at(11), rx = 500L)),
+                queriedTypes = 1,
+                errors = listOf("wifi: SecurityException: permission refusée"),
+            ),
+        )
+
+        assertNotNull(failure)
+        assertEquals(AppsStatusResolver.PROBLEM_QUERY_FAILED, failure!!.problem)
+        assertTrue(failure.message.contains("wifi"))
+    }
+
+    @Test
+    fun completeFetchCanBeInstalled() {
+        assertNull(
+            AppBuckets.fetchFailure(
+                fetch(
+                    listOf(bucket(10001, at(10), at(11), rx = 1000L)),
+                    queriedTypes = 2,
+                    errors = emptyList(),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun refusedAndEmptyFetchesKeepTheirProblemCodes() {
+        val refused = AppBuckets.fetchFailure(
+            fetch(emptyList(), queriedTypes = 0, errors = listOf("NetworkStatsManager indisponible")),
+        )
+        assertEquals(AppsStatusResolver.PROBLEM_QUERY_FAILED, refused?.problem)
+
+        val empty = AppBuckets.fetchFailure(fetch(emptyList(), queriedTypes = 2, errors = emptyList()))
+        assertEquals(AppsStatusResolver.PROBLEM_NO_BUCKETS, empty?.problem)
     }
 }

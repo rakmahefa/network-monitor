@@ -534,22 +534,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 mobileSubscriberId(),
             )
             val detail = if (fetched.errors.isEmpty()) "" else " (${fetched.errors.joinToString(" · ")})"
-            if (fetched.queriedTypes == 0) {
-                failBucketRefresh(
-                    today,
-                    epoch,
-                    AppsStatusResolver.PROBLEM_QUERY_FAILED,
-                    "requête NetworkStats refusée$detail",
-                )
-                return
-            }
-            if (fetched.buckets.isEmpty()) {
-                failBucketRefresh(
-                    today,
-                    epoch,
-                    AppsStatusResolver.PROBLEM_NO_BUCKETS,
-                    "aucun bucket NetworkStats$detail",
-                )
+            val failure = AppBuckets.fetchFailure(fetched)
+            if (failure != null) {
+                failBucketRefresh(today, epoch, failure.problem, "${failure.message}$detail")
                 return
             }
             val attribution = AppBuckets.attribute(fetched.buckets, yesterdayStart, nowMs, nowMs)
