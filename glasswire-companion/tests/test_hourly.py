@@ -115,6 +115,33 @@ class HourlyStoreTests(unittest.TestCase):
         self.assertEqual(doc["days"]["2026-12-15"]["0"]["firefox"]["rx"], 20)
         self.assertEqual(self.store.day, "2026-12-15")
 
+    def test_archive_replaces_the_day_instead_of_accumulating(self):
+        self.store._archive("2026-12-20", {"firefox": {"rx": 100, "tx": 10}})
+        self.store._archive("2026-12-20", {"firefox": {"rx": 100, "tx": 10}})
+
+        doc = json.loads(self.days_path.read_text(encoding="utf-8"))
+        self.assertEqual(doc["days"]["2026-12-20"], {"firefox": {"rx": 100, "tx": 10}})
+
+    def test_stale_totals_archived_twice_after_restart_are_not_doubled(self):
+        # Minuit : `_roll` archive le jour mais `app-totals.json` n'est réécrit
+        # qu'au bout de 5 s. Un redémarrage dans cette fenêtre relit encore le
+        # jour précédent et le réarchive.
+        self.now = datetime(2026, 12, 14, 23, 59)
+        self.store.add("firefox", 100, 10)
+        self.store.save(force_hours=True)
+        stale = self.totals_path.read_bytes()
+
+        for _ in range(2):
+            self.totals_path.write_bytes(stale)
+            store_mod.Store(
+                clock=lambda: datetime(2026, 12, 15, 0, 1),
+                hours_path=self.hours_path,
+                ips_path=self.ips_path,
+            )
+
+        doc = json.loads(self.days_path.read_text(encoding="utf-8"))
+        self.assertEqual(doc["days"]["2026-12-14"], {"firefox": {"rx": 100, "tx": 10}})
+
     def test_autumn_dst_repeated_hour_merges_into_one_bucket(self):
         # 25 octobre 2026, fin de l'heure d'été : 02:30 existe deux fois.
         first = datetime(2026, 10, 25, 2, 30, fold=0)
