@@ -126,6 +126,24 @@ class SsidTrafficTests(unittest.TestCase):
         self.assertFalse(missing["ok"])
         self.assertIn("absent", missing["error"])
 
+    def test_idle_record_does_not_rewrite_the_file(self):
+        tracker = ssid_traffic.SsidTracker(path=self.path, save_seconds=0.0)
+        tracker.record(
+            {"wlan0": (1.0, 1.0)}, elapsed=1.0, ssid="Maison", ssid_interface="wlan0",
+            wireless=["wlan0"], moment=epoch(2026, 12, 18), force=True,
+        )
+        before = self.path.read_bytes()
+        mtime = self.path.stat().st_mtime_ns
+        for _ in range(3):
+            self.assertIsNone(
+                tracker.record(
+                    {}, 0.0, ssid="Maison", ssid_interface="wlan0", wireless=["wlan0"],
+                    moment=epoch(2026, 12, 18),
+                )
+            )
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.path.stat().st_mtime_ns, mtime)
+
     def test_ts_and_days_are_json_serialisable(self):
         tracker = ssid_traffic.SsidTracker(path=self.path, save_seconds=0.0)
         tracker.record(

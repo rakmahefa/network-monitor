@@ -10,6 +10,7 @@ Le compagnon est le seul à écrire ce document (écriture atomique de
 `contract.py`). L'interface le relit sans jamais appeler le système.
 """
 
+import json
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -86,8 +87,13 @@ def clean_entries(raw):
     return [merged[key] for key in sorted(merged)]
 
 
-def clean_buckets(raw, hour=False):
-    """Heures ou jours nettoyés ; les clés mal formées ou vides sont retirées."""
+def clean_buckets(raw, hour=False, cache=None):
+    """Heures ou jours nettoyés ; les clés mal formées ou vides sont retirées.
+
+    `cache` (facultatif) garde les cellules déjà nettoyées d'un seau : les
+    seaux clos ne changent plus, les relaver à chaque écriture est inutile.
+    L'appelant doit retirer du cache toute clé qu'il modifie.
+    """
     buckets = {}
     if not isinstance(raw, dict):
         return buckets
@@ -95,7 +101,11 @@ def clean_buckets(raw, hour=False):
     for key, entries in raw.items():
         if not _valid_key(key, pattern, hour=hour):
             continue
-        cells = clean_entries(entries)
+        cells = cache.get(key) if cache is not None else None
+        if cells is None:
+            cells = clean_entries(entries)
+            if cache is not None:
+                cache[key] = cells
         if cells:
             buckets[key] = cells
     return dict(sorted(buckets.items()))
@@ -107,33 +117,84 @@ def _cutoff(today=None):
 
 
 def prune_in_place(hours, days, today=None):
-    """Retire des dictionnaires mutables les clés plus vieilles que `KEEP_DAYS`."""
+    """Retire des dictionnaires mutables les clés plus vieilles que `KEEP_DAYS`.
+
+    Renvoie le nombre de clés retirées, pour que l'appelant sache s'il doit
+    réécrire le document.
+    """
     cutoff = _cutoff(today)
+    removed = 0
     for key in [key for key in hours if key[:10] < cutoff]:
         del hours[key]
+        removed += 1
     for key in [key for key in days if key < cutoff]:
         del days[key]
+        removed += 1
+    return removed
 
 
-def build_doc(hours=None, days=None, today=None):
-    """Document `traffic.json` complet, sans les jours plus vieux que `KEEP_DAYS`."""
+def build_doc(hours=None, days=None, today=None, hour_cache=None, day_cache=None):
+    """Document `traffic.json` complet, sans les jours plus vieux que `KEEP_DAYS`.
+
+    `hour_cache` et `day_cache` évitent de renettoyer les seaux déjà vus
+    (voir `clean_buckets`).
+    """
     cutoff = _cutoff(today)
 
-    def prune(raw, hour):
-        return {
-            key: value
-            for key, value in clean_buckets(raw, hour=hour).items()
-            if key[:10] >= cutoff
-        }
+    def prune(raw, hour, cache):
+        if not isinstance(raw, dict):
+            return {}
+        pattern = HOUR_KEY if hour else DAY_KEY
+        kept = {}
+        for key, entries in raw.items():
+            if not _valid_key(key, pattern, hour=hour) or key[:10] < cutoff:
+                continue
+            cells = cache.get(key) if cache is not None else None
+            if cells is None:
+                cells = clean_entries(entries)
+                if cache is not None:
+                    cache[key] = cells
+            if cells:
+                kept[key] = cells
+        return dict(sorted(kept.items()))
 
     return {
         "version": contract.VERSION,
         "kind": KIND,
         "ts": now_iso(),
         "retention_days": KEEP_DAYS,
-        "hours": prune(hours, True),
-        "days": prune(days, False),
+        "hours": prune(hours, True, hour_cache),
+        "days": prune(days, False, day_cache),
     }
+
+
+def _bucket_json(buckets, cache):
+    """Objet JSON des seaux, en réutilisant le texte déjà encodé."""
+    items = []
+    for key, cells in buckets.items():
+        encoded = cache.get(key) if cache is not None else None
+        if encoded is None:
+            encoded = json.dumps(cells, ensure_ascii=False, separators=(",", ":"))
+            if cache is not None:
+                cache[key] = encoded
+        items.append(json.dumps(key, ensure_ascii=False) + ":" + encoded)
+    return "{" + ",".join(items) + "}"
+
+
+def serialize_doc(doc, hour_json=None, day_json=None):
+    """Texte compact de `build_doc`, identique à `json.dumps(doc)`.
+
+    Les seaux déjà encodés sont réutilisés : seule l'heure courante et le jour
+    courant sont réencodés à chaque écriture.
+    """
+    head = {
+        key: doc[key]
+        for key in ("version", "kind", "ts", "retention_days")
+    }
+    text = json.dumps(head, ensure_ascii=False, separators=(",", ":"))[:-1]
+    text += ',"hours":' + _bucket_json(doc["hours"], hour_json)
+    text += ',"days":' + _bucket_json(doc["days"], day_json)
+    return text + "}\n"
 
 
 def add_entry(hours, days, app, network, iface, rx, tx, moment=None):
@@ -211,6 +272,12 @@ class TrafficTracker:
         self.days = {}
         self._saved_at = None
         self._loaded = False
+        self._dirty = False
+        self._pruned_day = None
+        self._hour_cells = {}
+        self._day_cells = {}
+        self._hour_json = {}
+        self._day_json = {}
 
     def _ensure(self):
         if self._loaded:
@@ -223,6 +290,20 @@ class TrafficTracker:
             self.hours = {}
             self.days = {}
         self._loaded = True
+
+    def _touch(self, hour_key, day_key):
+        """Invalide les caches d'un seau qui vient de recevoir des octets."""
+        self._hour_cells.pop(hour_key, None)
+        self._hour_json.pop(hour_key, None)
+        self._day_cells.pop(day_key, None)
+        self._day_json.pop(day_key, None)
+
+    def _add(self, app, network, iface, rx, tx, moment):
+        keys = add_entry(self.hours, self.days, app, network, iface, rx, tx, moment=moment)
+        if keys is not None:
+            self._dirty = True
+            self._touch(*keys)
+        return keys
 
     def record(
         self,
@@ -252,7 +333,7 @@ class TrafficTracker:
             slot = app_total.setdefault((network, iface), [0, 0])
             slot[0] += rx
             slot[1] += tx
-            add_entry(self.hours, self.days, app, network, iface, rx, tx, moment=moment)
+            self._add(app, network, iface, rx, tx, moment)
 
         # 2. Octets par interface : le réseau vient de l'interface, moins les
         #    octets déjà comptés pour les applications de ce même réseau.
@@ -277,29 +358,38 @@ class TrafficTracker:
                 rx -= min(rx, budget[0])
                 tx -= min(tx, budget[1])
                 if rx + tx:
-                    add_entry(
-                        self.hours,
-                        self.days,
-                        APP_OTHER,
-                        network,
-                        name,
-                        rx,
-                        tx,
-                        moment=moment,
-                    )
+                    self._add(APP_OTHER, network, name, rx, tx, moment)
 
-        prune_in_place(self.hours, self.days, today=date.fromtimestamp(moment))
+        day = date.fromtimestamp(moment)
+        if self._pruned_day != day:
+            self._pruned_day = day
+            if prune_in_place(self.hours, self.days, today=day):
+                self._dirty = True
+                self._hour_cells.clear()
+                self._day_cells.clear()
+                self._hour_json.clear()
+                self._day_json.clear()
+
         now = time.monotonic()
-        if force or self._saved_at is None or now - self._saved_at >= self.save_seconds:
-            return self.flush(today=date.fromtimestamp(moment))
+        due = self._saved_at is None or now - self._saved_at >= self.save_seconds
+        if force or ((self._dirty or not self.path.exists()) and due):
+            return self.flush(today=day)
         return None
 
     def flush(self, today=None):
-        doc = build_doc(self.hours, self.days, today=today)
+        doc = build_doc(
+            self.hours,
+            self.days,
+            today=today,
+            hour_cache=self._hour_cells,
+            day_cache=self._day_cells,
+        )
+        text = serialize_doc(doc, self._hour_json, self._day_json)
         self._saved_at = time.monotonic()
+        self._dirty = False
         if self._writer is None:
-            contract.atomic_write(self.path, doc, compact=True)
+            contract.atomic_write_text(self.path, text)
         else:
             path = self.path
-            self._writer.submit(lambda: contract.atomic_write(path, doc, compact=True))
+            self._writer.submit(lambda: contract.atomic_write_text(path, text))
         return doc

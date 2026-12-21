@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.telephony.TelephonyManager
 import android.os.Build
+import android.os.Process
 import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
@@ -77,6 +78,7 @@ private data class BucketState(
 class AndroidCollector(context: Context, private val store: ContractStore) {
     private val appContext = context.applicationContext
     private val icons = Icons(appContext)
+    private val installedUids = UidCache()
 
     private var trafficModel: TrafficModel? = null
     private var trafficError = ""
@@ -121,6 +123,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var totalsSince = ""
     private var totalsSource = ""
     private var totalsApps = LinkedHashMap<String, Pair<Long, Long>>()
+    private var totalsDirty = false
     private var baseRx = -1L
     private var baseTx = -1L
     private var latestDeviceRx = 0L
@@ -211,6 +214,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
 
     private fun loadTotals(today: String) {
         totalsLoaded = true
+        totalsDirty = false
         totalsDay = today
         totalsSince = CalendarUtil.localClock()
         baseRx = -1L
@@ -246,6 +250,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     }
 
     private fun saveTotals() {
+        if (!totalsDirty) return
         val apps = JSONObject()
         for ((name, value) in totalsApps.toSortedMap()) {
             apps.put(name, JSONObject().put("rx", value.first).put("tx", value.second))
@@ -262,6 +267,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("base_tx", max(baseTx, 0L))
         try {
             store.atomicWrite(store.appTotalsFile, doc)
+            totalsDirty = false
         } catch (_: Throwable) {
         }
     }
@@ -403,10 +409,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private fun sampleUidDeltasTrafficStats(): Map<String, Pair<Long, Long>> {
         val uids = LinkedHashSet<Int>()
         uids.addAll(lastUidCounters?.keys ?: emptySet())
-        try {
-            val pm = appContext.packageManager
-            for (info in pm.getInstalledApplications(0)) uids.add(info.uid)
-        } catch (_: Throwable) {
+        uids.add(Process.myUid())
+        for (uid in installedUids.get(SystemClock.elapsedRealtime(), ::loadInstalledUids)) {
+            uids.add(uid)
         }
         val current = HashMap<Int, Pair<Long, Long>>()
         val deltas = LinkedHashMap<String, Pair<Long, Long>>()
@@ -425,6 +430,18 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
         lastUidCounters = current
         return deltas
+    }
+
+    private fun loadInstalledUids(): IntArray {
+        return try {
+            appContext.packageManager
+                .getInstalledApplications(0)
+                .map { it.uid }
+                .distinct()
+                .toIntArray()
+        } catch (_: Throwable) {
+            IntArray(0)
+        }
     }
 
     private fun mobileSubscriberId(): String? {
@@ -714,7 +731,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         if (cache.day != today) return false
         if (cache.fetchedAtMs <= appBucketAppliedMs) return false
         val dayApps: Map<String, Pair<Long, Long>> = cache.days[today] ?: emptyMap()
-        totalsApps = LinkedHashMap(dayApps)
+        val nextTotals = LinkedHashMap(dayApps)
+        if (nextTotals != totalsApps || totalsSource != "networkstats") totalsDirty = true
+        totalsApps = nextTotals
         totalsSource = "networkstats"
         val hours = appHours ?: HashMap<String, MutableMap<Int, MutableMap<String, Pair<Long, Long>>>>().also {
             appHours = it
@@ -954,11 +973,13 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             totalsSince = CalendarUtil.localClock(nowWall)
             baseRx = -1L
             baseTx = -1L
+            totalsDirty = true
         }
         if (baseRx < 0L || baseTx < 0L) {
             baseRx = deviceRx
             baseTx = deviceTx
             if (totalsSince.isEmpty()) totalsSince = CalendarUtil.localClock(nowWall)
+            totalsDirty = true
         }
         if (deviceRx < baseRx || deviceTx < baseTx) {
             // Compteurs réinitialisés (redémarrage) : on repart de zéro.
@@ -978,6 +999,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             baseRx = 0L
             baseTx = 0L
             totalsSince = CalendarUtil.localClock(nowWall)
+            totalsDirty = true
         }
 
         // 2 bis. Applications par buckets NetworkStats.
@@ -1045,6 +1067,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 val previous = totalsApps[name] ?: Pair(0L, 0L)
                 totalsApps[name] = Pair(previous.first + delta.first, previous.second + delta.second)
                 totalsSource = "trafficstats"
+                totalsDirty = true
                 val hourApps = hoursModel.getOrPut(dayKey) { HashMap() }.getOrPut(hour) { HashMap() }
                 val hourPrevious = hourApps[name] ?: Pair(0L, 0L)
                 hourApps[name] = Pair(hourPrevious.first + delta.first, hourPrevious.second + delta.second)

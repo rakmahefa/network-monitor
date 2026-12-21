@@ -17,6 +17,7 @@ WINDOW_SECONDS = 2.0
 SAMPLE_SECONDS = 1.0
 SEED_GRACE_SECONDS = 25.0
 SSID_SECONDS = 10.0
+ADDRESS_SECONDS = 60.0
 
 
 def app_cells_by_interface(apps, ssid="", ssid_interface="", wireless=(), include_unknown=False):
@@ -200,6 +201,7 @@ class AlertDaemon:
         self._ssid_at = time.monotonic()
         self._wireless = lan.wireless_interfaces()
         self._address_interfaces = lan.interface_addresses()
+        self._address_at = time.monotonic()
         self._ssid_recorder = live.SsidRecorder()
         self._ssid_tracker = ssid_traffic.SsidTracker()
         # Octets par application en attente de la prochaine fenêtre du démon.
@@ -288,13 +290,20 @@ class AlertDaemon:
                     self._pending[name] = self._pending.get(name, 0) + total
 
     def _current_ssid(self):
-        """SSID observé, relu au plus une fois toutes les 10 s."""
+        """SSID observé, relu au plus une fois toutes les 10 s.
+
+        Les interfaces Wi-Fi et les adresses locales ne changent pas toutes les
+        10 s : elles ne sont relues qu'au changement de SSID ou toutes les 60 s.
+        """
         now = time.monotonic()
         if now - self._ssid_at >= SSID_SECONDS:
+            previous = self._ssid
             self._ssid = lan.current_ssid()
-            self._wireless = lan.wireless_interfaces()
-            self._address_interfaces = lan.interface_addresses()
             self._ssid_at = now
+            if self._ssid != previous or now - self._address_at >= ADDRESS_SECONDS:
+                self._wireless = lan.wireless_interfaces()
+                self._address_interfaces = lan.interface_addresses()
+                self._address_at = now
         return self._ssid
 
     # --- boucle -------------------------------------------------------

@@ -75,8 +75,10 @@ class Store:
         self.start = None
         self.hours = self._load_hours()
         self.ip_hours = self._load_ip_hours()
-        self._hours_saved = 0.0
+        self._hours_saved = None
         self._totals_saved = None
+        self._totals_dirty = False
+        self._hours_dirty = False
         self._load()
 
     # --- chargement ---------------------------------------------------
@@ -165,6 +167,8 @@ class Store:
             bucket = self.hours.setdefault(day, {}).setdefault(hour, {}).setdefault(name, [0, 0])
             bucket[0] += rx
             bucket[1] += tx
+            self._totals_dirty = True
+            self._hours_dirty = True
 
     def add_ip(self, address, rx, tx):
         if not address or address in ("*", "0.0.0.0", "::"):
@@ -178,6 +182,7 @@ class Store:
             slot = slots.setdefault(address, [0, 0])
             slot[0] += rx
             slot[1] += tx
+            self._hours_dirty = True
 
     def prime_start(self):
         """Résout la base vnstat une seule fois, hors du fil d'échantillonnage."""
@@ -185,6 +190,7 @@ class Store:
             if self.start is None:
                 self.start = vnstat_day() or (0, 0)
                 self.since = _clock()
+                self._totals_dirty = True
 
     # --- écriture -----------------------------------------------------
     def save(self, force_hours=False, force=False, writer=None):
@@ -209,13 +215,14 @@ class Store:
             if self.start is None:
                 self.start = vnstat_day() or (0, 0)
                 self.since = _clock()
+                self._totals_dirty = True
             now = time.monotonic()
             writes = []
             if (
                 force
                 or force_hours
                 or self._totals_saved is None
-                or now - self._totals_saved >= TOTALS_SAVE_SECONDS
+                or (self._totals_dirty and now - self._totals_saved >= TOTALS_SAVE_SECONDS)
             ):
                 apps = {name: {"rx": value[0], "tx": value[1]} for name, value in self.totals.items()}
                 writes.append(
@@ -233,9 +240,16 @@ class Store:
                     )
                 )
                 self._totals_saved = now
-            if force or force_hours or now - self._hours_saved >= HOURS_SAVE_SECONDS:
+                self._totals_dirty = False
+            if (
+                force
+                or force_hours
+                or self._hours_saved is None
+                or (self._hours_dirty and now - self._hours_saved >= HOURS_SAVE_SECONDS)
+            ):
                 writes.extend(self._hours_docs())
                 self._hours_saved = now
+                self._hours_dirty = False
             return writes
 
     def flush(self, writer=None):
@@ -294,6 +308,8 @@ class Store:
         self.totals = {}
         self.start = None
         self.since = ""
+        self._totals_dirty = True
+        self._hours_dirty = True
 
     def _archive(self, day, apps):
         if not day or not apps:

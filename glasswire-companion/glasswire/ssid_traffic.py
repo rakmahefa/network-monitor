@@ -189,6 +189,7 @@ class SsidTracker:
                 tx = int(round(max(tx_bps, 0.0) * elapsed))
                 if rx + tx == 0:
                     continue
+                changed = True
                 label = label_for(
                     name, ssid=ssid, ssid_interface=ssid_interface, wireless=wireless_set
                 )
@@ -202,9 +203,11 @@ class SsidTracker:
         cutoff = (today - timedelta(days=KEEP_DAYS - 1)).isoformat()
         for day in [day for day in self.days if day < cutoff]:
             del self.days[day]
+            changed = True
 
         now = time.monotonic()
-        if force or changed or self._saved_at is None or now - self._saved_at >= self.save_seconds:
+        due = self._saved_at is None or now - self._saved_at >= self.save_seconds
+        if force or ((changed or not self.path.exists()) and due):
             return self.flush(today=today)
         return None
 

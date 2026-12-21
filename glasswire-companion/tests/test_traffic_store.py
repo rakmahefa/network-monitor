@@ -298,6 +298,48 @@ class TrafficTrackerTests(unittest.TestCase):
         self.assertEqual(raw.count("\n"), 1)
         self.assertEqual(traffic_store.read(self.path), doc)
 
+    def test_idle_record_does_not_rewrite_the_file(self):
+        tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        tracker.record(
+            {"eth0": (10.0, 0.0)}, elapsed=1.0, moment=epoch(2026, 12, 18, 8), force=True
+        )
+        before = self.path.read_bytes()
+        mtime = self.path.stat().st_mtime_ns
+        for _ in range(3):
+            self.assertIsNone(
+                tracker.record({}, 0.0, moment=epoch(2026, 12, 18, 8))
+            )
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.path.stat().st_mtime_ns, mtime)
+
+    def test_serialize_doc_matches_json_dumps_with_caches(self):
+        hours = {
+            "2026-12-18T13": [
+                {"app": "firefox", "network": "Maison 5G", "iface": "wlan0", "rx": 10, "tx": 2},
+            ],
+            "2026-12-18T14": [
+                {"app": "code", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 7, "tx": 1},
+                {"app": "firefox", "network": "Maison 5G", "iface": "wlan0", "rx": 3, "tx": 0},
+            ],
+        }
+        days = {
+            "2026-12-18": [
+                {"app": "firefox", "network": "Maison 5G", "iface": "wlan0", "rx": 13, "tx": 2},
+            ]
+        }
+        hour_cells, day_cells, hour_json, day_json = {}, {}, {}, {}
+        doc = traffic_store.build_doc(
+            hours, days, today=date(2026, 12, 18),
+            hour_cache=hour_cells, day_cache=day_cells,
+        )
+        first = traffic_store.serialize_doc(doc, hour_json, day_json)
+        self.assertEqual(
+            first, json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n"
+        )
+        # Deuxième sérialisation : seuls les textes en cache sont réutilisés.
+        second = traffic_store.serialize_doc(doc, hour_json, day_json)
+        self.assertEqual(second, first)
+
 
 if __name__ == "__main__":
     unittest.main()

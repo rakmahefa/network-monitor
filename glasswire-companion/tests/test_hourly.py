@@ -62,6 +62,18 @@ class HourlyStoreTests(unittest.TestCase):
         )
         self.assertEqual(total_rx, 180)
 
+    def test_idle_save_does_not_rewrite_files(self):
+        self.store.add("firefox", 100, 10)
+        self.store.save(force_hours=True)
+        before = {
+            path: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in (self.totals_path, self.hours_path, self.ips_path)
+        }
+        self.store.save()
+        for path, (content, mtime) in before.items():
+            self.assertEqual(path.read_bytes(), content)
+            self.assertEqual(path.stat().st_mtime_ns, mtime)
+
     def test_app_totals_survive_save_and_restart(self):
         self.store.start = (1000, 500)
         self.store.since = "01:30"
