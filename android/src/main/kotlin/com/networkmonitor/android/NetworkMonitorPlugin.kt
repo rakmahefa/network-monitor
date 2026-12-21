@@ -109,7 +109,7 @@ class NetworkMonitorPlugin(activity: Activity) {
             is Number -> raw.toInt()
             is String -> raw.toIntOrNull()
             else -> null
-        }?.takeIf { it in 0..7 }
+        }?.takeIf { it in 0..11 }
         val iface = obj.str("iface").trim().ifEmpty { null }
         val ssid = obj.str("ssid").trim().ifEmpty { null }
         return ViewState(

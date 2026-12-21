@@ -388,11 +388,11 @@ pub struct Snapshot {
     pub ssid_networks: Vec<String>,
     /// Erreur de lecture de `traffic.json` (vide si tout va bien).
     pub ssid_error: String,
-    /// Huit tranches de 3 h du SSID choisi pour aujourd'hui.
+    /// Douze tranches de 2 h du SSID choisi pour aujourd'hui.
     pub ssid_today: Vec<Bucket>,
     /// Applications du SSID choisi aujourd'hui.
     pub ssid_today_apps: Vec<AppUse>,
-    /// Applications de la tranche de 3 h choisie dans la vue du jour.
+    /// Applications de la tranche de 2 h choisie dans la vue du jour.
     pub ssid_today_slice_apps: Vec<AppUse>,
     /// Série par jour du réseau choisi : semaine en cours (lundi → aujourd'hui).
     pub ssid_week: Vec<Bucket>,
@@ -408,7 +408,7 @@ pub struct Snapshot {
     pub recent_alerts: Vec<Alert>,
     /// Débits en direct du démon.
     pub live: LiveRate,
-    /// Applications de la tranche de 3 h sélectionnée (heures réellement mesurées).
+    /// Applications de la tranche de 2 h sélectionnée (heures réellement mesurées).
     pub slice_apps: Vec<AppUse>,
     pub slice_cover_hours: usize,
     pub slice_rx: u64,
@@ -1057,17 +1057,17 @@ fn day_bar_label(day: &str, compact: bool) -> String {
     }
 }
 
-/// Trafic d'un jour, en tranches fixes de 3 h (8 barres).
+/// Trafic d'un jour, en tranches fixes de 2 h (12 barres).
 ///
-/// Les tranches sont calées sur l'horloge (00 h, 03 h…) et non sur le nombre
+/// Les tranches sont calées sur l'horloge (00 h, 02 h…) et non sur le nombre
 /// de points : vnstat omet les heures sans trafic, donc un regroupement par
 /// nombre de points décale les barres et leurs étiquettes.
 fn bins_for_day(points: &[HourPoint], day: &str) -> Vec<Bucket> {
-    let mut bins: Vec<Bucket> = (0..8)
-        .map(|slot| Bucket { label: format!("{:02}h", slot * 3), rx: 0, tx: 0 })
+    let mut bins: Vec<Bucket> = (0..12)
+        .map(|slot| Bucket { label: format!("{:02}h", slot * 2), rx: 0, tx: 0 })
         .collect();
     for (_, hour, _, rx, tx) in points.iter().filter(|point| point.0 == day) {
-        let slot = ((*hour).div_euclid(3) as usize).min(7);
+        let slot = ((*hour).div_euclid(2) as usize).min(11);
         bins[slot].rx += rx;
         bins[slot].tx += tx;
     }
@@ -1303,12 +1303,12 @@ fn app_hours_from_json(value: &Value) -> AppHours {
     out
 }
 
-/// Somme des trois heures d'une tranche, avec le nombre d'heures mesurées.
+/// Somme des deux heures d'une tranche, avec le nombre d'heures mesurées.
 fn slice_for(hours: &AppHours, day: &str, start: usize) -> (Vec<AppUse>, usize, u64, u64) {
     let mut map: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     let mut covered = 0usize;
     if let Some(day_hours) = hours.get(day) {
-        for hour in start..(start + 3).min(24) {
+        for hour in start..(start + 2).min(24) {
             let Some(apps) = day_hours.get(&(hour as u32)) else { continue };
             if apps.is_empty() {
                 continue;
@@ -1442,22 +1442,22 @@ fn ssid_period(
     (series, apps)
 }
 
-/// Série horaire de la journée : huit barres de 3 h et les applications associées.
+/// Série horaire de la journée : douze barres de 2 h et les applications associées.
 fn ssid_today_period(
     store: &traffic_store::TrafficStore,
     network: &str,
     today: &str,
     selected_bin: Option<usize>,
 ) -> (Vec<Bucket>, Vec<AppUse>, Vec<AppUse>) {
-    let mut series = Vec::with_capacity(8);
-    for index in 0..8 {
-        let start_hour = index * 3;
-        let end_hour = start_hour + 2;
+    let mut series = Vec::with_capacity(12);
+    for index in 0..12 {
+        let start_hour = index * 2;
+        let end_hour = start_hour + 1;
         let start = format!("{today}T{start_hour:02}");
         let end = format!("{today}T{end_hour:02}");
         let totals = store.totals_by_hour_range(network, &start, &end);
         series.push(Bucket {
-            label: format!("{start_hour}h"),
+            label: format!("{start_hour:02}h"),
             rx: totals.values().map(|value| value.0).sum(),
             tx: totals.values().map(|value| value.1).sum(),
         });
@@ -1480,10 +1480,10 @@ fn ssid_today_period(
         &format!("{today}T23"),
     ));
     let slice_apps = selected_bin
-        .filter(|index| *index < 8)
+        .filter(|index| *index < 12)
         .map(|index| {
-            let start_hour = index * 3;
-            let end_hour = start_hour + 2;
+            let start_hour = index * 2;
+            let end_hour = start_hour + 1;
             to_apps(store.app_totals_by_hour_range(
                 network,
                 &format!("{today}T{start_hour:02}"),
@@ -1562,7 +1562,7 @@ fn collect(view: &View) -> Snapshot {
     let active_bin = if period > 1 {
         None
     } else {
-        view.selected_bin.filter(|bin| *bin < 8)
+        view.selected_bin.filter(|bin| *bin < 12)
     };
     let target = days
         .get(days.len().saturating_sub(1 + offset as usize))
@@ -1707,7 +1707,7 @@ fn collect(view: &View) -> Snapshot {
     let (mut slice_apps, slice_cover_hours, _apps_rx, _apps_tx) = match active_bin {
         Some(bin) => {
             let app_hours = read_app_hours();
-            slice_for(&app_hours, &shown_day, bin * 3)
+            slice_for(&app_hours, &shown_day, bin * 2)
         }
         None => (Vec::new(), 0, 0, 0),
     };
@@ -1844,7 +1844,7 @@ pub struct View {
     pub ssid: Option<String>,
     /// Période partagée (Aperçu, Applications, SSID), en jours : 1, 7 ou 30.
     pub apps_period: i64,
-    /// Tranche de 3 h sélectionnée dans le graphique (0 à 7, mode Jour seulement).
+    /// Tranche de 2 h sélectionnée dans le graphique (0 à 11, mode Jour seulement).
     pub selected_bin: Option<usize>,
     /// Onglet visible, pour ne lire que ce que la page affiche.
     pub page: String,
@@ -2056,7 +2056,7 @@ mod tests {
         let views = [
             ("apercu", View::default()),
             ("appareils", View { page: "appareils".to_string(), ..Default::default() }),
-            ("tranche 3 h", View { selected_bin: Some(0), ..Default::default() }),
+            ("tranche 2 h", View { selected_bin: Some(0), ..Default::default() }),
         ];
         let cycles = 5;
         for (label, view) in views {
@@ -2124,6 +2124,26 @@ mod tests {
     }
 
     #[test]
+    fn day_bins_are_twelve_two_hour_slices() {
+        let points = vec![
+            ("2026-12-14".to_string(), 0, 0, 10, 1),
+            ("2026-12-14".to_string(), 1, 1, 20, 2),
+            ("2026-12-14".to_string(), 2, 2, 30, 3),
+            ("2026-12-14".to_string(), 23, 3, 40, 4),
+            ("2026-12-13".to_string(), 0, 4, 999, 999),
+        ];
+        let bins = bins_for_day(&points, "2026-12-14");
+        assert_eq!(bins.len(), 12);
+        assert_eq!(bins[0].label, "00h");
+        assert_eq!((bins[0].rx, bins[0].tx), (30, 3));
+        assert_eq!(bins[1].label, "02h");
+        assert_eq!((bins[1].rx, bins[1].tx), (30, 3));
+        assert_eq!(bins[11].label, "22h");
+        assert_eq!((bins[11].rx, bins[11].tx), (40, 4));
+        assert_eq!(buckets_total(&bins), 110);
+    }
+
+    #[test]
     fn hourly_slice_sums_only_the_selected_hours() {
         let value = json!({
             "version": 1,
@@ -2138,12 +2158,17 @@ mod tests {
             }
         });
         let hours = app_hours_from_json(&value);
+        // Tranche 00 → 02 : heures 0 et 1 seulement.
         let (apps, covered, rx, tx) = slice_for(&hours, "2026-12-14", 0);
-        assert_eq!(covered, 3);
-        assert_eq!((rx, tx), (605, 61));
+        assert_eq!(covered, 2);
+        assert_eq!((rx, tx), (305, 31));
         let firefox = apps.iter().find(|app| app.name == "firefox").unwrap();
-        assert_eq!((firefox.rx, firefox.tx), (600, 60));
+        assert_eq!((firefox.rx, firefox.tx), (300, 30));
         assert_eq!(apps.iter().find(|app| app.name == "code").unwrap().rx, 5);
+
+        // Tranche 02 → 04 : heures 2 et 3.
+        let (_, covered, rx, tx) = slice_for(&hours, "2026-12-14", 2);
+        assert_eq!((covered, rx, tx), (2, 1200, 120));
 
         // Une tranche sans mesure ne prétend rien couvrir.
         let (_, covered, rx, _) = slice_for(&hours, "2026-12-15", 0);
@@ -2193,12 +2218,15 @@ mod tests {
     }
 
     #[test]
-    fn ssid_today_uses_three_hour_bars_and_filters_app_detail() {
+    fn ssid_today_uses_two_hour_bars_and_filters_app_detail() {
         let store = traffic_store::from_json(&json!({
             "hours": {
                 "2026-12-18T00": [
                     {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 100, "tx": 10},
                     {"app": "bun", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 999, "tx": 0}
+                ],
+                "2026-12-18T01": [
+                    {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 50, "tx": 5}
                 ],
                 "2026-12-18T02": [
                     {"app": "firefox", "network": "Maison", "iface": "wlan0", "rx": 200, "tx": 20}
@@ -2210,17 +2238,20 @@ mod tests {
         }));
         let (series, apps, selected) =
             ssid_today_period(&store, "Maison", "2026-12-18", Some(0));
-        assert_eq!(series.len(), 8);
-        assert_eq!(series[0].label, "0h");
-        assert_eq!((series[0].rx, series[0].tx), (300, 30));
-        assert_eq!(series[1].label, "3h");
-        assert_eq!((series[1].rx, series[1].tx), (50, 5));
-        assert_eq!(series[7].label, "21h");
-        assert_eq!(series[7].rx + series[7].tx, 0);
+        assert_eq!(series.len(), 12);
+        assert_eq!(series[0].label, "00h");
+        assert_eq!((series[0].rx, series[0].tx), (150, 15));
+        assert_eq!(series[1].label, "02h");
+        assert_eq!((series[1].rx, series[1].tx), (250, 25));
+        assert_eq!(series[11].label, "22h");
+        assert_eq!(series[11].rx + series[11].tx, 0);
         assert_eq!(apps.iter().map(|app| app.name.as_str()).collect::<Vec<_>>(), vec!["firefox", "bun"]);
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].name, "firefox");
-        assert_eq!((selected[0].rx, selected[0].tx), (300, 30));
+        assert_eq!((selected[0].rx, selected[0].tx), (150, 15));
+        let (_, _, second) = ssid_today_period(&store, "Maison", "2026-12-18", Some(1));
+        assert_eq!(second.iter().map(|app| app.name.as_str()).collect::<Vec<_>>(), vec!["firefox", "bun"]);
+        assert_eq!((second[0].rx, second[0].tx), (200, 20));
     }
 
     #[test]

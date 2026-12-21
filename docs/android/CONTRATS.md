@@ -440,8 +440,8 @@ manquant.
 }
 ```
 
-Utilisé pour la liste d'applications d'une tranche de 3 h et pour la
-couverture (`X h mesurées sur 3`).
+Utilisé pour la liste d'applications d'une tranche de 2 h et pour la
+couverture (`X h mesurées sur 2`).
 
 ## Snapshot
 
@@ -463,9 +463,11 @@ Périodes partagées (Aperçu, Applications et filtre SSID) :
   les applications et le trafic non attribué de cette fenêtre. Libellés :
   `Aujourd'hui`, `semaine en cours` / `X jours mesurés cette semaine`,
   `mois en cours` / `X jours mesurés ce mois` ;
-- séries du graphique : `bins` (jour, 8 tranches de 3 h), `week` (1 à 7
+- séries du graphique : `bins` (jour, 12 tranches de 2 h), `week` (1 à 7
   barres lundi → aujourd'hui, libellé `JJ/MM`), `month_days` (1 à 31 barres
   1er → aujourd'hui, libellé `JJ`) ; `months` reste les 12 mois de
   l'Historique ;
 - en Semaine et Mois, `day_offset` vaut `0` et `selected_bin` est ignoré
-  (seul le mode Aujourd'hui se navigue et sélectionne une tranche).
+  (seul le mode Aujourd'hui se navigue et sélectionne une tranche) ; en mode
+  Aujourd'hui, `selected_bin` vaut `0` à `11` (tranches de 2 h, de 00 h à
+  22 h).

@@ -13,7 +13,7 @@ Il a deux parties :
 
 Cinq destinations :
 
-- **Aperçu** — graphique en huit tranches de 3 h (Aujourd'hui), semaine en
+- **Aperçu** — graphique en douze tranches de 2 h (Aujourd'hui), semaine en
   cours lundi → aujourd'hui ou mois en cours 1er → aujourd'hui (une barre par
   jour), anneau du volume, colonnes ↓ / ↑, débit TCP actuel en Ko/s à droite
   de chaque application, filtre par SSID partageant la même période et son
@@ -39,7 +39,7 @@ Le pare-feu, les interfaces et les informations système sont dans
 **Diagnostics**, ouvert depuis **Réglages** (roue dentée en haut à droite).
 
 Le bouton **Activité**, en haut à droite, bascule le graphique de l'Aperçu
-entre les tranches de 3 h et le trafic en direct des 5 dernières minutes
+entre les tranches de 2 h et le trafic en direct des 5 dernières minutes
 (reçu et envoyé en Ko/s ou Mo/s). L'interface garde ces échantillons en
 mémoire ; ils repartent à zéro à l'ouverture. Le bouton signale aussi un débit
 périmé si le démon ne répond plus.
@@ -78,7 +78,7 @@ est le Wi-Fi correspondant. Une interface introuvable n'est pas devinée ni
 rangée sous le SSID. Le reste des octets de chaque interface va dans
 « Non attribué ». Archive : heures et jours, 90 jours, sauvegarde toutes les
 30 s et à l'arrêt. Dans l'Aperçu, « Aujourd'hui » regroupe les heures en
-tranches de 3 h ; les vues Semaine (lundi → aujourd'hui) et Mois (1er →
+tranches de 2 h ; les vues Semaine (lundi → aujourd'hui) et Mois (1er →
 aujourd'hui) affichent une barre par jour, avec le détail par application.
 
 L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
@@ -176,7 +176,7 @@ Sous Wayland, si la fenêtre ne s'ouvre pas, lancez-la avec :
 
 Pour ouvrir directement une page pendant un test :
 `NETWORK_MONITOR_TAB=appareils network-monitor`, pour choisir une tranche de
-3 h : `NETWORK_MONITOR_TAB=apercu NETWORK_MONITOR_SLICE=2 network-monitor`, et
+2 h : `NETWORK_MONITOR_TAB=apercu NETWORK_MONITOR_SLICE=2 network-monitor`, et
 pour ouvrir la page « Volume de données » : `NETWORK_MONITOR_OPEN=quota
 network-monitor` (c'est aussi ce que lance l'action « Gérer » des
 notifications de quota).
@@ -229,9 +229,9 @@ remplaçable sur bureau (`--print-id` / `--replace-id`), résumé du groupe
   Les lignes « TCP observé » le disent explicitement.
 - La liste des appareils ne montre que les hôtes déjà vus par le noyau. Un
   appareil silencieux apparaît après un balayage.
-- **Tranches de 3 h :** le donut et les totaux viennent de vnstat ; la liste
+- **Tranches de 2 h :** le donut et les totaux viennent de vnstat ; la liste
   d'applications vient des heures réellement mesurées. La couverture affichée
-  (« X h mesurées sur 3 ») ne cache pas les heures manquantes.
+  (« X h mesurées sur 2 ») ne cache pas les heures manquantes.
 - **Mois vnstat :** les données d'applications par mois ne sont pas collectées.
   La vue Mois en cours (SSID et Aperçu) vient du magasin unifié par jour ;
   les 12 mois de l'Historique viennent de vnstat.
@@ -253,8 +253,9 @@ remplaçable sur bureau (`--print-id` / `--replace-id`), résumé du groupe
   buckets `NetworkStatsManager.queryDetails` (Wi-Fi et mobile) lorsque
   l'accès « Utilisation des données » est accordé ; sans cet accès, le repli
   `TrafficStats` par UID ne mesure en pratique que Network Monitor et
-  l'interface l'indique clairement. La granularité des buckets est celle de
-  l'appareil (souvent 1 h ou 15 min) et un rafraîchissement échoué conserve
+  l'interface l'indique clairement. La granularité des buckets est définie
+  par l'appareil (le plus souvent 2 h ; elle peut varier selon l'appareil) et
+  un rafraîchissement échoué conserve
   les dernières données du jour en état « périmé ». Il n'y a pas d'historique
   `vnstat`. Le SSID exige la permission de localisation, sinon il apparaît
   comme « SSID masqué ». Les appareils viennent de `/proc/net/arp` et de la

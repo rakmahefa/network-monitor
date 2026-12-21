@@ -1343,10 +1343,10 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         var bins = binsForDay(trafficStore, target, only)
         if (activeCache != null && (target == today || target == yesterdayDay)) {
             val cacheHours = cacheHourTotals(activeCache, target, bucketTypes)
-            val rx = LongArray(8)
-            val tx = LongArray(8)
+            val rx = LongArray(12)
+            val tx = LongArray(12)
             for ((hour, value) in cacheHours) {
-                val slot = min(max(hour, 0) / 3, 7)
+                val slot = min(max(hour, 0) / 2, 11)
                 rx[slot] += value.first
                 tx[slot] += value.second
             }
@@ -1410,9 +1410,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val appsPeriod = periodApps.first.take(24).toMutableList()
         applyIcons(appsPeriod)
 
-        // Tranche de 3 h sélectionnée.
-        val (sliceApps, sliceCover) = if (activeBin != null && activeBin in 0..7) {
-            sliceFor(hoursModel, shownDay, activeBin * 3, excluded)
+        // Tranche de 2 h sélectionnée.
+        val (sliceApps, sliceCover) = if (activeBin != null && activeBin in 0..11) {
+            sliceFor(hoursModel, shownDay, activeBin * 2, excluded)
         } else {
             Pair(emptyList<AppUse>(), 0)
         }
@@ -1655,7 +1655,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         var covered = 0
         val dayHours = hoursModel[day]
         if (dayHours != null) {
-            for (hour in start until min(start + 3, 24)) {
+            for (hour in start until min(start + 2, 24)) {
                 val apps = dayHours[hour] ?: continue
                 if (apps.isEmpty()) continue
                 covered += 1
@@ -1922,13 +1922,13 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     }
 
     private fun binsForDay(store: TrafficStore, day: String, only: String?): List<Bucket> {
-        val bins = (0 until 8).map { Bucket(String.format(Locale.US, "%02dh", it * 3), 0L, 0L) }.toMutableList()
-        val rx = LongArray(8)
-        val tx = LongArray(8)
+        val bins = (0 until 12).map { Bucket(String.format(Locale.US, "%02dh", it * 2), 0L, 0L) }.toMutableList()
+        val rx = LongArray(12)
+        val tx = LongArray(12)
         for (bucket in store.hours) {
             if (!bucket.key.startsWith(day + "T")) continue
             val hour = bucket.key.substring(11).toIntOrNull() ?: continue
-            val slot = min(max(hour, 0) / 3, 7)
+            val slot = min(max(hour, 0) / 2, 11)
             for (fact in factsFor(bucket.facts, only)) {
                 rx[slot] += fact.rx
                 tx[slot] += fact.tx
@@ -2058,9 +2058,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         today: String,
         selectedBin: Int?,
     ): Triple<List<Bucket>, List<AppUse>, List<AppUse>> {
-        val series = (0 until 8).map { index ->
-            val startHour = index * 3
-            val endHour = startHour + 2
+        val series = (0 until 12).map { index ->
+            val startHour = index * 2
+            val endHour = startHour + 1
             val start = String.format(Locale.US, "%sT%02d", today, startHour)
             val end = String.format(Locale.US, "%sT%02d", today, endHour)
             val totals = store.totalsByHourRange(network, start, end)
@@ -2070,7 +2070,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 rx += value.first
                 tx += value.second
             }
-            Bucket("${startHour}h", rx, tx)
+            Bucket(String.format(Locale.US, "%02dh", startHour), rx, tx)
         }
         fun toApps(items: List<Triple<String, Long, Long>>): List<AppUse> {
             val apps = items.map { AppUse(it.first, it.second, it.third) }.take(24).toMutableList()
@@ -2078,9 +2078,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             return apps
         }
         val todayApps = toApps(store.appTotalsByHourRange(network, "${today}T00", "${today}T23"))
-        val sliceApps = if (selectedBin != null && selectedBin in 0..7) {
-            val startHour = selectedBin * 3
-            val endHour = startHour + 2
+        val sliceApps = if (selectedBin != null && selectedBin in 0..11) {
+            val startHour = selectedBin * 2
+            val endHour = startHour + 1
             val start = String.format(Locale.US, "%sT%02d", today, startHour)
             val end = String.format(Locale.US, "%sT%02d", today, endHour)
             toApps(store.appTotalsByHourRange(network, start, end))

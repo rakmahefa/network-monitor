@@ -193,7 +193,7 @@ déduction des octets déjà attribués à cette interface.
 - [x] Échantillonnage des compteurs et des UID.
 - [x] Mise à jour de `traffic.json`, `app-hours.json`, `app-totals.json`,
   `live-rate.json`, `ssid.json`, `devices.json`.
-- [x] Calcul des séries, agrégats de période, tranches de 3 h, vues SSID.
+- [x] Calcul des séries, agrégats de période, tranches de 2 h, vues SSID.
 - [x] Icônes d'applications.
 - [x] Snapshot JSON complet et stable.
 

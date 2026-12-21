@@ -391,7 +391,7 @@ fn App() -> Element {
     let initial_bin = std::env::var("NETWORK_MONITOR_SLICE")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value < 8);
+        .filter(|value| *value < 12);
     let mut selected_bin = use_signal(|| initial_bin);
     let mut open_app = use_signal(|| None::<String>);
     let mut tab = use_signal(|| {
@@ -565,7 +565,7 @@ fn App() -> Element {
     let week_mode = period_days == 7;
     let month_mode = period_days >= 30;
     let ssid_today_on = ssid_on && day_mode;
-    // Tranche de 3 h choisie : uniquement en mode Jour.
+    // Tranche de 2 h choisie : uniquement en mode Jour.
     let slice_on = selected_bin().is_some() && day_mode;
     // Échelle des barres : la plus grosse application ou « Autre » de la période.
     let top_app = scale_for(
@@ -589,7 +589,7 @@ fn App() -> Element {
         snapshot.bins.clone()
     };
     let ssid_period_label = if day_mode {
-        "Aujourd'hui · tranches de 3 h".to_string()
+        "Aujourd'hui · tranches de 2 h".to_string()
     } else {
         snapshot.apps_period_label.clone()
     };
@@ -644,8 +644,12 @@ fn App() -> Element {
 
     let x_labels: Vec<String> = if buckets.is_empty() {
         vec!["—".to_string()]
+    } else if day_mode {
+        // Jour : douze tranches de 2 h, une étiquette sur deux (00, 04, 08…)
+        // pour éviter le débordement sur mobile.
+        buckets.iter().step_by(2).map(|bucket| time_label(&bucket.label)).collect()
     } else if !month_mode {
-        // Jour : huit tranches fixes ; semaine : un libellé par jour.
+        // Semaine : un libellé par jour.
         buckets.iter().map(|bucket| time_label(&bucket.label)).collect()
     } else {
         // Mois : cinq étiquettes réparties sur la période.
@@ -685,11 +689,11 @@ fn App() -> Element {
         .collect();
 
     let scope_label = if ssid_on && slice_on {
-        let start = selected_bin().unwrap_or(0) * 3;
+        let start = selected_bin().unwrap_or(0) * 2;
         format!(
             "SSID « {} » · tranche {start:02}:00 → {:02}:00",
             snapshot.ssid_name,
-            (start + 3) % 24
+            (start + 2) % 24
         )
     } else if ssid_on {
         format!("SSID « {} » · {ssid_period_label}", snapshot.ssid_name)
@@ -699,8 +703,8 @@ fn App() -> Element {
         "semaine en cours".to_string()
     } else if slice_on {
         format!(
-            "tranche {} · {} h mesurées sur 3",
-            selected_bin().map(|bin| format!("{:02}:00 → {:02}:00", bin * 3, (bin * 3 + 3) % 24)).unwrap_or_default(),
+            "tranche {} · {} h mesurées sur 2",
+            selected_bin().map(|bin| format!("{:02}:00 → {:02}:00", bin * 2, (bin * 2 + 2) % 24)).unwrap_or_default(),
             snapshot.slice_cover_hours
         )
     } else {
@@ -775,7 +779,7 @@ fn App() -> Element {
         )
     };
     let live_button_tip = if live_chart_on {
-        "Revenir au graphique par tranches de 3 h".to_string()
+        "Revenir au graphique par tranches de 2 h".to_string()
     } else {
         format!("{live_tip} · afficher le trafic en direct (5 dernières minutes)")
     };
@@ -858,7 +862,7 @@ fn App() -> Element {
             buckets.get(index).map(|bucket| {
                 let start: u32 = bucket.label.trim_end_matches('h').parse().unwrap_or(0);
                 let title = if bucket.label.ends_with('h') {
-                    format!("Tranche {:02}:00 → {:02}:00", start, (start + 3) % 24)
+                    format!("Tranche {:02}:00 → {:02}:00", start, (start + 2) % 24)
                 } else {
                     bucket.label.clone()
                 };
@@ -946,8 +950,8 @@ fn App() -> Element {
     );
     let ssid_apps_top = scale_for(&ssid_apps_now, 0);
     let ssid_detail_scope = if ssid_today_on && slice_on {
-        let start = selected_bin().unwrap_or(0) * 3;
-        format!("tranche {start:02}:00 → {:02}:00", (start + 3) % 24)
+        let start = selected_bin().unwrap_or(0) * 2;
+        format!("tranche {start:02}:00 → {:02}:00", (start + 2) % 24)
     } else {
         ssid_period_label.to_string()
     };
@@ -988,13 +992,13 @@ fn App() -> Element {
         String::new()
     };
     let period_sub = if snapshot.apps_source == "networkstats" && !apps_bucket_label.is_empty() {
-        format!("{period_sub} · granularité {apps_bucket_label} · tranches 3 h interpolées")
+        format!("{period_sub} · granularité {apps_bucket_label} · tranches 2 h interpolées")
     } else {
         period_sub
     };
     let interpolation_note = if snapshot.apps_source == "networkstats" && !apps_bucket_label.is_empty() {
         format!(
-            "Heures et tranches de 3 h interpolées depuis les buckets NetworkStats de {}.",
+            "Heures et tranches de 2 h interpolées depuis les buckets NetworkStats de {}.",
             apps_bucket_label
         )
     } else {
@@ -1878,7 +1882,7 @@ fn App() -> Element {
                         div { class: "ymax", "title": "Pic de la période : {fmt_bytes(max)}",
                             if vnstat_missing { "—" } else { "{fmt_bytes(max)}" }
                         }
-                        div { class: if buckets.len() > 12 { "bars dense" } else { "bars" },
+                        div { class: if buckets.len() >= 8 { "bars dense" } else { "bars" },
                             for (index, bucket) in buckets.iter().enumerate() {
                                 {
                                     let energy = energy_of(bucket);
@@ -2106,7 +2110,7 @@ fn App() -> Element {
                                 empty: "Aucune application mesurée pendant cette tranche.".to_string(),
                                 on_open: move |name| open_app.set(Some(name)) }
                             div { class: "slicecover",
-                                "Couverture : {snapshot.slice_cover_hours} h mesurées sur 3 · applications mesurées : {fmt_bytes(slice_app_bytes)} (TCP observé, toutes interfaces). Les applications sans mesure sont absentes de cette tranche."
+                                "Couverture : {snapshot.slice_cover_hours} h mesurées sur 2 · applications mesurées : {fmt_bytes(slice_app_bytes)} (TCP observé, toutes interfaces). Les applications sans mesure sont absentes de cette tranche."
                             }
                         }
                     }
@@ -2546,7 +2550,7 @@ fn App() -> Element {
                     div { class: "pagehead",
                         span { class: "pagetitle", "Applications" }
                         span { class: "pagesub", "{period_sub}" }
-                        Info { tip: "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que la mesure par socket n'attribue à personne : système, noyau, UDP et connexions trop courtes. L'historique par application est gardé 30 jours. Sur Android, les buckets NetworkStats sont répartis au prorata sur les heures locales : l'attribution horaire et les tranches de 3 h sont donc interpolées.".to_string() }
+                        Info { tip: "Un clic sur une application ouvre sa page de détail (total, reçu, envoyé, part, rang). La ligne Autre rassemble le trafic que la mesure par socket n'attribue à personne : système, noyau, UDP et connexions trop courtes. L'historique par application est gardé 30 jours. Sur Android, les buckets NetworkStats sont répartis au prorata sur les heures locales : l'attribution horaire et les tranches de 2 h sont donc interpolées.".to_string() }
                     }
                     if snapshot.apps_source == "stale" {
                         div { class: "datanote error",
