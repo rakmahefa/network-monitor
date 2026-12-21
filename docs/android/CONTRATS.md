@@ -451,3 +451,21 @@ réglages, suivi, quota, SSID, service, direct, tranche, IP, totaux et système.
 Les sections `devices`, `alert_settings`, `tracking`, `quota` et
 `ssid_traffic` embarquent les contrats ci-dessus (sans leur enveloppe si le
 champ Rust correspondant n'en a pas besoin).
+
+Périodes partagées (Aperçu, Applications et filtre SSID) :
+
+- `apps_period_days` porte le mode : `1` = Aujourd'hui (jour courant), `7` =
+  Semaine en cours (lundi → aujourd'hui), `30` = Mois en cours (1er →
+  aujourd'hui). Ces fenêtres sont calendaires et ne couvrent que la période
+  en cours ;
+- `apps_period`, `apps_period_total`, `apps_period_covered`,
+  `apps_period_label`, `apps_period_attr` et `apps_period_other_*` décrivent
+  les applications et le trafic non attribué de cette fenêtre. Libellés :
+  `Aujourd'hui`, `semaine en cours` / `X jours mesurés cette semaine`,
+  `mois en cours` / `X jours mesurés ce mois` ;
+- séries du graphique : `bins` (jour, 8 tranches de 3 h), `week` (1 à 7
+  barres lundi → aujourd'hui, libellé `JJ/MM`), `month_days` (1 à 31 barres
+  1er → aujourd'hui, libellé `JJ`) ; `months` reste les 12 mois de
+  l'Historique ;
+- en Semaine et Mois, `day_offset` vaut `0` et `selected_bin` est ignoré
+  (seul le mode Aujourd'hui se navigue et sélectionne une tranche).

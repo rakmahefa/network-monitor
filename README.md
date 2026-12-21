@@ -13,12 +13,13 @@ Il a deux parties :
 
 Cinq destinations :
 
-- **Aperçu** — graphique en huit tranches de 3 h (jour), 7 jours (semaine)
-  ou 12 mois, anneau du volume, colonnes ↓ / ↑, débit TCP actuel en Ko/s à
-  droite de chaque application, filtre par
-  SSID avec vue « Aujourd'hui » en tranches de 3 h et vues journalières sur
-  7 ou 30 jours ;
-- **Applications** — liste sur 1, 7 ou 30 jours et détail par application ;
+- **Aperçu** — graphique en huit tranches de 3 h (Aujourd'hui), semaine en
+  cours lundi → aujourd'hui ou mois en cours 1er → aujourd'hui (une barre par
+  jour), anneau du volume, colonnes ↓ / ↑, débit TCP actuel en Ko/s à droite
+  de chaque application, filtre par SSID partageant la même période et son
+  détail par application ;
+- **Applications** — liste sur Aujourd'hui, Semaine en cours ou Mois en cours
+  et détail par application ;
 - **Appareils** — nom, IP, MAC, interface, état, SSID observé et recherche ;
   boutons Rafraîchir et Sonder le réseau, état de progression et erreurs ;
   carte « Trafic par Wi-Fi » ouvrant la consommation par SSID (aujourd'hui,
@@ -27,6 +28,12 @@ Cinq destinations :
   vnstat ;
 - **Alertes** — événements, état du service, réglages, test de notification et
   vidage du journal.
+
+La période est partagée entre l'Aperçu, Applications et le filtre SSID :
+**Aujourd'hui** couvre le jour courant, **Semaine** le lundi → aujourd'hui et
+**Mois** le 1er du mois → aujourd'hui. Seul le mode Aujourd'hui se navigue
+avec les flèches précédent/suivant et les tranches ; les 12 derniers mois
+restent dans **Historique**.
 
 Le pare-feu, les interfaces et les informations système sont dans
 **Diagnostics**, ouvert depuis **Réglages** (roue dentée en haut à droite).
@@ -71,8 +78,8 @@ est le Wi-Fi correspondant. Une interface introuvable n'est pas devinée ni
 rangée sous le SSID. Le reste des octets de chaque interface va dans
 « Non attribué ». Archive : heures et jours, 90 jours, sauvegarde toutes les
 30 s et à l'arrêt. Dans l'Aperçu, « Aujourd'hui » regroupe les heures en
-tranches de 3 h ; les vues 7 et 30 jours affichent une barre par jour, avec
-le détail par application.
+tranches de 3 h ; les vues Semaine (lundi → aujourd'hui) et Mois (1er →
+aujourd'hui) affichent une barre par jour, avec le détail par application.
 
 L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
 configuration. Chaque contrat est gardé en mémoire avec son empreinte
@@ -226,7 +233,8 @@ remplaçable sur bureau (`--print-id` / `--replace-id`), résumé du groupe
   d'applications vient des heures réellement mesurées. La couverture affichée
   (« X h mesurées sur 3 ») ne cache pas les heures manquantes.
 - **Mois vnstat :** les données d'applications par mois ne sont pas collectées.
-  La vue SSID 30 jours vient du magasin unifié par jour.
+  La vue Mois en cours (SSID et Aperçu) vient du magasin unifié par jour ;
+  les 12 mois de l'Historique viennent de vnstat.
 - **SSID :** le SSID courant est lu toutes les 10 s et jamais réattribué à
   l'historique vnstat. `ssid-samples.json` garde les variations avec
   l'interface et le SSID. `ssid.json` additionne les octets réellement mesurés

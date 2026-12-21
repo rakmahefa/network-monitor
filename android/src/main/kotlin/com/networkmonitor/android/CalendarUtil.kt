@@ -61,6 +61,24 @@ object CalendarUtil {
         return (0 until count).map { formatDay(base - it) }
     }
 
+    /**
+     * Jours de la période en cours, du plus récent au plus ancien : aujourd'hui,
+     * lundi → aujourd'hui (7) ou 1er du mois → aujourd'hui (30).
+     */
+    fun periodWindow(today: String, period: Int): List<String> {
+        val base = parseDay(today) ?: return emptyList()
+        val start = when (period) {
+            7 -> base - weekdayMonday0(today)
+            30 -> {
+                val (year, month, _) = civilFromDays(base)
+                daysFromCivil(year, month, 1L)
+            }
+            else -> base
+        }
+        if (start > base) return listOf(today)
+        return (base downTo start).map { formatDay(it) }
+    }
+
     fun labelFromDate(day: String): String {
         val parts = day.split('-')
         val month = parts.getOrNull(1)?.toIntOrNull() ?: 1

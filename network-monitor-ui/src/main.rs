@@ -380,11 +380,8 @@ fn App() -> Element {
     let handle = use_hook(data::spawn);
     let view = handle.view.clone();
     let mut snap = use_signal(|| Arc::new(Snapshot::default()));
-    let mut mode = use_signal(|| "day".to_string());
     let mut period_menu = use_signal(|| false);
     let mut iface_menu = use_signal(|| false);
-    let mut ssid_chart_period = use_signal(|| "week".to_string());
-    let mut ssid_period_menu = use_signal(|| false);
     let mut search_open = use_signal(|| false);
     let mut query = use_signal(String::new);
     let mut show_rx = use_signal(|| true);
@@ -563,33 +560,38 @@ fn App() -> Element {
 
     let snapshot = snap();
     let ssid_on = snapshot.ssid_selected;
-    let ssid_chart_mode = ssid_chart_period();
-    let mode_now = mode();
-    let week_mode = !ssid_on && mode_now == "week";
-    let month_mode = if ssid_on { ssid_chart_mode == "month" } else { mode_now == "month" };
-    let ssid_today_on = ssid_on && ssid_chart_mode == "today";
-    // Tranche de 3 h choisie : les chiffres affichés suivent cette tranche.
-    let slice_on = selected_bin().is_some() && ((!ssid_on && !month_mode && !week_mode) || ssid_today_on);
-    // Échelle des barres : la plus grosse application ou « Autre ».
-    let top_app = scale_for(&snapshot.apps, snapshot.other_total());
+    let period_days = snapshot.apps_period_days;
+    let day_mode = period_days <= 1;
+    let week_mode = period_days == 7;
+    let month_mode = period_days >= 30;
+    let ssid_today_on = ssid_on && day_mode;
+    // Tranche de 3 h choisie : uniquement en mode Jour.
+    let slice_on = selected_bin().is_some() && day_mode;
+    // Échelle des barres : la plus grosse application ou « Autre » de la période.
+    let top_app = scale_for(
+        &snapshot.apps_period,
+        snapshot.apps_period_other_rx + snapshot.apps_period_other_tx,
+    );
 
     let buckets = if ssid_on {
-        match ssid_chart_mode.as_str() {
-            "today" => snapshot.ssid_today.clone(),
-            "month" => snapshot.ssid_month.clone(),
-            _ => snapshot.ssid_week.clone(),
+        if week_mode {
+            snapshot.ssid_week.clone()
+        } else if month_mode {
+            snapshot.ssid_month.clone()
+        } else {
+            snapshot.ssid_today.clone()
         }
-    } else if month_mode {
-        snapshot.months.clone()
     } else if week_mode {
         snapshot.week.clone()
+    } else if month_mode {
+        snapshot.month_days.clone()
     } else {
         snapshot.bins.clone()
     };
-    let ssid_period_label = match ssid_chart_mode.as_str() {
-        "today" => "Aujourd'hui · tranches de 3 h",
-        "month" => "30 derniers jours",
-        _ => "7 derniers jours",
+    let ssid_period_label = if day_mode {
+        "Aujourd'hui · tranches de 3 h".to_string()
+    } else {
+        snapshot.apps_period_label.clone()
     };
     let (shown_rx, shown_tx) = if slice_on {
         if ssid_on {
@@ -608,7 +610,7 @@ fn App() -> Element {
             buckets.iter().map(|bucket| bucket.tx).sum::<u64>(),
         )
     };
-    let total = if ssid_on || slice_on || week_mode || month_mode {
+    let total = if ssid_on || slice_on || !day_mode {
         shown_rx + shown_tx
     } else {
         snapshot.period_total()
@@ -662,7 +664,7 @@ fn App() -> Element {
     // Recherche : filtre sur le nom des applications.
     let needle = query().trim().to_lowercase();
     let visible: Vec<data::AppUse> = snapshot
-        .apps
+        .apps_period
         .iter()
         .filter(|app| needle.is_empty() || app.name.to_lowercase().contains(&needle))
         .take(if needle.is_empty() { 6 } else { 24 })
@@ -692,9 +694,9 @@ fn App() -> Element {
     } else if ssid_on {
         format!("SSID « {} » · {ssid_period_label}", snapshot.ssid_name)
     } else if month_mode {
-        "mois affichés".to_string()
+        "mois en cours".to_string()
     } else if week_mode {
-        "7 jours affichés".to_string()
+        "semaine en cours".to_string()
     } else if slice_on {
         format!(
             "tranche {} · {} h mesurées sur 3",
@@ -816,35 +818,20 @@ fn App() -> Element {
         "Aucune application ne correspond.".to_string()
     };
 
-    // Trafic attribué aux applications : base de la part de chaque application.
-    let attributed = snapshot.attributed().max(1);
     // Liste affichée par la page détail : celle de l'onglet courant.
-    let displayed_apps: Vec<data::AppUse> = if current_tab == "applications" {
-        snapshot.apps_period.clone()
-    } else {
-        snapshot.apps.clone()
-    };
-    let displayed_attr = if current_tab == "applications" {
-        snapshot.apps_period_attr.max(1)
-    } else {
-        attributed
-    };
+    let displayed_apps: Vec<data::AppUse> = snapshot.apps_period.clone();
+    let displayed_attr = snapshot.apps_period_attr.max(1);
     let displayed_top = scale_for(&displayed_apps, 0);
-    let since_note = if snapshot.since_label.is_empty() {
-        String::new()
+    let since_note = if day_mode {
+        if snapshot.since_label.is_empty() {
+            "aujourd'hui".to_string()
+        } else {
+            format!("depuis {}", snapshot.since_label)
+        }
     } else {
-        format!("depuis {}", snapshot.since_label)
+        format!("sur {}", snapshot.apps_period_label)
     };
-    let since_short = if snapshot.since_label.is_empty() {
-        snapshot.date_label.clone()
-    } else {
-        format!("depuis {}", snapshot.since_label)
-    };
-    let detail_scope = if current_tab == "applications" {
-        snapshot.apps_period_label.clone()
-    } else {
-        since_short.clone()
-    };
+    let detail_scope = snapshot.apps_period_label.clone();
 
     // Page détail d'une application : rang, parts et volumes du trafic attribué.
     let app_page = open_app().and_then(|name| {
@@ -866,28 +853,24 @@ fn App() -> Element {
     });
 
     // Détail de la tranche choisie en cliquant une barre.
-    let bin_pick: Option<(String, u64, u64, u64, String)> = selected_bin().and_then(|index| {
-        buckets.get(index).map(|bucket| {
-            let start: u32 = bucket.label.trim_end_matches('h').parse().unwrap_or(0);
-            let title = if bucket.label.ends_with('h') {
-                format!("Tranche {:02}:00 → {:02}:00", start, (start + 3) % 24)
-            } else {
-                bucket.label.clone()
-            };
-            let energy = bucket.rx + bucket.tx;
-            let share = bucket_share(energy, series_total);
-            let scope = if ssid_on {
-                "sur la période affichée"
-            } else if month_mode {
-                "sur les mois affichés"
-            } else if week_mode {
-                "sur les 7 jours affichés"
-            } else {
-                "du jour"
-            };
-            (title, bucket.rx, bucket.tx, energy, format!("{share:.0} % {scope}"))
+    let bin_pick: Option<(String, u64, u64, u64, String)> = if day_mode {
+        selected_bin().and_then(|index| {
+            buckets.get(index).map(|bucket| {
+                let start: u32 = bucket.label.trim_end_matches('h').parse().unwrap_or(0);
+                let title = if bucket.label.ends_with('h') {
+                    format!("Tranche {:02}:00 → {:02}:00", start, (start + 3) % 24)
+                } else {
+                    bucket.label.clone()
+                };
+                let energy = bucket.rx + bucket.tx;
+                let share = bucket_share(energy, series_total);
+                let scope = if ssid_on { "sur la période affichée" } else { "du jour" };
+                (title, bucket.rx, bucket.tx, energy, format!("{share:.0} % {scope}"))
+            })
         })
-    });
+    } else {
+        None
+    };
     let view_prev = view.clone();
     let view_next = view.clone();
     let view_all = view.clone();
@@ -922,21 +905,17 @@ fn App() -> Element {
     } else {
         iface_display(&snapshot.iface)
     };
-    let mode_button_label = if ssid_on {
-        match ssid_chart_mode.as_str() {
-            "today" => "Aujourd'hui".to_string(),
-            "month" => "30 jours".to_string(),
-            _ => "7 jours".to_string(),
-        }
+    let mode_button_label = if week_mode {
+        "Semaine".to_string()
+    } else if month_mode {
+        "Mois".to_string()
     } else {
-        match mode_now.as_str() {
-            "week" => "Semaine".to_string(),
-            "month" => "Mois".to_string(),
-            _ => "Jour".to_string(),
-        }
+        "Aujourd'hui".to_string()
     };
     let datebar_label = if week_mode {
-        format!("7 jours jusqu'au {}", snapshot.date_label)
+        format!("Semaine en cours · jusqu'au {}", snapshot.date_label)
+    } else if month_mode {
+        format!("Mois en cours · jusqu'au {}", snapshot.date_label)
     } else {
         snapshot.date_label.clone()
     };
@@ -1696,51 +1675,29 @@ fn App() -> Element {
             // Sélecteurs
             div { class: "controls",
                 div { class: "periodpick",
-                    button { class: "select", "title": if ssid_on { "Période SSID : aujourd'hui, 7 ou 30 jours" } else { "Période du graphique : jour, semaine ou mois" }, onclick: move |_| {
-                        if ssid_on {
-                            let open = ssid_period_menu();
-                            ssid_period_menu.set(!open);
-                        } else {
-                            let open = period_menu();
-                            period_menu.set(!open);
-                        }
+                    button { class: "select", "title": "Période partagée : aujourd'hui, semaine en cours ou mois en cours", onclick: move |_| {
+                        let open = period_menu();
+                        period_menu.set(!open);
                     },
                         "{mode_button_label}"
                         svg { view_box: "0 0 24 24", width: "18", height: "18", fill: MUTED,
                             polygon { points: "6,9 18,9 12,16" }
                         }
                     }
-                    if ssid_on && ssid_period_menu() {
+                    if period_menu() {
                         div { class: "menu",
-                            for (key, label) in [
-                                ("today", "Aujourd'hui · tranches de 3 h"),
-                                ("week", "7 jours"),
-                                ("month", "30 jours")
-                            ] {
+                            for (days, label) in [("1", "Aujourd'hui"), ("7", "Semaine"), ("30", "Mois")] {
                                 {
-                                    let key = key.to_string();
+                                    let days = days.parse::<i64>().unwrap_or(1);
                                     let label = label.to_string();
+                                    let view_pick = view.clone();
                                     rsx! {
                                         button { class: "menuitem", onclick: move |_| {
-                                            ssid_chart_period.set(key.clone());
-                                            ssid_period_menu.set(false);
-                                            selected_bin.set(None);
-                                            data::refresh_now();
-                                        }, "{label}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !ssid_on && period_menu() {
-                        div { class: "menu",
-                            for (key, label) in [("day", "Jour"), ("week", "Semaine"), ("month", "Mois")] {
-                                {
-                                    let key = key.to_string();
-                                    let label = label.to_string();
-                                    rsx! {
-                                        button { class: "menuitem", onclick: move |_| {
-                                            mode.set(key.clone());
+                                            {
+                                                let mut guard = view_pick.lock().unwrap();
+                                                guard.apps_period = days;
+                                                guard.day_offset = 0;
+                                            }
                                             period_menu.set(false);
                                             selected_bin.set(None);
                                             data::refresh_now();
@@ -1772,7 +1729,6 @@ fn App() -> Element {
                                 selected_bin.set(None);
                                 data::refresh_now();
                                 iface_menu.set(false);
-                                ssid_period_menu.set(false);
                             },
                                 "Toutes les interfaces"
                             }
@@ -1790,7 +1746,6 @@ fn App() -> Element {
                                             selected_bin.set(None);
                                             data::refresh_now();
                                             iface_menu.set(false);
-                                            ssid_period_menu.set(false);
                                         },
                                             "{iface_display(&name)}"
                                         }
@@ -1813,7 +1768,6 @@ fn App() -> Element {
                                                 selected_bin.set(None);
                                                 data::refresh_now();
                                                 iface_menu.set(false);
-                                                ssid_period_menu.set(false);
                                             },
                                                 "{name}"
                                             }
@@ -1878,12 +1832,8 @@ fn App() -> Element {
                         }
                     } else {
                         div { class: "datebar",
-                            if month_mode {
-                                span { class: "spacer" }
-                                span { class: "date", "title": "Douze derniers mois", "Mois affichés" }
-                                span { class: "spacer" }
-                            } else {
-                                span { class: "spacer" }
+                            span { class: "spacer" }
+                            if day_mode {
                                 button { class: "arrow", aria_label: "Jour précédent", "title": "Jour précédent",
                                     disabled: !can_go_back,
                                     onclick: move |_| {
@@ -1897,7 +1847,7 @@ fn App() -> Element {
                                     }
                                 }
                                 span { class: "date",
-                                    "title": if week_mode { "Dernier jour de la semaine affichée" } else { "Jour affiché dans le graphique" },
+                                    "title": "Jour affiché dans le graphique",
                                     "{datebar_label}"
                                 }
                                 if can_go_next {
@@ -1915,7 +1865,13 @@ fn App() -> Element {
                                         }
                                     }
                                 }
+                            } else {
+                                span { class: "date",
+                                    "title": if week_mode { "Semaine en cours : lundi jusqu'à aujourd'hui" } else { "Mois en cours : du 1er à aujourd'hui" },
+                                    "{datebar_label}"
+                                }
                             }
+                            span { class: "spacer" }
                         }
                     }
                     div { class: "chart",
@@ -1944,9 +1900,12 @@ fn App() -> Element {
                                         fmt_bytes(bucket.tx)
                                     );
                                     rsx! {
-                                        button { class: if Some(index) == selected_bin() { "bar on" } else { "bar" },
+                                        button { class: if day_mode && Some(index) == selected_bin() { "bar on" } else { "bar" },
                                             "title": "{row}",
                                             onclick: move |_| {
+                                                if !day_mode {
+                                                    return;
+                                                }
                                                 let current = selected_bin();
                                                 let next = if current == Some(index) { None } else { Some(index) };
                                                 selected_bin.set(next);
@@ -2017,11 +1976,7 @@ fn App() -> Element {
                             span { "Total {fmt_bytes(bin_total)}" }
                             span { class: "share", "{bin_share}" }
                         }
-                        if month_mode {
-                            div { class: "livehint",
-                                "Données par application indisponibles pour un mois : la collecte horaire ne couvre que les 30 derniers jours."
-                            }
-                        }
+
                     }
                 }
             }
@@ -2158,20 +2113,16 @@ fn App() -> Element {
                 } else {
                     AppList { apps: visible.clone(), top: top_app, empty: empty_preview.clone(),
                         on_open: move |name| open_app.set(Some(name)) }
-                    OtherRow { other_rx: snapshot.other_rx, other_tx: snapshot.other_tx, top: top_app,
-                        since: if snapshot.since_label.is_empty() {
-                            String::new()
-                        } else {
-                            format!("depuis {}", snapshot.since_label)
-                        } }
+                    OtherRow { other_rx: snapshot.apps_period_other_rx, other_tx: snapshot.apps_period_other_tx, top: top_app,
+                        since: snapshot.apps_period_label.clone() }
                 }
             }
             // Hors de la liste défilante : le lien reste toujours visible.
-            if !slice_on && !ssid_on && needle.is_empty() && snapshot.apps_total > 6 {
+            if !slice_on && !ssid_on && needle.is_empty() && snapshot.apps_period_total > 6 {
                 button { class: "morelink",
                     "title": "Ouvrir l'onglet Applications",
                     onclick: move |_| tab.set("applications".to_string()),
-                    "Voir les {snapshot.apps_total} applications →"
+                    "Voir les {snapshot.apps_period_total} applications →"
                 }
             }
             if snapshot.apps_stale && !ssid_on {
@@ -2410,7 +2361,11 @@ fn App() -> Element {
                                     class: if on { "dayrow on" } else { "dayrow" },
                                     "title": "{tip}",
                                     onclick: move |_| {
-                                        view_day.lock().unwrap().day_offset = index as i64;
+                                        {
+                                            let mut guard = view_day.lock().unwrap();
+                                            guard.apps_period = 1;
+                                            guard.day_offset = index as i64;
+                                        }
                                         data::refresh_now();
                                         selected_bin.set(None);
                                         tab.set("apercu".to_string());
@@ -2617,7 +2572,7 @@ fn App() -> Element {
                         }
                     }
                     div { class: "perchips",
-                        for (days, text) in [("1", "Aujourd'hui"), ("7", "7 jours"), ("30", "30 jours")] {
+                        for (days, text) in [("1", "Aujourd'hui"), ("7", "Semaine"), ("30", "Mois")] {
                             {
                                 let view_chip = view.clone();
                                 let on = snapshot.apps_period_days.to_string() == days;
@@ -2625,7 +2580,12 @@ fn App() -> Element {
                                     button { class: if on { "chip on" } else { "chip" },
                                         "title": "Période de la liste des applications : {text}",
                                         onclick: move |_| {
-                                            view_chip.lock().unwrap().apps_period = days.parse().unwrap_or(1);
+                                            {
+                                                let mut guard = view_chip.lock().unwrap();
+                                                guard.apps_period = days.parse().unwrap_or(1);
+                                                guard.day_offset = 0;
+                                            }
+                                            selected_bin.set(None);
                                             data::refresh_now();
                                         },
                                         "{text}"

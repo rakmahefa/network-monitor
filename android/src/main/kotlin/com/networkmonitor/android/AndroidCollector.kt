@@ -1321,7 +1321,15 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
         val allDays = (collectDays(trafficStore) + cacheDays).distinct().sorted()
         val maxOffset = max(allDays.size - 1, 0).toLong()
-        val offset = view.dayOffset.coerceIn(0L, maxOffset)
+        // Période partagée : 1 (jour), 7 (semaine en cours) ou 30 (mois en cours).
+        val period = when (view.appsPeriod) {
+            7L -> 7
+            30L -> 30
+            else -> 1
+        }
+        // La semaine et le mois en cours ne se naviguent pas.
+        val offset = if (period > 1) 0L else view.dayOffset.coerceIn(0L, maxOffset)
+        val activeBin = if (period > 1) null else view.selectedBin
         val target = if (allDays.isEmpty()) today else allDays[(allDays.size - 1 - offset.toInt()).coerceAtLeast(0)]
         val shownDay = if (offset == 0L) today else target
 
@@ -1361,7 +1369,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             val sums = filteredDayTotals[day] ?: Pair(0L, 0L)
             DayUse(day, CalendarUtil.labelFromDate(day), sums.first, sums.second)
         }
-        val week = weekForDay(target, filteredDayTotals)
+        val week = weekForDay(today, filteredDayTotals)
+        val monthDays = monthDaysFor(today, filteredDayTotals)
 
         val months = buildMonths(trafficStore, only, filteredOverrides)
         val globalMonths = if (only == null) {
@@ -1391,12 +1400,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val apps = todayApps.take(24).toMutableList()
         applyIcons(apps)
 
-        // Applications sur la période (1, 7 ou 30 jours).
-        val period = when (view.appsPeriod) {
-            7L -> 7
-            30L -> 30
-            else -> 1
-        }
+        // Applications sur la période partagée (fenêtre calendaire en cours).
         val archive = parseArchive()
         val periodApps = aggregatePeriod(
             today, period, archive, allDayTotals, todayApps,
@@ -1407,13 +1411,13 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         applyIcons(appsPeriod)
 
         // Tranche de 3 h sélectionnée.
-        val (sliceApps, sliceCover) = if (view.selectedBin != null && view.selectedBin in 0..7) {
-            sliceFor(hoursModel, shownDay, view.selectedBin * 3, excluded)
+        val (sliceApps, sliceCover) = if (activeBin != null && activeBin in 0..7) {
+            sliceFor(hoursModel, shownDay, activeBin * 3, excluded)
         } else {
             Pair(emptyList<AppUse>(), 0)
         }
-        val sliceRx = view.selectedBin?.let { bins.getOrNull(it)?.rx } ?: 0L
-        val sliceTx = view.selectedBin?.let { bins.getOrNull(it)?.tx } ?: 0L
+        val sliceRx = activeBin?.let { bins.getOrNull(it)?.rx } ?: 0L
+        val sliceTx = activeBin?.let { bins.getOrNull(it)?.tx } ?: 0L
 
         // Filtre Wi-Fi (SSID).
         val networks = trafficStore.wifiSsidLabels()
@@ -1428,7 +1432,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         var ssidMonth: List<Bucket> = emptyList()
         var ssidMonthApps: List<AppUse> = emptyList()
         if (selectedSsid != null) {
-            val todayPeriod = ssidTodayPeriod(trafficStore, selectedSsid, today, view.selectedBin)
+            val todayPeriod = ssidTodayPeriod(trafficStore, selectedSsid, today, activeBin)
             ssidToday = todayPeriod.first
             ssidTodayApps = todayPeriod.second
             ssidTodaySliceApps = todayPeriod.third
@@ -1476,6 +1480,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("date_label", dateLabel)
             .put("bins", bucketsJson(bins))
             .put("week", bucketsJson(week))
+            .put("month_days", bucketsJson(monthDays))
             .put("months", bucketsJson(months))
             .put("period_rx", periodRx)
             .put("period_tx", periodTx)
@@ -1587,7 +1592,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         var otherRx = 0L
         var otherTx = 0L
         var covered = 0
-        for (day in CalendarUtil.calendarWindow(today, period)) {
+        for (day in CalendarUtil.periodWindow(today, period)) {
             if (day == today) {
                 for (app in todayApps) {
                     val previous = merged[app.name] ?: Pair(0L, 0L)
@@ -1621,10 +1626,13 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .filter { it.key !in excluded && it.value.first + it.value.second > 0L }
             .map { AppUse(it.key, it.value.first, it.value.second) }
             .sortedWith(compareByDescending<AppUse> { it.rx + it.tx }.thenBy { it.name })
+        val periodLen = CalendarUtil.periodWindow(today, period).size.coerceAtLeast(1)
         val label = when {
             period <= 1 -> "Aujourd'hui"
-            covered >= period -> "$period derniers jours"
-            else -> "$covered jours mesurés sur $period"
+            period == 7 && covered >= periodLen -> "semaine en cours"
+            period == 7 -> "$covered jours mesurés cette semaine"
+            covered >= periodLen -> "mois en cours"
+            else -> "$covered jours mesurés ce mois"
         }
         return PeriodResult(apps, covered, label, Pair(otherRx, otherTx), attr)
     }
@@ -1929,19 +1937,30 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         return bins.mapIndexed { index, bucket -> bucket.copy(rx = rx[index], tx = tx[index]) }
     }
 
+    private fun dayBarLabel(day: String, compact: Boolean): String {
+        if (day.length < 10) return day
+        return if (compact) day.substring(8, 10) else day.substring(8, 10) + "/" + day.substring(5, 7)
+    }
+
     private fun weekForDay(
         endDay: String,
         totals: Map<String, Pair<Long, Long>>,
     ): List<Bucket> {
-        val days = CalendarUtil.calendarWindow(endDay, 7).reversed()
+        val days = CalendarUtil.periodWindow(endDay, 7).reversed()
         return days.map { day ->
             val value = totals[day] ?: Pair(0L, 0L)
-            val label = if (day.length >= 10) {
-                day.substring(8, 10) + "/" + day.substring(5, 7)
-            } else {
-                day
-            }
-            Bucket(label, value.first, value.second)
+            Bucket(dayBarLabel(day, false), value.first, value.second)
+        }
+    }
+
+    private fun monthDaysFor(
+        endDay: String,
+        totals: Map<String, Pair<Long, Long>>,
+    ): List<Bucket> {
+        val days = CalendarUtil.periodWindow(endDay, 30).reversed()
+        return days.map { day ->
+            val value = totals[day] ?: Pair(0L, 0L)
+            Bucket(dayBarLabel(day, true), value.first, value.second)
         }
     }
 
@@ -2016,13 +2035,14 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         today: String,
         period: Int,
     ): Pair<List<Bucket>, List<AppUse>> {
-        val days = CalendarUtil.calendarWindow(today, period)
+        val days = CalendarUtil.periodWindow(today, period)
         val latest = days.firstOrNull() ?: today
         val earliest = days.lastOrNull() ?: today
         val totals = store.totalsByDay(network, earliest, latest)
+        val compact = period >= 30
         val series = days.reversed().map { day ->
             val value = totals[day] ?: Pair(0L, 0L)
-            Bucket(CalendarUtil.labelFromDate(day), value.first, value.second)
+            Bucket(dayBarLabel(day, compact), value.first, value.second)
         }
         val apps = store.appTotals(network, earliest, latest)
             .map { AppUse(it.first, it.second, it.third) }
@@ -2181,6 +2201,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("date_label", CalendarUtil.labelFromDate(today))
             .put("bins", JSONArray())
             .put("week", JSONArray())
+            .put("month_days", JSONArray())
             .put("months", JSONArray())
             .put("period_rx", 0L)
             .put("period_tx", 0L)

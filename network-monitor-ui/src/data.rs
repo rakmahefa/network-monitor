@@ -305,9 +305,12 @@ pub struct Snapshot {
     pub max_offset: i64,
     pub date_label: String,
     pub bins: Vec<Bucket>,
-    /// Sept jours consécutifs se terminant au jour affiché, du plus ancien au plus récent.
+    /// Semaine en cours (lundi → aujourd'hui), du plus ancien au plus récent.
     #[serde(default)]
     pub week: Vec<Bucket>,
+    /// Mois en cours (1er → aujourd'hui), du plus ancien au plus récent.
+    #[serde(default)]
+    pub month_days: Vec<Bucket>,
     pub months: Vec<Bucket>,
     pub period_rx: u64,
     pub period_tx: u64,
@@ -353,13 +356,13 @@ pub struct Snapshot {
     pub data_stale: bool,
     /// Âge de la plus ancienne valeur réutilisée, en secondes.
     pub data_age_s: u64,
-    /// Applications agrégées sur la période choisie dans l'onglet Applications.
+    /// Applications agrégées sur la période partagée (Aperçu, Applications, SSID).
     pub apps_period: Vec<AppUse>,
     /// Nombre total d'applications sur la période (la liste peut être coupée).
     pub apps_period_total: usize,
-    /// Nombre de jours de la période : 1, 7 ou 30.
+    /// Mode de période : 1 (aujourd'hui), 7 (semaine en cours) ou 30 (mois en cours).
     pub apps_period_days: i64,
-    /// Nombre de jours réellement mesurés dans la période.
+    /// Nombre de jours réellement mesurés dans la fenêtre calendaire en cours.
     pub apps_period_covered: usize,
     pub apps_period_label: String,
     /// Trafic non attribué sur la période.
@@ -391,13 +394,13 @@ pub struct Snapshot {
     pub ssid_today_apps: Vec<AppUse>,
     /// Applications de la tranche de 3 h choisie dans la vue du jour.
     pub ssid_today_slice_apps: Vec<AppUse>,
-    /// Série par jour du réseau choisi : 7 derniers jours, du plus ancien au plus récent.
+    /// Série par jour du réseau choisi : semaine en cours (lundi → aujourd'hui).
     pub ssid_week: Vec<Bucket>,
-    /// Série par jour du réseau choisi : 30 derniers jours.
+    /// Série par jour du réseau choisi : mois en cours (1er → aujourd'hui).
     pub ssid_month: Vec<Bucket>,
-    /// Applications du réseau choisi sur 7 jours, du plus utilisé au moins utilisé.
+    /// Applications du réseau choisi sur la semaine en cours.
     pub ssid_week_apps: Vec<AppUse>,
-    /// Applications du réseau choisi sur 30 jours.
+    /// Applications du réseau choisi sur le mois en cours.
     pub ssid_month_apps: Vec<AppUse>,
     /// État du service d'alertes, lu hors du fil UI.
     pub service: ServiceState,
@@ -424,15 +427,6 @@ impl Snapshot {
         self.period_rx + self.period_tx
     }
 
-    /// Trafic non attribué (système, noyau, processus trop courts).
-    pub fn other_total(&self) -> u64 {
-        self.other_rx + self.other_tx
-    }
-
-    /// Trafic attribué aux applications depuis le premier relevé.
-    pub fn attributed(&self) -> u64 {
-        self.attr_rx + self.attr_tx
-    }
 }
 
 /// Débit lisible, en unités binaires (1024) comme le compagnon Python.
@@ -658,7 +652,7 @@ fn aggregate_period(
     today_covered: bool,
 ) -> PeriodApps {
     let mut out = PeriodApps::default();
-    for day in calendar_window(today, period) {
+    for day in period_window(today, period) {
         if day == today {
             for app in today_apps {
                 let slot = out.apps.entry(app.name.clone()).or_insert((0, 0));
@@ -849,6 +843,28 @@ fn calendar_window(today: &str, period: i64) -> Vec<String> {
     (0..period.max(1)).map(|back| format_day(base - back)).collect()
 }
 
+/// Jours calendaires de la période en cours, du plus récent au plus ancien.
+///
+/// Jour : aujourd'hui ; semaine : lundi → aujourd'hui ; mois : 1er du mois →
+/// aujourd'hui. Le mode « Mois » reste porté par `apps_period = 30`.
+fn period_window(today: &str, period: i64) -> Vec<String> {
+    let Some(base) = parse_day(today) else {
+        return Vec::new();
+    };
+    let start = match period {
+        7 => base - (base + 3).rem_euclid(7),
+        30 => {
+            let (year, month, _) = civil_from_days(base);
+            days_from_civil(year, month, 1)
+        }
+        _ => base,
+    };
+    if start > base {
+        return vec![today.to_string()];
+    }
+    (start..=base).rev().map(format_day).collect()
+}
+
 fn sums(totals: &HashMap<String, (u64, u64)>) -> (u64, u64) {
     totals
         .values()
@@ -1032,6 +1048,15 @@ fn label_from_date(day: &str) -> String {
     format!("{date} {name}")
 }
 
+/// Étiquette courte d'une barre journalière : `JJ` pour un mois, `JJ/MM` sinon.
+fn day_bar_label(day: &str, compact: bool) -> String {
+    if compact {
+        day.get(8..10).unwrap_or(day).to_string()
+    } else {
+        format!("{}/{}", day.get(8..10).unwrap_or(""), day.get(5..7).unwrap_or(""))
+    }
+}
+
 /// Trafic d'un jour, en tranches fixes de 3 h (8 barres).
 ///
 /// Les tranches sont calées sur l'horloge (00 h, 03 h…) et non sur le nombre
@@ -1049,26 +1074,31 @@ fn bins_for_day(points: &[HourPoint], day: &str) -> Vec<Bucket> {
     bins
 }
 
-/// Trafic des sept jours se terminant à `end_day` (du plus ancien au plus récent).
-fn week_for_day(points: &[HourPoint], end_day: &str) -> Vec<Bucket> {
-    let Some(end) = parse_day(end_day) else {
-        return Vec::new();
-    };
+/// Totaux journaliers d'une série de jours, du plus ancien au plus récent.
+fn daily_buckets(points: &[HourPoint], days: &[String], compact: bool) -> Vec<Bucket> {
     let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
     for point in points {
         let slot = totals.entry(point.0.clone()).or_insert((0, 0));
         slot.0 += point.3;
         slot.1 += point.4;
     }
-    (0..7)
+    days.iter()
         .rev()
-        .map(|offset| {
-            let day = format_day(end - offset);
-            let (rx, tx) = totals.get(&day).copied().unwrap_or((0, 0));
-            let label = format!("{}/{}", &day[8..10], &day[5..7]);
-            Bucket { label, rx, tx }
+        .map(|day| {
+            let (rx, tx) = totals.get(day).copied().unwrap_or((0, 0));
+            Bucket { label: day_bar_label(day, compact), rx, tx }
         })
         .collect()
+}
+
+/// Trafic de la semaine en cours (lundi → `end_day`), du plus ancien au plus récent.
+fn week_for_day(points: &[HourPoint], end_day: &str) -> Vec<Bucket> {
+    daily_buckets(points, &period_window(end_day, 7), false)
+}
+
+/// Trafic du mois en cours (1er → `end_day`), du plus ancien au plus récent.
+fn month_days_for(points: &[HourPoint], end_day: &str) -> Vec<Bucket> {
+    daily_buckets(points, &period_window(end_day, 30), true)
 }
 
 /// Trafic par mois (12 derniers), agrégé sur toutes les interfaces.
@@ -1387,16 +1417,17 @@ fn ssid_period(
     today: &str,
     period: i64,
 ) -> (Vec<Bucket>, Vec<AppUse>) {
-    let days = calendar_window(today, period);
+    let days = period_window(today, period);
     let latest = days.first().cloned().unwrap_or_default();
     let earliest = days.last().cloned().unwrap_or_default();
     let totals = store.totals_by_day(network, &earliest, &latest);
+    let compact = period >= 30;
     let series: Vec<Bucket> = days
         .iter()
         .rev()
         .map(|day| {
             let (rx, tx) = totals.get(day).copied().unwrap_or((0, 0));
-            Bucket { label: label_from_date(day), rx, tx }
+            Bucket { label: day_bar_label(day, compact), rx, tx }
         })
         .collect();
     let mut apps: Vec<AppUse> = store
@@ -1520,18 +1551,28 @@ fn collect(view: &View) -> Snapshot {
     days.sort();
     days.dedup();
     let max_offset = days.len().saturating_sub(1) as i64;
-    let offset = view.day_offset.clamp(0, max_offset);
+    let period = match view.apps_period {
+        7 => 7,
+        30 => 30,
+        _ => 1,
+    };
+    // La semaine et le mois en cours ne se naviguent pas : seul le Jour
+    // utilise `day_offset` et les tranches.
+    let offset = if period > 1 { 0 } else { view.day_offset.clamp(0, max_offset) };
+    let active_bin = if period > 1 {
+        None
+    } else {
+        view.selected_bin.filter(|bin| *bin < 8)
+    };
     let target = days
         .get(days.len().saturating_sub(1 + offset as usize))
         .cloned()
         .unwrap_or_default();
 
-    let week_end = if target.is_empty() {
-        today()
-    } else {
-        target.clone()
-    };
-    let week = week_for_day(&points, &week_end);
+    // La semaine et le mois en cours s'arrêtent toujours à aujourd'hui.
+    let current_day = today();
+    let week = week_for_day(&points, &current_day);
+    let month_days = month_days_for(&points, &current_day);
     let bins = bins_for_day(&points, &target);
     let period_rx = bins.iter().map(|bin| bin.rx).sum();
     let period_tx = bins.iter().map(|bin| bin.tx).sum();
@@ -1580,13 +1621,7 @@ fn collect(view: &View) -> Snapshot {
     let mut list = totals.apps;
     keep_tracked(&mut list, &tracking);
 
-    // ---- Période de l'onglet Applications : 1, 7 ou 30 jours ----
-    // Fenêtre calendaire stricte : les jours manquants restent manquants.
-    let period = match view.apps_period {
-        7 => 7,
-        30 => 30,
-        _ => 1,
-    };
+    // ---- Période partagée : 1, 7 ou 30 (fenêtre calendaire en cours) ----
     let chart_days = day_list(&points);
     let all_day_uses = day_list(&all_points);
     let archive = read_archive();
@@ -1616,12 +1651,13 @@ fn collect(view: &View) -> Snapshot {
     for app in &mut apps_period {
         app.icon = icons::data_uri(&app.name);
     }
-    let apps_period_label = if period <= 1 {
-        "Aujourd'hui".to_string()
-    } else if covered >= period as usize {
-        format!("{period} derniers jours")
-    } else {
-        format!("{covered} jours mesurés sur {period}")
+    let period_len = period_window(&today_str, period).len().max(1);
+    let apps_period_label = match period {
+        1 => "Aujourd'hui".to_string(),
+        7 if covered >= period_len => "semaine en cours".to_string(),
+        7 => format!("{covered} jours mesurés cette semaine"),
+        _ if covered >= period_len => "mois en cours".to_string(),
+        _ => format!("{covered} jours mesurés ce mois"),
     };
 
     list.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
@@ -1645,7 +1681,7 @@ fn collect(view: &View) -> Snapshot {
     let (mut ssid_month, mut ssid_month_apps) = (Vec::new(), Vec::new());
     if let Some(name) = selected_ssid.as_deref() {
         let (series, apps, slice_apps) =
-            ssid_today_period(&traffic_store, name, &today_str, view.selected_bin);
+            ssid_today_period(&traffic_store, name, &today_str, active_bin);
         ssid_today = series;
         ssid_today_apps = apps;
         ssid_today_slice_apps = slice_apps;
@@ -1668,18 +1704,17 @@ fn collect(view: &View) -> Snapshot {
     let devices_view = devices::read();
     let recent = recent_alerts(&events, 80);
     // `app-hours.json` n'est lu que si une tranche est choisie.
-    let (mut slice_apps, slice_cover_hours, _apps_rx, _apps_tx) = match view.selected_bin {
-        Some(bin) if bin < 8 => {
+    let (mut slice_apps, slice_cover_hours, _apps_rx, _apps_tx) = match active_bin {
+        Some(bin) => {
             let app_hours = read_app_hours();
             slice_for(&app_hours, &shown_day, bin * 3)
         }
-        _ => (Vec::new(), 0, 0, 0),
+        None => (Vec::new(), 0, 0, 0),
     };
     keep_tracked(&mut slice_apps, &tracking);
     // Le donut et les totaux de la tranche restent les octets vnstat : la liste
     // d'applications, elle, vient des mesures horaires par application.
-    let (slice_rx, slice_tx) = view
-        .selected_bin
+    let (slice_rx, slice_tx) = active_bin
         .and_then(|bin| bins.get(bin))
         .map(|bucket| (bucket.rx, bucket.tx))
         .unwrap_or((0, 0));
@@ -1761,6 +1796,7 @@ fn collect(view: &View) -> Snapshot {
         date_label,
         bins,
         week,
+        month_days,
         months,
         period_rx,
         period_tx,
@@ -1806,9 +1842,9 @@ pub struct View {
     pub iface: Option<String>,
     /// Réseau du magasin `traffic.json` choisi dans l'Aperçu (SSID…).
     pub ssid: Option<String>,
-    /// Période de l'onglet Applications, en jours : 1, 7 ou 30.
+    /// Période partagée (Aperçu, Applications, SSID), en jours : 1, 7 ou 30.
     pub apps_period: i64,
-    /// Tranche de 3 h sélectionnée dans le graphique (0 à 7).
+    /// Tranche de 3 h sélectionnée dans le graphique (0 à 7, mode Jour seulement).
     pub selected_bin: Option<usize>,
     /// Onglet visible, pour ne lire que ce que la page affiche.
     pub page: String,
@@ -1925,8 +1961,8 @@ mod tests {
 
     #[test]
     fn thirty_day_window_is_calendar_based() {
-        let mut archive = archive_with("2026-11-14", "inside", 10, 10);
-        archive.extend(archive_with("2026-11-13", "outside", 10, 10));
+        let mut archive = archive_with("2026-12-12", "inside", 10, 10);
+        archive.extend(archive_with("2026-11-30", "outside", 10, 10));
         let aggregate = aggregate_period(
             "2026-12-13",
             30,
@@ -1942,6 +1978,51 @@ mod tests {
         assert!(!aggregate.apps.contains_key("outside"));
         assert_eq!(calendar_window("2026-12-13", 30).len(), 30);
         assert_eq!(calendar_window("2026-12-13", 7).last().unwrap(), "2026-12-07");
+    }
+
+    #[test]
+    fn period_window_is_calendar_and_current_period_only() {
+        // Mercredi 16 décembre 2026 : lundi 14 → mercredi 16.
+        assert_eq!(
+            period_window("2026-12-16", 7),
+            vec!["2026-12-16", "2026-12-15", "2026-12-14"]
+        );
+        // Lundi : un seul jour dans la semaine en cours.
+        assert_eq!(period_window("2026-12-21", 7), vec!["2026-12-21"]);
+        // Le 1er du mois : un seul jour.
+        assert_eq!(period_window("2026-12-01", 30), vec!["2026-12-01"]);
+        // Le 31 : le 1er du mois est inclus.
+        let month = period_window("2026-12-31", 30);
+        assert_eq!(month.len(), 31);
+        assert_eq!(month.first().unwrap(), "2026-12-31");
+        assert_eq!(month.last().unwrap(), "2026-12-01");
+        // La fenêtre glissante reste disponible pour « hier ».
+        assert_eq!(calendar_window("2026-12-13", 7).len(), 7);
+    }
+
+    #[test]
+    fn preview_week_and_month_series_are_calendar_based() {
+        let points = vec![
+            ("2026-12-14".to_string(), 9, 0, 10, 2),
+            ("2026-12-16".to_string(), 9, 0, 20, 4),
+            ("2026-12-13".to_string(), 9, 0, 99, 99),
+            ("2026-11-30".to_string(), 9, 0, 77, 77),
+            ("2026-12-01".to_string(), 9, 0, 5, 1),
+        ];
+        let week = week_for_day(&points, "2026-12-16");
+        assert_eq!(week.len(), 3);
+        assert_eq!(week[0].label, "14/12");
+        assert_eq!((week[0].rx, week[0].tx), (10, 2));
+        assert_eq!(week[1].label, "15/12");
+        assert_eq!((week[1].rx, week[1].tx), (0, 0));
+        assert_eq!(week[2].label, "16/12");
+        assert_eq!((week[2].rx, week[2].tx), (20, 4));
+        let month = month_days_for(&points, "2026-12-16");
+        assert_eq!(month.len(), 16);
+        assert_eq!(month[0].label, "01");
+        assert_eq!((month[0].rx, month[0].tx), (5, 1));
+        assert_eq!(month[15].label, "16");
+        assert_eq!((month[15].rx, month[15].tx), (20, 4));
     }
 
     #[test]
@@ -2088,13 +2169,18 @@ mod tests {
         });
         let store = traffic_store::from_json(&value);
         let (series, apps) = ssid_period(&store, "Maison", "2026-12-18", 7);
-        assert_eq!(series.len(), 7);
-        assert_eq!(series.first().unwrap().label, "12 décembre");
+        // Vendredi 18 : lundi 14 → vendredi 18, soit cinq barres.
+        assert_eq!(series.len(), 5);
+        assert_eq!(series.first().unwrap().label, "14/12");
         assert_eq!((series.first().unwrap().rx, series.first().unwrap().tx), (0, 0));
-        assert_eq!(series[4].label, "16 décembre");
-        assert_eq!((series[4].rx, series[4].tx), (100, 10));
-        assert_eq!(series.last().unwrap().label, "18 décembre");
+        assert_eq!(series[2].label, "16/12");
+        assert_eq!((series[2].rx, series[2].tx), (100, 10));
+        assert_eq!(series.last().unwrap().label, "18/12");
         assert_eq!((series.last().unwrap().rx, series.last().unwrap().tx), (230, 20));
+        let (month, _) = ssid_period(&store, "Maison", "2026-12-18", 30);
+        assert_eq!(month.len(), 18);
+        assert_eq!(month.first().unwrap().label, "01");
+        assert_eq!(month.last().unwrap().label, "18");
         assert_eq!(
             apps.iter().map(|app| app.name.as_str()).collect::<Vec<_>>(),
             vec!["firefox", "curl"]
