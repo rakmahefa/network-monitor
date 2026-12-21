@@ -207,7 +207,7 @@ ensuite le service avec `systemctl --user restart`.
 | `alerts.quota_reminder` | `true` | rappel quotidien tant que le quota est dépassé |
 | `alerts.continuous` | `false` | suivi continu Android (service de premier plan, relance au boot si le constructeur le permet) |
 | `alerts.min_app_bytes` | `4096` | trafic minimal pour suivre une application |
-| `alerts.ignore_interfaces` | `["lo"]` | interfaces ignorées |
+| `alerts.ignore_interfaces` | `["lo"]` | interfaces ignorées : compteurs et octets par application |
 | `devices.refresh_s` | `30` | rafraîchissement de la liste des appareils |
 
 Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,

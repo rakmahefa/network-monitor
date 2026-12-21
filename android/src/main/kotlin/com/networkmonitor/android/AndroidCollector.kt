@@ -1118,25 +1118,31 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val minAppBytes = settings.i64("min_app_bytes", 4096L)
         val notifyNewApps = settings.bool("notify_new_apps", true)
         val appRates = LinkedHashMap<String, Pair<Double, Double>>()
+        // Une interface ignorée ou un point d'accès de partage n'alimente pas les
+        // octets par application, comme le fait le compagnon sous Linux.
+        val activeIfaceExcluded =
+            activeIface.isNotEmpty() && (activeIface in ignoreInterfaces || activeIface in sharingSet)
 
         for ((name, delta) in appDeltas) {
             val total = delta.first + delta.second
             if (total <= 0L) continue
-            if (!bucketActive) {
-                model.add(name, activeNetwork, activeIface, delta.first, delta.second, nowWall)
-                val previous = totalsApps[name] ?: Pair(0L, 0L)
-                totalsApps[name] = Pair(previous.first + delta.first, previous.second + delta.second)
-                totalsSource = "trafficstats"
-                totalsDirty = true
-                val hourApps = hoursModel.getOrPut(dayKey) { HashMap() }.getOrPut(hour) { HashMap() }
-                val hourPrevious = hourApps[name] ?: Pair(0L, 0L)
-                hourApps[name] = Pair(hourPrevious.first + delta.first, hourPrevious.second + delta.second)
-            }
-            val prevBudget = appBytesByNetIface[Pair(activeNetwork, activeIface)] ?: Pair(0L, 0L)
-            appBytesByNetIface[Pair(activeNetwork, activeIface)] =
-                Pair(prevBudget.first + delta.first, prevBudget.second + delta.second)
-            if (elapsed > 0.0) {
-                appRates[name] = Pair(delta.first / elapsed, delta.second / elapsed)
+            if (!activeIfaceExcluded) {
+                if (!bucketActive) {
+                    model.add(name, activeNetwork, activeIface, delta.first, delta.second, nowWall)
+                    val previous = totalsApps[name] ?: Pair(0L, 0L)
+                    totalsApps[name] = Pair(previous.first + delta.first, previous.second + delta.second)
+                    totalsSource = "trafficstats"
+                    totalsDirty = true
+                    val hourApps = hoursModel.getOrPut(dayKey) { HashMap() }.getOrPut(hour) { HashMap() }
+                    val hourPrevious = hourApps[name] ?: Pair(0L, 0L)
+                    hourApps[name] = Pair(hourPrevious.first + delta.first, hourPrevious.second + delta.second)
+                }
+                val prevBudget = appBytesByNetIface[Pair(activeNetwork, activeIface)] ?: Pair(0L, 0L)
+                appBytesByNetIface[Pair(activeNetwork, activeIface)] =
+                    Pair(prevBudget.first + delta.first, prevBudget.second + delta.second)
+                if (elapsed > 0.0) {
+                    appRates[name] = Pair(delta.first / elapsed, delta.second / elapsed)
+                }
             }
             if (name !in excluded) {
                 if (known.obj(name) == null) {
@@ -1191,7 +1197,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         // 4. Reste par interface, puis cellules « Non attribué ».
         if (!bucketActive) {
             for ((name, delta) in deltaBytes) {
-                if (name in sharingSet) continue
+                if (name in sharingSet || name in ignoreInterfaces) continue
                 if (delta.first + delta.second == 0L) continue
                 val network = if (name == activeIface) {
                     activeNetwork

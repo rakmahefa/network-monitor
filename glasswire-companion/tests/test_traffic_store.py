@@ -223,6 +223,29 @@ class TrafficTrackerTests(unittest.TestCase):
             cells,
         )
 
+    def test_excluded_interfaces_drop_app_cells(self):
+        tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        doc = tracker.record(
+            {"tun0": (1000.0, 0.0), "ap0": (1000.0, 0.0), "wlan0": (100.0, 10.0)},
+            elapsed=1.0,
+            ssid="Maison 5G",
+            ssid_interface="wlan0",
+            wireless=["wlan0"],
+            apps={
+                ("firefox", "Hors Wi-Fi", "tun0"): (1_000_000, 0),
+                ("firefox", "Hors Wi-Fi", "ap0"): (1_000_000, 0),
+                ("firefox", "Maison 5G", "wlan0"): (100, 10),
+            },
+            moment=epoch(2026, 12, 18, 14),
+            exclude_interfaces=("tun0", "ap0"),
+        )
+        cells = doc["hours"]["2026-12-18T14"]
+        self.assertEqual(
+            cells,
+            [{"app": "firefox", "network": "Maison 5G", "iface": "wlan0", "rx": 100, "tx": 10}],
+        )
+        self.assertEqual(doc["days"]["2026-12-18"], cells)
+
     def test_hidden_ssid_excess_apps_and_reload(self):
         tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
         doc = tracker.record(
