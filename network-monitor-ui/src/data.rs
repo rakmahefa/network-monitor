@@ -507,6 +507,7 @@ struct Event {
 enum EventKind {
     Spike { down_bps: u64, up_bps: u64, threshold_mb_s: f64 },
     NewApp { app: String, bytes: u64 },
+    Quota { kind: &'static str, percent: u64, consumed: u64, bytes: u64, over: u64 },
 }
 
 fn parse_event(line: &str) -> Option<Event> {
@@ -528,6 +529,17 @@ fn parse_event(line: &str) -> Option<Event> {
             app: value["app"].as_str().unwrap_or("?").to_string(),
             bytes: value["bytes"].as_u64().unwrap_or(0),
         },
+        "quota_warning" | "quota_exceeded" | "quota_reminder" => EventKind::Quota {
+            kind: match value["type"].as_str()? {
+                "quota_warning" => "quota_warning",
+                "quota_exceeded" => "quota_exceeded",
+                _ => "quota_reminder",
+            },
+            percent: value["percent"].as_u64().unwrap_or(0),
+            consumed: value["consumed"].as_u64().unwrap_or(0),
+            bytes: value["bytes"].as_u64().unwrap_or(0),
+            over: value["over"].as_u64().unwrap_or(0),
+        },
         _ => return None,
     };
     Some(Event { day, time_hm, time_md, kind })
@@ -538,6 +550,11 @@ impl Event {
         match self.kind {
             EventKind::Spike { .. } => "Pic de trafic",
             EventKind::NewApp { .. } => "Nouvelle application",
+            EventKind::Quota { kind, .. } => match kind {
+                "quota_warning" => "Quota presque atteint",
+                "quota_exceeded" => "Quota dépassé",
+                _ => "Rappel de quota",
+            },
         }
     }
 
@@ -550,6 +567,16 @@ impl Event {
             ),
             EventKind::NewApp { app, bytes } => {
                 format!("{app} · {}", fmt_bytes(*bytes))
+            }
+            EventKind::Quota { kind, percent, consumed, bytes, over } => {
+                let base = format!("{percent} % · {} sur {}", fmt_bytes(*consumed), fmt_bytes(*bytes));
+                if *kind == "quota_warning" {
+                    base
+                } else if *over > 0 {
+                    format!("{base} · dépassement {}", fmt_bytes(*over))
+                } else {
+                    format!("{base} · plafond atteint")
+                }
             }
         }
     }
@@ -2195,6 +2222,28 @@ mod tests {
         assert_eq!(apps[0].iface, "wlan0");
         assert_eq!((apps[0].rx_bps, apps[0].tx_bps), (2048.0, 512.0));
         assert_eq!(apps[1].network, "Hors Wi-Fi");
+    }
+
+    #[test]
+    fn quota_events_are_parsed_and_labelled() {
+        let warning = parse_event(
+            r#"{"ts":"2026-12-21T10:00:00+01:00","type":"quota_warning","percent":90,"consumed":900,"bytes":1000,"over":0}"#,
+        )
+        .unwrap();
+        assert_eq!(warning.kind_label(), "Quota presque atteint");
+        assert_eq!(warning.detail(), "90 % · 900 o sur 1000 o");
+        let exceeded = parse_event(
+            r#"{"ts":"2026-12-21T10:05:00+01:00","type":"quota_exceeded","percent":120,"consumed":1200,"bytes":1000,"over":200}"#,
+        )
+        .unwrap();
+        assert_eq!(exceeded.kind_label(), "Quota dépassé");
+        assert!(exceeded.detail().contains("dépassement"));
+        let reminder = parse_event(
+            r#"{"ts":"2026-12-22T09:00:00+01:00","type":"quota_reminder","percent":100,"consumed":1000,"bytes":1000,"over":0}"#,
+        )
+        .unwrap();
+        assert_eq!(reminder.kind_label(), "Rappel de quota");
+        assert!(reminder.detail().contains("plafond atteint"));
     }
 
     #[test]

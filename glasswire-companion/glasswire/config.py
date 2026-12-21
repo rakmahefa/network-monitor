@@ -19,6 +19,7 @@ DEFAULTS = {
         "spike_samples": 2,
         "cooldown_s": 300,
         "notify_new_apps": True,
+        "quota_reminder": True,
         "min_app_bytes": 4096,
         "ignore_interfaces": ["lo"],
     },

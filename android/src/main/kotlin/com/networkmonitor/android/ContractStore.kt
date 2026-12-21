@@ -32,6 +32,7 @@ class ContractStore(context: Context) {
     val interfacesFile = File(dir, "interfaces.json")
     val trackingFile = File(dir, "tracking.json")
     val quotaFile = File(dir, "quota.json")
+    val notifyStateFile = File(dir, "notify-state.json")
 
     init {
         ensureDefaults()
@@ -68,6 +69,7 @@ class ContractStore(context: Context) {
                 .put("spike_samples", 2)
                 .put("cooldown_s", 300)
                 .put("notify_new_apps", true)
+                .put("quota_reminder", true)
                 .put("min_app_bytes", 4096)
                 .put("ignore_interfaces", JSONArray().put("lo")))
             .put("devices", JSONObject().put("refresh_s", 30))

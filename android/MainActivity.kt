@@ -1,7 +1,9 @@
 package dev.dioxus.main
 
+import android.content.Intent
 import android.os.Bundle
 import com.networkmonitor.android.NetworkMonitorLog
+import com.networkmonitor.android.OpenTarget
 
 typealias BuildConfig = com.networkmonitor.app.BuildConfig
 
@@ -11,6 +13,7 @@ typealias BuildConfig = com.networkmonitor.app.BuildConfig
  */
 class MainActivity : WryActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        OpenTarget.offer(intent)
         NetworkMonitorLog.init(applicationContext)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
@@ -25,6 +28,13 @@ class MainActivity : WryActivity() {
             NetworkMonitorLog.crash("MainActivity.onCreate", error)
             throw error
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        OpenTarget.offer(intent)
+        NetworkMonitorLog.info("MainActivity.onNewIntent")
     }
 
     override fun onStart() {

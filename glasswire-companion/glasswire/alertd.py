@@ -5,10 +5,11 @@ import os
 import subprocess
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from . import config as cfg
-from . import lan, live, prefs, sockets, ssid_traffic, traffic_store, writer
+from . import lan, live, prefs, quota_notify, sockets, ssid_traffic, traffic_store, writer
 from .netstats import RateSampler
 from .store import Store
 from .util import fmt_bytes, fmt_rate, now_iso
@@ -55,24 +56,150 @@ def notification_env():
     return env
 
 
-def notify(summary, body, icon="network-wired", urgency="normal", dry_run=False):
+def open_quota_page():
+    """Ouvre la page « Volume de données » de l'interface (meilleur effort)."""
+    env = os.environ.copy()
+    env["NETWORK_MONITOR_OPEN"] = "quota"
+    try:
+        subprocess.Popen(
+            ["network-monitor"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
+def notify(summary, body, icon="network-wired", urgency="normal", dry_run=False, action=None):
     if dry_run:
-        print(f"[notification] {summary} — {body}", flush=True)
+        suffix = f" [action: {action}]" if action else ""
+        print(f"[notification] {summary} — {body}{suffix}", flush=True)
         return
     # Hors du fil de collecte : un barreur de notification ne retarde pas
     # l'échantillon suivant.
     threading.Thread(
         target=_send_notification,
-        args=(summary, body, icon, urgency),
+        args=(summary, body, icon, urgency, action),
         daemon=True,
         name="notify-send",
     ).start()
 
 
-def _send_notification(summary, body, icon, urgency):
+_quota_alert_ids = []
+_quota_alert_ids_lock = threading.Lock()
+
+
+def _remember_alert_id(notification_id):
+    if notification_id <= 0:
+        return
+    with _quota_alert_ids_lock:
+        if notification_id not in _quota_alert_ids:
+            _quota_alert_ids.append(notification_id)
+        del _quota_alert_ids[:-16]
+
+
+def _forget_alert_id(notification_id):
+    with _quota_alert_ids_lock:
+        try:
+            _quota_alert_ids.remove(notification_id)
+        except ValueError:
+            pass
+
+
+def clear_quota_notifications():
+    """Ferme les notifications de quota encore affichées (meilleur effort)."""
+    with _quota_alert_ids_lock:
+        ids = list(_quota_alert_ids)
+        _quota_alert_ids.clear()
+    for notification_id in ids:
+        try:
+            subprocess.run(
+                [
+                    "gdbus",
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.freedesktop.Notifications",
+                    "--object-path",
+                    "/org/freedesktop/Notifications",
+                    "--method",
+                    "org.freedesktop.Notifications.CloseNotification",
+                    str(notification_id),
+                ],
+                check=False,
+                timeout=2,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=notification_env(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def _send_notification(summary, body, icon, urgency, action=None):
+    base = ["notify-send", "--app-name=GlassWire", f"--icon={icon}", f"--urgency={urgency}"]
+    if action:
+        # --action implique --wait : le fil attend le clic sans bloquer le démon.
+        # --id-fd transmet l'identifiant pour pouvoir fermer la notification.
+        process = None
+        read_fd = -1
+        write_fd = -1
+        try:
+            read_fd, write_fd = os.pipe()
+            os.set_inheritable(write_fd, True)
+            process = subprocess.Popen(
+                base + [f"--action=gerer={action}", f"--id-fd={write_fd}", summary, body],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                pass_fds=(write_fd,),
+                env=notification_env(),
+            )
+        except OSError:
+            process = None
+        if process is not None:
+            os.close(write_fd)
+            write_fd = -1
+            notification_id = 0
+            try:
+                with os.fdopen(read_fd, "r", encoding="utf-8", closefd=True) as reader:
+                    read_fd = -1
+                    line = reader.readline().strip()
+                if line.isdigit():
+                    notification_id = int(line)
+            except (OSError, ValueError):
+                notification_id = 0
+            finally:
+                if read_fd >= 0:
+                    os.close(read_fd)
+            if notification_id > 0:
+                _remember_alert_id(notification_id)
+            try:
+                stdout, _ = process.communicate(timeout=86400)
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                stdout = ""
+            if notification_id > 0:
+                _forget_alert_id(notification_id)
+            if process.returncode == 0:
+                if (stdout or "").strip() == "gerer":
+                    open_quota_page()
+                return
+            # Serveur sans actions : repli sur une notification simple.
+        elif write_fd >= 0:
+            try:
+                os.close(write_fd)
+            except OSError:
+                pass
     try:
         subprocess.run(
-            ["notify-send", "--app-name=GlassWire", f"--icon={icon}", f"--urgency={urgency}", summary, body],
+            base + [summary, body],
             check=False,
             timeout=5,
             stdout=subprocess.DEVNULL,
@@ -181,10 +308,12 @@ class AlertDaemon:
         self.alerts = self.config["alerts"]
         self._excluded = prefs.excluded_set(self.config)
         self._quota_at = time.monotonic()
-        self._publish_prefs()
-        self.sampler = RateSampler(self.alerts.get("ignore_interfaces", ["lo"]))
         self.dry_run = dry_run
         self.debug = debug
+        self._quota_state = quota_notify.load_state()
+        self._quota_state_lock = threading.Lock()
+        self._publish_prefs()
+        self.sampler = RateSampler(self.alerts.get("ignore_interfaces", ["lo"]))
         self._pending = {}
         self._lock = threading.Lock()
         self._known = cfg.load_known_apps()
@@ -235,8 +364,142 @@ class AlertDaemon:
             prefs.publish_tracking(self.config)
         except OSError:
             pass
-        prefs.publish_quota(self.config)
+        doc = prefs.publish_quota(self.config)
         self._quota_at = time.monotonic()
+        self._evaluate_quota(doc)
+        if not self.dry_run:
+            self._update_summary(doc)
+
+    def _evaluate_quota(self, doc):
+        alerts = self.config.get("alerts") or {}
+        with self._quota_state_lock:
+            previous = quota_notify.normalize_state(self._quota_state)
+            new_state, actions = quota_notify.evaluate(
+                doc,
+                previous,
+                reminder_enabled=bool(alerts.get("quota_reminder", True)),
+                alerts_enabled=bool(alerts.get("enabled", True)),
+            )
+            changed = new_state != previous
+            period_changed = (
+                bool(previous.get("key"))
+                and bool(new_state.get("key"))
+                and previous.get("key") != new_state.get("key")
+            )
+            if changed:
+                self._quota_state = new_state
+                try:
+                    quota_notify.save_state(new_state)
+                except OSError:
+                    pass
+        if period_changed:
+            clear_quota_notifications()
+        for action in actions:
+            kind = action.get("type")
+            if kind == "clear":
+                clear_quota_notifications()
+                continue
+            event = action.get("event")
+            if event:
+                cfg.append_event(event)
+            self._log(f"{quota_notify.label_for(kind)} : {action.get('body', '')}")
+            notify(
+                action.get("title", ""),
+                action.get("body", ""),
+                icon=action.get("icon", "network-wired"),
+                urgency=action.get("urgency", "normal"),
+                dry_run=self.dry_run,
+                action="Gérer",
+            )
+
+    def _today_network_totals(self, today):
+        """Octets du jour par type de réseau depuis `traffic.json`."""
+        try:
+            doc = traffic_store.read()
+        except Exception:
+            return 0, 0
+        bucket = (doc.get("days") or {}).get(today) or []
+        mobile = 0
+        wifi = 0
+        for fact in bucket:
+            if not isinstance(fact, dict):
+                continue
+            total = int(fact.get("rx") or 0) + int(fact.get("tx") or 0)
+            if fact.get("network") == traffic_store.NET_MOBILE:
+                mobile += total
+            else:
+                wifi += total
+        return mobile, wifi
+
+    def _update_summary(self, doc):
+        now = datetime.now().astimezone()
+        mobile, wifi = self._today_network_totals(now.date().isoformat())
+        body = quota_notify.summary_body(doc, mobile, wifi, now.strftime("%H:%M"))
+        if self.dry_run:
+            print(f"[notification] {quota_notify.SUMMARY_TITLE} — {body}", flush=True)
+            return
+        threading.Thread(
+            target=self._send_summary,
+            args=(body,),
+            daemon=True,
+            name="notify-summary",
+        ).start()
+
+    def _send_summary(self, body):
+        with self._quota_state_lock:
+            previous = int(self._quota_state.get("summary_id") or 0)
+        command = [
+            "notify-send",
+            "--app-name=GlassWire",
+            "--icon=network-wired",
+            "--urgency=low",
+            "--expire-time=0",
+            "--print-id",
+        ]
+        if previous > 0:
+            command.append(f"--replace-id={previous}")
+        command.extend([quota_notify.SUMMARY_TITLE, body])
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+                env=notification_env(),
+            )
+            if result.returncode != 0 and previous > 0:
+                # Serveur sans --replace-id : nouvelle notification à la place.
+                fallback = [
+                    item for item in command if not item.startswith("--replace-id=")
+                ]
+                result = subprocess.run(
+                    fallback,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                    env=notification_env(),
+                )
+        except (OSError, subprocess.SubprocessError):
+            return
+        if result.returncode != 0:
+            return
+        new_id = 0
+        for line in reversed(result.stdout.splitlines()):
+            line = line.strip()
+            if line.isdigit():
+                new_id = int(line)
+                break
+        if new_id <= 0:
+            return
+        with self._quota_state_lock:
+            if new_id != int(self._quota_state.get("summary_id") or 0):
+                self._quota_state["summary_id"] = new_id
+                try:
+                    quota_notify.save_state(self._quota_state)
+                except OSError:
+                    pass
 
     # --- collecte -----------------------------------------------------
     def _interface_for_local(self, address):
@@ -310,8 +573,10 @@ class AlertDaemon:
     def tick(self, elapsed_active=None):
         self._reload_config()
         if time.monotonic() - self._quota_at >= prefs.QUOTA_SAVE_SECONDS:
-            prefs.publish_quota(self.config)
+            doc = prefs.publish_quota(self.config)
             self._quota_at = time.monotonic()
+            self._evaluate_quota(doc)
+            self._update_summary(doc)
         # Les débits en direct sont publiés même si les alertes sont coupées.
         rx, tx, dt = self.sampler.sample()
         ssid, ssid_interface = self._current_ssid()

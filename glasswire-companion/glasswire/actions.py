@@ -59,6 +59,7 @@ def read_state(limit=80):
             "spike_samples": int(alerts.get("spike_samples", 2)),
             "cooldown_s": int(float(alerts.get("cooldown_s", 300))),
             "notify_new_apps": bool(alerts.get("notify_new_apps", True)),
+            "quota_reminder": bool(alerts.get("quota_reminder", True)),
             "min_app_bytes": int(alerts.get("min_app_bytes", 4096)),
         },
         "service": service_state(),
@@ -77,6 +78,22 @@ def _format_events(events):
                 f" (seuil {event.get('threshold_mb_s', '?')} Mo/s)"
             )
             label = "Pic de trafic"
+        elif kind in ("quota_warning", "quota_exceeded", "quota_reminder"):
+            percent = event.get("percent", "?")
+            consumed = fmt_bytes(event.get("consumed", 0))
+            limit = fmt_bytes(event.get("bytes", 0))
+            over = int(event.get("over") or 0)
+            if kind == "quota_warning":
+                label = "Quota presque atteint"
+                detail = f"{percent} % · {consumed} sur {limit}"
+            elif kind == "quota_exceeded":
+                label = "Quota dépassé"
+                suffix = f"dépassement {fmt_bytes(over)}" if over > 0 else "plafond atteint"
+                detail = f"{percent} % · {consumed} sur {limit} · {suffix}"
+            else:
+                label = "Rappel de quota"
+                suffix = f"dépassement {fmt_bytes(over)}" if over > 0 else "plafond atteint"
+                detail = f"{percent} % · {consumed} sur {limit} · {suffix}"
         else:
             detail = f"{event.get('app', '?')} · {fmt_bytes(event.get('bytes', 0))} en 2 s"
             label = "Nouvelle application"
@@ -111,9 +128,12 @@ def validate(payload):
             errors.append(f"{key} hors bornes ({low} à {high})")
             continue
         clean[key] = round(value, 2) if key == "spike_mb_per_s" else value
-    for key in ("enabled", "notify_new_apps"):
+    for key in ("enabled", "notify_new_apps", "quota_reminder"):
         if key not in source:
-            errors.append(f"{key} manquant")
+            if key == "quota_reminder":
+                clean[key] = True
+            else:
+                errors.append(f"{key} manquant")
         else:
             clean[key] = bool(source[key])
     return clean, errors
@@ -151,7 +171,7 @@ def test_notification():
     code, _out, err = _run(
         [
             "notify-send",
-            "--app-name=Network Monitor",
+            "--app-name=GlassWire",
             "--icon=network-wired",
             "Network Monitor",
             "Les notifications fonctionnent.",

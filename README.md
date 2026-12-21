@@ -168,8 +168,11 @@ Sous Wayland, si la fenêtre ne s'ouvre pas, lancez-la avec :
 `GDK_BACKEND=x11 network-monitor`.
 
 Pour ouvrir directement une page pendant un test :
-`NETWORK_MONITOR_TAB=appareils network-monitor`, et pour choisir une tranche de
-3 h : `NETWORK_MONITOR_TAB=apercu NETWORK_MONITOR_SLICE=2 network-monitor`.
+`NETWORK_MONITOR_TAB=appareils network-monitor`, pour choisir une tranche de
+3 h : `NETWORK_MONITOR_TAB=apercu NETWORK_MONITOR_SLICE=2 network-monitor`, et
+pour ouvrir la page « Volume de données » : `NETWORK_MONITOR_OPEN=quota
+network-monitor` (c'est aussi ce que lance l'action « Gérer » des
+notifications de quota).
 
 ## Réglages
 
@@ -184,12 +187,31 @@ ensuite le service avec `systemctl --user restart`.
 | `alerts.spike_samples` | `2` | mesures de suite au-dessus du seuil |
 | `alerts.cooldown_s` | `300` | délai minimal entre deux alertes |
 | `alerts.notify_new_apps` | `true` | alerter sur une nouvelle application |
+| `alerts.quota_reminder` | `true` | rappel quotidien tant que le quota est dépassé |
 | `alerts.min_app_bytes` | `4096` | trafic minimal pour suivre une application |
 | `alerts.ignore_interfaces` | `["lo"]` | interfaces ignorées |
 | `devices.refresh_s` | `30` | rafraîchissement de la liste des appareils |
 
 Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,
 `--no-notify`, `--debug` et `--duration`.
+
+### Alertes de quota
+
+Le démon d'alertes (bureau) et le collecteur Android appliquent les mêmes
+seuils fixes : avertissement à 90 % du quota, dépassement à 100 %, une seule
+fois par période, plus un rappel quotidien si `alerts.quota_reminder` est
+activé (sans doublon le jour du dépassement). Un saut direct au-delà de 100 %
+n'émet que le dépassement. Les événements `quota_warning`, `quota_exceeded` et
+`quota_reminder` sont journalisés dans `events.jsonl` et visibles dans
+l'onglet Alertes. L'état interne est conservé dans `notify-state.json`.
+
+Les notifications portent une action « Gérer » qui ouvre la page « Volume de
+données » (bureau : `notify-send --action` dans un fil dédié, meilleur effort
+selon le serveur ; Android : extra `open=quota`). Le résumé « Données
+utilisées aujourd'hui » est mis à jour au plus toutes les 60 s : notification
+remplaçable sur bureau (`--print-id` / `--replace-id`), résumé du groupe
+`network-monitor` sur Android (canaux `network-monitor`,
+`network-monitor-quota` et `network-monitor-status`).
 
 ## Mesure et limites
 

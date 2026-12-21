@@ -35,6 +35,8 @@ Fichiers internes sans `kind` :
 - `app-days.json` : version 1 ;
 - `config.json` : configuration sans enveloppe de contrat ;
 - `known_apps.json` : dictionnaire des applications connues ;
+- `notify-state.json` : état interne des alertes de quota (version 1, non
+  contractuel : `key`, `warned`, `exceeded`, `reminder_day`, `summary_id`) ;
 - `events.jsonl` : une ligne JSON par événement.
 
 ## Vérification à la lecture
@@ -71,6 +73,7 @@ Valeurs par défaut, fusion récursive avec le fichier existant :
     "spike_samples": 2,
     "cooldown_s": 300,
     "notify_new_apps": true,
+    "quota_reminder": true,
     "min_app_bytes": 4096,
     "ignore_interfaces": ["lo"]
   },
@@ -115,8 +118,9 @@ Messages :
 {clé} hors bornes ({min} à {max})
 ```
 
-`spike_mb_per_s` est arrondi à deux décimales. `enabled` et
-`notify_new_apps` sont des booléens.
+`spike_mb_per_s` est arrondi à deux décimales. `enabled`,
+`notify_new_apps` et `quota_reminder` sont des booléens ; `quota_reminder`
+absent vaut `true`.
 
 ### Résultat de `alerts --save`
 
@@ -156,13 +160,17 @@ Les champs `active` et `enabled` restent des chaînes affichables.
 { "ok": true, "error": "" }
 ```
 
-Android crée un canal de notification et poste une notification
+Android crée les canaux de notification et poste une notification
 « Network Monitor — Les notifications fonctionnent. ». Si la permission
-`POST_NOTIFICATIONS` manque (Android 13+), l'action renvoie :
+`POST_NOTIFICATIONS` manque (Android 13+), la demande système est déclenchée
+et l'action renvoie :
 
 ```json
-{ "ok": false, "error": "permission de notification refusée" }
+{ "ok": false, "error": "permission de notification demandée" }
 ```
+
+La permission est aussi demandée à l'enregistrement des alertes quand elles
+sont actives.
 
 ### Vidage du journal
 
@@ -181,10 +189,45 @@ Chaque ligne valide de `events.jsonl` produit un événement :
   `↓ {octets}/s · ↑ {octets}/s` et, dans les événements récents,
   ` (seuil {threshold} Mo/s)` ;
 - `new_app` : libellé « Nouvelle application », détail
-  `{application} · {octets}`.
+  `{application} · {octets}` ;
+- `quota_warning` : libellé « Quota presque atteint », détail
+  `{percent} % · {consumed} sur {bytes}` ;
+- `quota_exceeded` : libellé « Quota dépassé », détail
+  `{percent} % · {consumed} sur {bytes} · dépassement {over}` (ou
+  `plafond atteint` si `over` vaut 0) ;
+- `quota_reminder` : libellé « Rappel de quota », même détail que
+  `quota_exceeded`.
 
-Les événements du jour affiché sont ordonnés du plus récent au plus ancien.
-Les événements récents sont limités à 80 et datés au format `JJ/HH:MM`.
+Les événements de quota portent aussi `period`, `start`, `end` et
+`interface`. Les événements du jour affiché sont ordonnés du plus récent au
+plus ancien. Les événements récents sont limités à 80 et datés au format
+`JJ/HH:MM`.
+
+### Notifications de quota
+
+Canaux Android :
+
+- `network-monitor` (importance par défaut) : pics et nouvelles applis ;
+- `network-monitor-quota` (importance par défaut) : avertissement,
+  dépassement et rappel ;
+- `network-monitor-status` (importance basse, silencieux) : résumé du jour.
+
+Groupe `network-monitor`. IDs : résumé `1000` (Mobile / Wi-Fi du jour + état
+du quota + heure du dernier relevé, `setGroupSummary`, `setOnlyAlertOnce`,
+`BigTextStyle`), avertissement `1101`, dépassement `1102`, rappel `1103`,
+alertes existantes `1001`. Les notifications de quota et le résumé portent
+l'action « Gérer » qui ouvre l'application avec l'extra `open=quota` (page
+« Volume de données »).
+
+Seuils fixes : avertissement à 90 %, dépassement à 100 %. Une seule alerte de
+chaque type par période (`period + start + end`), un saut direct au-delà de
+100 % n'émet que le dépassement, l'avertissement est conservé lors du
+dépassement, la période suivante réinitialise l'état, un quota désactivé ou
+en erreur annule les alertes de quota. Le rappel quotidien (`quota_reminder`)
+est émis au plus une fois par jour local tant que le plafond est dépassé, sans
+doublon le jour du dépassement. Le compagnon de bureau applique les mêmes
+règles dans `quota_notify.py` et `alertd` (journal identique dans
+`events.jsonl`, état `notify-state.json` dans `XDG_STATE_HOME`).
 
 ## Applis suivies (`tracking.json`)
 
@@ -259,7 +302,9 @@ Bornes de période :
 - `custom` : dates fournies, libellé `jusqu'au JJ/MM/AAAA`.
 
 La consommation Android additionne les jours du magasin `traffic.json` dans
-la fenêtre, filtrés par interface si elle est renseignée.
+la fenêtre, filtrés par interface si elle est renseignée. Les seuils 90/100 %,
+le rappel quotidien et les événements associés sont décrits dans la section
+« Alertes » ci-dessus.
 
 ## Trafic par Wi-Fi (`ssid.json`)
 

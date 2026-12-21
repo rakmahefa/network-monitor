@@ -18,6 +18,7 @@ extern "Kotlin" {
     pub fn read_settings_json(this: &NetworkMonitorPlugin) -> String;
     pub fn execute_action_json(this: &NetworkMonitorPlugin, args_json: String) -> String;
     pub fn read_icon_json(this: &NetworkMonitorPlugin, name: String) -> String;
+    pub fn take_open_target_json(this: &NetworkMonitorPlugin) -> String;
 }
 
 static PLUGIN: OnceLock<Result<NetworkMonitorPlugin, String>> = OnceLock::new();
@@ -241,6 +242,19 @@ fn parse_action_report(text: &str) -> ActionReport {
         ok,
         message,
     }
+}
+
+/// Consomme une cible d'ouverture demandée par une notification (« quota »).
+pub fn take_open_target() -> Option<String> {
+    let plugin = plugin().ok()?;
+    let text = take_open_target_json(plugin).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let target = value
+        .get("open")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|target| !target.is_empty())?;
+    Some(target.to_string())
 }
 
 /// Icône d'une application, demandée directement à Kotlin.

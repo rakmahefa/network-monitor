@@ -4,26 +4,35 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.max
 
 data class AlertEvent(
     val day: String,
     val timeHm: String,
     val timeMd: String,
     val type: String,
-    val downBps: Long,
-    val upBps: Long,
-    val thresholdMbS: Double,
-    val app: String,
-    val bytes: Long,
+    val downBps: Long = 0L,
+    val upBps: Long = 0L,
+    val thresholdMbS: Double = 0.0,
+    val app: String = "",
+    val bytes: Long = 0L,
+    val percent: Long = 0L,
+    val consumed: Long = 0L,
+    val over: Long = 0L,
 ) {
     fun label(): String = when (type) {
         "spike" -> "Pic de trafic"
         "new_app" -> "Nouvelle application"
+        "quota_warning" -> "Quota presque atteint"
+        "quota_exceeded" -> "Quota dépassé"
+        "quota_reminder" -> "Rappel de quota"
         else -> type
     }
 
@@ -31,6 +40,12 @@ data class AlertEvent(
         "spike" -> {
             val base = "↓ ${Formatters.fmtBytes(downBps)}/s · ↑ ${Formatters.fmtBytes(upBps)}/s"
             if (recent) "$base (seuil ${Formatters.fmtNumber(thresholdMbS)} Mo/s)" else base
+        }
+        "quota_warning" -> "${percent} % · ${Formatters.fmtBytes(consumed)} sur ${Formatters.fmtBytes(bytes)}"
+        "quota_exceeded", "quota_reminder" -> {
+            val base = "${percent} % · ${Formatters.fmtBytes(consumed)} sur ${Formatters.fmtBytes(bytes)}"
+            val suffix = if (over > 0L) "dépassement ${Formatters.fmtBytes(over)}" else "plafond atteint"
+            "$base · $suffix"
         }
         else -> "$app · ${Formatters.fmtBytes(bytes)}"
     }
@@ -42,10 +57,87 @@ data class AlertEvent(
     )
 }
 
+/** Document `quota.json` réduit aux champs utiles aux seuils. */
+data class QuotaSnapshot(
+    val enabled: Boolean,
+    val bytes: Long,
+    val consumed: Long,
+    val period: String,
+    val start: String,
+    val end: String,
+    val interfaceName: String,
+    val error: String,
+) {
+    val over: Long get() = if (bytes > 0L) max(consumed - bytes, 0L) else 0L
+    val percent: Long get() = Alerts.percentOf(consumed, bytes)
+
+    fun toEvent(type: String, ts: String): JSONObject = JSONObject()
+        .put("ts", ts)
+        .put("type", type)
+        .put("percent", percent)
+        .put("consumed", max(consumed, 0L))
+        .put("bytes", max(bytes, 0L))
+        .put("over", over)
+        .put("period", period)
+        .put("start", start)
+        .put("end", end)
+        .put("interface", interfaceName)
+
+    companion object {
+        fun fromDoc(doc: JSONObject): QuotaSnapshot = QuotaSnapshot(
+            enabled = doc.bool("enabled", false),
+            bytes = doc.u64("bytes"),
+            consumed = doc.u64("consumed"),
+            period = doc.str("period"),
+            start = doc.str("start"),
+            end = doc.str("end"),
+            interfaceName = doc.str("interface"),
+            error = doc.str("error"),
+        )
+    }
+}
+
+/** État persistant de la machine à états quota (`notify-state.json`). */
+data class QuotaNotifyState(
+    val key: String = "",
+    val warned: Boolean = false,
+    val exceeded: Boolean = false,
+    val reminderDay: String = "",
+    val summaryId: Long = 0L,
+)
+
+/** Alerte de quota à journaliser et notifier. */
+data class QuotaAlert(
+    val type: String,
+    val percent: Long,
+    val consumed: Long,
+    val bytes: Long,
+    val over: Long,
+    val period: String,
+    val start: String,
+    val end: String,
+    val interfaceName: String,
+)
+
 object Alerts {
     const val CHANNEL_ID = "network-monitor"
     const val CHANNEL_NAME = "Network Monitor"
-    private const val NOTIFICATION_ID = 1001
+    const val CHANNEL_QUOTA_ID = "network-monitor-quota"
+    const val CHANNEL_QUOTA_NAME = "Alertes de quota"
+    const val CHANNEL_STATUS_ID = "network-monitor-status"
+    const val CHANNEL_STATUS_NAME = "Résumé du jour"
+    const val GROUP = "network-monitor"
+    const val SUMMARY_ID = 1000
+    const val ALERT_ID = 1001
+    const val WARNING_ID = 1101
+    const val EXCEEDED_ID = 1102
+    const val REMINDER_ID = 1103
+    const val WARN_PERCENT = 90L
+    const val SUMMARY_TITLE = "Données utilisées aujourd'hui"
+    const val TYPE_WARNING = "quota_warning"
+    const val TYPE_EXCEEDED = "quota_exceeded"
+    const val TYPE_REMINDER = "quota_reminder"
+    const val TYPE_CLEAR = "clear"
 
     fun settingsFromConfig(config: JSONObject): JSONObject {
         val alerts = config.obj("alerts") ?: JSONObject()
@@ -55,6 +147,7 @@ object Alerts {
             .put("spike_samples", alerts.i64("spike_samples", 2L))
             .put("cooldown_s", alerts.i64("cooldown_s", 300L))
             .put("notify_new_apps", alerts.bool("notify_new_apps", true))
+            .put("quota_reminder", alerts.bool("quota_reminder", true))
             .put("min_app_bytes", alerts.i64("min_app_bytes", 4096L))
     }
 
@@ -106,9 +199,13 @@ object Alerts {
                 clean.put(key, asLong)
             }
         }
-        for (key in listOf("enabled", "notify_new_apps")) {
+        for (key in listOf("enabled", "notify_new_apps", "quota_reminder")) {
             if (!source.has(key)) {
-                errors.add("$key manquant")
+                if (key == "quota_reminder") {
+                    clean.put(key, true)
+                } else {
+                    errors.add("$key manquant")
+                }
             } else {
                 clean.put(key, source.bool(key, false))
             }
@@ -151,6 +248,152 @@ object Alerts {
             .put("service", serviceState())
     }
 
+    // ------------------------------------------------------- quota (pur)
+
+    /** Pourcentage arrondi au plus proche, comme le compagnon Python. */
+    fun percentOf(consumed: Long, limit: Long): Long {
+        if (limit <= 0L) return 0L
+        val clean = max(consumed, 0L)
+        return (clean * 100L + limit / 2L) / limit
+    }
+
+    fun titleFor(type: String): String = when (type) {
+        TYPE_WARNING -> "Quota de données presque atteint"
+        TYPE_EXCEEDED -> "Quota de données dépassé"
+        TYPE_REMINDER -> "Quota de données toujours dépassé"
+        else -> "Quota de données"
+    }
+
+    fun bodyFor(type: String, consumed: Long, limit: Long, over: Long, percent: Long): String {
+        val base = "$percent % consommés (${Formatters.fmtBytes(consumed)} sur ${Formatters.fmtBytes(limit)})"
+        if (type == TYPE_WARNING) {
+            return "$base · reste ${Formatters.fmtBytes(max(limit - consumed, 0L))}"
+        }
+        val suffix = if (over > 0L) "dépassement de ${Formatters.fmtBytes(over)}" else "plafond atteint"
+        return "$base · $suffix"
+    }
+
+    fun summaryBody(quota: QuotaSnapshot, mobile: Long, wifi: Long, clock: String): String {
+        val lines = ArrayList<String>()
+        lines.add(
+            "Mobile : ${Formatters.fmtBytes(max(mobile, 0L))} · " +
+                "Wi-Fi : ${Formatters.fmtBytes(max(wifi, 0L))}",
+        )
+        val limit = max(quota.bytes, 0L)
+        val consumed = max(quota.consumed, 0L)
+        val over = if (limit > 0L) max(consumed - limit, 0L) else 0L
+        val percent = percentOf(consumed, limit)
+        lines.add(
+            when {
+                quota.error.trim().isNotEmpty() -> "Quota : calcul indisponible"
+                !quota.enabled || limit <= 0L -> "Quota : désactivé"
+                consumed >= limit -> {
+                    val suffix = if (over > 0L) " · +${Formatters.fmtBytes(over)}" else ""
+                    "Quota dépassé : $percent %$suffix"
+                }
+                else -> "Quota : $percent % · reste ${Formatters.fmtBytes(max(limit - consumed, 0L))}"
+            },
+        )
+        lines.add("Dernier relevé : $clock")
+        return lines.joinToString("\n")
+    }
+
+    fun evaluateQuota(
+        doc: QuotaSnapshot,
+        state: QuotaNotifyState,
+        today: String,
+        reminderEnabled: Boolean = true,
+        alertsEnabled: Boolean = true,
+    ): Pair<QuotaNotifyState, List<QuotaAlert>> {
+        val limit = max(doc.bytes, 0L)
+        val consumed = max(doc.consumed, 0L)
+        val over = if (limit > 0L) max(consumed - limit, 0L) else 0L
+        val percent = percentOf(consumed, limit)
+        val active = doc.enabled &&
+            alertsEnabled &&
+            doc.error.trim().isEmpty() &&
+            limit > 0L
+        if (!active) {
+            val wasActive = state.key.isNotEmpty() || state.warned || state.exceeded || state.reminderDay.isNotEmpty()
+            val cleared = state.copy(key = "", warned = false, exceeded = false, reminderDay = "")
+            val actions = if (wasActive) {
+                listOf(QuotaAlert(TYPE_CLEAR, 0L, 0L, 0L, 0L, "", "", "", ""))
+            } else {
+                emptyList()
+            }
+            return Pair(cleared, actions)
+        }
+        var current = state
+        val key = "${doc.period}|${doc.start}|${doc.end}"
+        if (key != current.key) {
+            current = current.copy(key = key, warned = false, exceeded = false, reminderDay = "")
+        }
+        val actions = ArrayList<QuotaAlert>()
+        fun emit(type: String) {
+            actions.add(
+                QuotaAlert(
+                    type = type,
+                    percent = percent,
+                    consumed = consumed,
+                    bytes = limit,
+                    over = over,
+                    period = doc.period,
+                    start = doc.start,
+                    end = doc.end,
+                    interfaceName = doc.interfaceName,
+                ),
+            )
+        }
+        val exceeded = limit > 0L && consumed >= limit
+        val warning = !exceeded && limit > 0L && consumed * 100L >= limit * WARN_PERCENT
+        if (exceeded && !current.exceeded) {
+            current = current.copy(exceeded = true, reminderDay = today)
+            emit(TYPE_EXCEEDED)
+        } else if (warning && !current.warned && !current.exceeded) {
+            current = current.copy(warned = true)
+            emit(TYPE_WARNING)
+        }
+        if (exceeded && reminderEnabled && current.reminderDay != today) {
+            current = current.copy(reminderDay = today)
+            emit(TYPE_REMINDER)
+        }
+        return Pair(current, actions)
+    }
+
+    fun loadQuotaState(store: ContractStore): QuotaNotifyState {
+        if (!store.notifyStateFile.exists()) return QuotaNotifyState()
+        return try {
+            val doc = JSONObject(store.readText(store.notifyStateFile))
+            QuotaNotifyState(
+                key = doc.str("key"),
+                warned = doc.bool("warned", false),
+                exceeded = doc.bool("exceeded", false),
+                reminderDay = doc.str("reminder_day"),
+                summaryId = max(doc.u64("summary_id", 0L), 0L),
+            )
+        } catch (_: Exception) {
+            QuotaNotifyState()
+        }
+    }
+
+    fun saveQuotaState(store: ContractStore, state: QuotaNotifyState) {
+        try {
+            store.atomicWrite(
+                store.notifyStateFile,
+                JSONObject()
+                    .put("version", 1)
+                    .put("key", state.key)
+                    .put("warned", state.warned)
+                    .put("exceeded", state.exceeded)
+                    .put("reminder_day", state.reminderDay)
+                    .put("summary_id", state.summaryId),
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    // --------------------------------------------------- notifications
+
     private fun canNotify(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= 33) {
             return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
@@ -159,32 +402,153 @@ object Alerts {
         return true
     }
 
-    private fun postNotification(context: Context, title: String, body: String): Boolean {
-        if (!canNotify(context)) return false
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+    private fun ensureChannels(manager: NotificationManager) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val alerts = NotificationChannel(
+            CHANNEL_ID,
+            CHANNEL_NAME,
+            NotificationManager.IMPORTANCE_DEFAULT,
+        )
+        alerts.description = "Alertes de trafic de Network Monitor"
+        manager.createNotificationChannel(alerts)
+        val quota = NotificationChannel(
+            CHANNEL_QUOTA_ID,
+            CHANNEL_QUOTA_NAME,
+            NotificationManager.IMPORTANCE_DEFAULT,
+        )
+        quota.description = "Avertissements et dépassements de quota de données"
+        manager.createNotificationChannel(quota)
+        val status = NotificationChannel(
+            CHANNEL_STATUS_ID,
+            CHANNEL_STATUS_NAME,
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        status.description = "Résumé du trafic utilisé aujourd'hui"
+        status.setShowBadge(false)
+        manager.createNotificationChannel(status)
+    }
+
+    private fun newBuilder(context: Context, channelId: String): Notification.Builder =
         if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_DEFAULT,
-            )
-            channel.description = "Alertes de trafic de Network Monitor"
-            manager.createNotificationChannel(channel)
-        }
-        val builder = if (Build.VERSION.SDK_INT >= 26) {
-            Notification.Builder(context, CHANNEL_ID)
+            Notification.Builder(context, channelId)
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(context)
         }
-        val notification = builder
+
+    private fun quotaPendingIntent(context: Context): PendingIntent {
+        val intent = Intent().apply {
+            setClassName(context.packageName, "dev.dioxus.main.MainActivity")
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra("open", "quota")
+        }
+        return PendingIntent.getActivity(
+            context,
+            SUMMARY_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun addQuotaAction(builder: Notification.Builder, context: Context) {
+        val pending = quotaPendingIntent(context)
+        builder.setContentIntent(pending)
+        builder.addAction(
+            Notification.Action.Builder(
+                android.R.drawable.ic_menu_manage,
+                "Gérer",
+                pending,
+            ).build(),
+        )
+    }
+
+    private fun postNotification(context: Context, title: String, body: String): Boolean {
+        if (!canNotify(context)) return false
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        ensureChannels(manager)
+        val notification = newBuilder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setGroup(GROUP)
             .setAutoCancel(true)
             .build()
-        manager.notify(NOTIFICATION_ID, notification)
+        manager.notify(ALERT_ID, notification)
         return true
+    }
+
+    fun postQuotaAlert(context: Context, alert: QuotaAlert): Boolean {
+        if (!canNotify(context)) return false
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        ensureChannels(manager)
+        val id = when (alert.type) {
+            TYPE_WARNING -> WARNING_ID
+            TYPE_EXCEEDED -> EXCEEDED_ID
+            TYPE_REMINDER -> REMINDER_ID
+            else -> return false
+        }
+        val title = titleFor(alert.type)
+        val body = bodyFor(alert.type, alert.consumed, alert.bytes, alert.over, alert.percent)
+        val warning = alert.type == TYPE_WARNING
+        val builder = newBuilder(context, CHANNEL_QUOTA_ID)
+            .setSmallIcon(
+                if (warning) android.R.drawable.stat_sys_warning else android.R.drawable.stat_notify_error,
+            )
+            .setColor(if (warning) 0xFFFFA000.toInt() else 0xFFD32F2F.toInt())
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setGroup(GROUP)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_STATUS)
+        addQuotaAction(builder, context)
+        if (Build.VERSION.SDK_INT < 26) {
+            builder.setPriority(
+                if (alert.type == TYPE_EXCEEDED) Notification.PRIORITY_HIGH else Notification.PRIORITY_DEFAULT,
+            )
+        }
+        manager.notify(id, builder.build())
+        return true
+    }
+
+    fun updateSummary(
+        context: Context,
+        quota: QuotaSnapshot,
+        mobile: Long,
+        wifi: Long,
+        clock: String,
+    ): Boolean {
+        if (!canNotify(context)) return false
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        ensureChannels(manager)
+        val body = summaryBody(quota, mobile, wifi, clock)
+        val firstLine = body.lineSequence().firstOrNull() ?: SUMMARY_TITLE
+        val builder = newBuilder(context, CHANNEL_STATUS_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle(SUMMARY_TITLE)
+            .setContentText(firstLine)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setGroup(GROUP)
+            .setGroupSummary(true)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(false)
+        addQuotaAction(builder, context)
+        if (Build.VERSION.SDK_INT < 26) {
+            builder.setPriority(Notification.PRIORITY_LOW)
+        }
+        manager.notify(SUMMARY_ID, builder.build())
+        return true
+    }
+
+    fun clearQuotaAlerts(context: Context) {
+        try {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            manager.cancel(WARNING_ID)
+            manager.cancel(EXCEEDED_ID)
+            manager.cancel(REMINDER_ID)
+        } catch (_: Exception) {
+        }
     }
 
     fun notifyBestEffort(context: Context, title: String, body: String) {
@@ -197,7 +561,8 @@ object Alerts {
     fun testNotification(context: Context): JSONObject {
         return try {
             if (!canNotify(context)) {
-                JSONObject().put("ok", false).put("error", "permission de notification refusée")
+                Permissions.requestNotificationPermission()
+                JSONObject().put("ok", false).put("error", "permission de notification demandée")
             } else if (postNotification(context, "Network Monitor", "Les notifications fonctionnent.")) {
                 JSONObject().put("ok", true).put("error", "")
             } else {
@@ -248,6 +613,20 @@ object Alerts {
                     thresholdMbS = 0.0,
                     app = value.str("app", "?"),
                     bytes = value.u64("bytes"),
+                )
+                "quota_warning", "quota_exceeded", "quota_reminder" -> AlertEvent(
+                    day = day,
+                    timeHm = timeHm,
+                    timeMd = timeMd,
+                    type = type,
+                    downBps = 0L,
+                    upBps = 0L,
+                    thresholdMbS = 0.0,
+                    app = "",
+                    bytes = value.u64("bytes"),
+                    percent = value.u64("percent"),
+                    consumed = value.u64("consumed"),
+                    over = value.u64("over"),
                 )
                 else -> continue
             }

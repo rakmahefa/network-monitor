@@ -101,7 +101,14 @@ object AndroidActions {
                     .put("errors", jsonArrayOfStrings(listOf(parseError ?: "JSON invalide")))
                     .put("service", Alerts.serviceState())
             }
-            return Alerts.saveSettings(store, payload)
+            val result = Alerts.saveSettings(store, payload)
+            if (result.bool("ok", false) &&
+                store.loadConfig().obj("alerts")?.bool("enabled", true) == true &&
+                !Permissions.notificationGranted(context)
+            ) {
+                Permissions.requestNotificationPermission()
+            }
+            return result
         }
         if (hasFlag(args, "--test")) {
             return Alerts.testNotification(context)

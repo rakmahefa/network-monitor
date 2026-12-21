@@ -62,6 +62,7 @@ extern "Kotlin" {
     pub fn read_settings_json(this: &NetworkMonitorPlugin) -> String;
     pub fn execute_action_json(this: &NetworkMonitorPlugin, args_json: String) -> String;
     pub fn read_icon_json(this: &NetworkMonitorPlugin, name: String) -> String;
+    pub fn take_open_target_json(this: &NetworkMonitorPlugin) -> String;
 }
 ```
 
@@ -73,6 +74,7 @@ Correspondance JNI générée par la macro :
 | `read_settings_json` | `readSettingsJson()` | `()Ljava/lang/String;` |
 | `execute_action_json` | `executeActionJson(String)` | `(Ljava/lang/String;)Ljava/lang/String;` |
 | `read_icon_json` | `readIconJson(String)` | `(Ljava/lang/String;)Ljava/lang/String;` |
+| `take_open_target_json` | `takeOpenTargetJson()` | `()Ljava/lang/String;` |
 
 La macro lit le namespace dans `android/build.gradle.kts` (première ligne
 commençant par `namespace`) et l'utilise pour le nom JNI de la classe :
@@ -159,6 +161,7 @@ context.filesDir/
     ├── ssid.json
     ├── traffic.json
     ├── tracking.json
+    ├── notify-state.json
     └── quota.json
 ```
 

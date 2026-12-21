@@ -357,6 +357,23 @@ fn Nav(tab: String, alerts: usize, alert_tip: String, onpick: EventHandler<Strin
     }
 }
 
+/// Cible d'ouverture au démarrage (bureau) : `NETWORK_MONITOR_OPEN=quota`.
+fn initial_open_target() -> String {
+    std::env::var("NETWORK_MONITOR_OPEN").unwrap_or_default()
+}
+
+/// Cible d'ouverture transmise par une notification (Android).
+fn take_open_target() -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::take_open_target()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
 #[component]
 fn App() -> Element {
     use_hook(|| logfile::info("ui", "App monté"));
@@ -402,6 +419,7 @@ fn App() -> Element {
     let mut tracked_ok = use_signal(|| true);
     // Page « Volume de données » : formulaire du quota.
     let mut quota_open = use_signal(|| false);
+    let mut pending_quota_open = use_signal(|| initial_open_target().trim() == "quota");
     let mut quota_form = use_signal(quota::Settings::default);
     let mut quota_unit = use_signal(|| "Go".to_string());
     let mut quota_msg = use_signal(String::new);
@@ -423,11 +441,35 @@ fn App() -> Element {
         view_page.lock().unwrap().page = tab();
         data::refresh_now();
     });
+    // Ouvre la page Volume sur demande (variable d'environnement ou notification).
+    let quota_snap = snap;
+    use_effect(move || {
+        if !pending_quota_open() {
+            return;
+        }
+        let current = quota_snap();
+        if current.ifaces.is_empty()
+            && current.data_problem.is_empty()
+            && current.quota.period.is_empty()
+        {
+            return;
+        }
+        quota_form.set(quota::Settings::from_quota(&current.quota));
+        quota_unit.set("Go".to_string());
+        quota_msg.set(String::new());
+        quota_open.set(true);
+        pending_quota_open.set(false);
+    });
 
     use_future(move || {
         let shared = handle.snap.clone();
         async move {
             loop {
+                if let Some(target) = take_open_target() {
+                    if target == "quota" {
+                        pending_quota_open.set(true);
+                    }
+                }
                 let current = shared.lock().unwrap().clone();
                 // Avant la première collecte, interroger plus souvent pour
                 // afficher les données dès qu'elles sont prêtes.
@@ -2444,6 +2486,11 @@ fn App() -> Element {
                             "title": "Prévenir quand une nouvelle application se connecte",
                             onclick: move |_| { let mut form = alert_form(); form.notify_new_apps = !form.notify_new_apps; alert_form.set(form); },
                             if alert_form().notify_new_apps { "Nouvelles applis : oui" } else { "Nouvelles applis : non" }
+                        }
+                        button { class: if alert_form().quota_reminder { "chip on" } else { "chip" },
+                            "title": "Recevoir un rappel quotidien tant que le quota est dépassé",
+                            onclick: move |_| { let mut form = alert_form(); form.quota_reminder = !form.quota_reminder; alert_form.set(form); },
+                            if alert_form().quota_reminder { "Rappel quotidien : oui" } else { "Rappel quotidien : non" }
                         }
                         label { class: "field",
                             span { "Seuil de pic (Mo/s)" }

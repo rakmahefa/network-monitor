@@ -79,6 +79,15 @@ class NetworkMonitorPlugin(activity: Activity) {
     }
 
     @Synchronized
+    fun takeOpenTargetJson(): String {
+        return try {
+            JSONObject().put("open", OpenTarget.take()).toString()
+        } catch (_: Throwable) {
+            JSONObject().put("open", "").toString()
+        }
+    }
+
+    @Synchronized
     fun readIconJson(name: String): String {
         return try {
             collector.readIcon(name)

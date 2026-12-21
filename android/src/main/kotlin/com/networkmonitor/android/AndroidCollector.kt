@@ -94,6 +94,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var lastTrafficSaveMs = 0L
     private var lastHoursSaveMs = 0L
     private var lastQuotaSaveMs = 0L
+    private var lastSummaryMs = 0L
+    private var quotaNotifyState: QuotaNotifyState? = null
     private var lastSsidSaveMs = 0L
     private var lastDevicesWriteMs = 0L
 
@@ -1235,6 +1237,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             }
             lastQuotaSaveMs = nowElapsed
         }
+        evaluateQuotaNotifications(quotaDoc, model, settings, today, nowWall, nowElapsed)
 
         // 9. Débits en direct (battement de cœur).
         val liveDoc = buildLiveDoc(rates, appRates, state, activeNetwork, activeIface, nowWall)
@@ -1787,6 +1790,64 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         return doc
     }
 
+    private fun evaluateQuotaNotifications(
+        quotaDoc: JSONObject,
+        model: TrafficModel,
+        settings: JSONObject,
+        today: String,
+        nowWall: Long,
+        nowElapsed: Long,
+    ) {
+        val snapshot = QuotaSnapshot.fromDoc(quotaDoc)
+        val previous = quotaNotifyState ?: Alerts.loadQuotaState(store).also { quotaNotifyState = it }
+        val (next, actions) = Alerts.evaluateQuota(
+            snapshot,
+            previous,
+            today,
+            reminderEnabled = settings.bool("quota_reminder", true),
+            alertsEnabled = settings.bool("enabled", true),
+        )
+        if (previous.key.isNotEmpty() && previous.key != next.key) {
+            Alerts.clearQuotaAlerts(appContext)
+        }
+        if (next != previous) {
+            quotaNotifyState = next
+            Alerts.saveQuotaState(store, next)
+        }
+        var refreshSummary = actions.isNotEmpty()
+        val nowIso = Formatters.isoAt(nowWall)
+        for (action in actions) {
+            if (action.type == Alerts.TYPE_CLEAR) {
+                Alerts.clearQuotaAlerts(appContext)
+                refreshSummary = true
+                continue
+            }
+            try {
+                store.appendEvent(snapshot.toEvent(action.type, nowIso))
+            } catch (_: Throwable) {
+            }
+            Alerts.postQuotaAlert(appContext, action)
+            refreshSummary = true
+        }
+        if (refreshSummary || lastSummaryMs == 0L || nowElapsed - lastSummaryMs >= 60_000L) {
+            val (mobile, wifi) = todayNetworkTotals(model, today)
+            if (Alerts.updateSummary(appContext, snapshot, mobile, wifi, CalendarUtil.localClock(nowWall))) {
+                lastSummaryMs = nowElapsed
+            }
+        }
+    }
+
+    private fun todayNetworkTotals(model: TrafficModel, today: String): Pair<Long, Long> {
+        var mobile = 0L
+        var wifi = 0L
+        val cells = model.days[today] ?: return Pair(0L, 0L)
+        for (fact in cells.values) {
+            val total = fact.rx + fact.tx
+            if (fact.network == TrafficStore.NET_MOBILE) mobile += total else wifi += total
+        }
+        return Pair(mobile, wifi)
+    }
+
     private fun quotaFingerprint(settings: JSONObject): String =
         listOf("enabled", "bytes", "period", "start", "end", "interface")
             .joinToString("|") { settings.raw(it)?.toString() ?: "" }
@@ -2159,6 +2220,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 .put("spike_samples", 2L)
                 .put("cooldown_s", 300L)
                 .put("notify_new_apps", true)
+                .put("quota_reminder", true)
                 .put("min_app_bytes", 4096L))
             .put("tracking", Tracking.defaultView())
             .put("quota", Quota.emptyDoc())
