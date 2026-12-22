@@ -33,6 +33,9 @@ private data class Counters(
     val tx: Long,
 )
 
+// La vue « Mois » remonte au 1er du mois (jusqu'à 31 jours) : l'archive par
+// application garde deux jours de marge pour ne jamais purger ce 1er jour.
+private const val APP_DAYS_KEEP = 32
 private const val BUCKET_REFRESH_MS = 60_000L
 private const val BUCKET_MAX_RETRY_MS = 5L * 60L * 1000L
 private const val BUCKET_MARGIN_MS = 6L * 60L * 60L * 1000L
@@ -313,7 +316,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private fun pruneAppDays() {
         val days = appDays ?: return
         val keys = days.keysList().sorted().toMutableList()
-        while (keys.size > 30) {
+        while (keys.size > APP_DAYS_KEEP) {
             val oldest = keys.removeAt(0)
             days.remove(oldest)
         }

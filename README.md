@@ -62,7 +62,7 @@ temporaire puis `os.replace`).
 | Fichier | Contenu |
 | --- | --- |
 | `app-totals.json` | octets par application depuis le début du jour (schéma 2) |
-| `app-days.json` | archive par jour, 30 jours |
+| `app-days.json` | archive par jour, 32 jours (vue « Mois » de 31 jours + marge) |
 | `app-hours.json` | octets par application et par heure locale, 30 jours |
 | `ip-hours.json` | octets TCP observés par adresse distante et par heure |
 | `live-rate.json` | débits par interface et par application/réseau/interface, horodatés |
