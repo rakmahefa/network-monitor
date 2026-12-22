@@ -46,7 +46,12 @@ continu opt-in toutes les 60 s.
 3. Les valeurs `UNSUPPORTED` (`-1`) sont ignorées.
 
 Les interfaces loopback (`lo`) sont exclues. Les interfaces sont triées par
-nom. L'interface active est lue via `ConnectivityManager.getActiveNetwork()`
+nom. La base du jour (`base_rx`/`base_tx`) est recalée par `CounterBaseline` :
+un changement d'ensemble d'interfaces (VPN coupé, tethering débranché, repli
+`TrafficStats`) retire la contribution des interfaces disparues et ajoute celle
+des interfaces apparues, sans vider les totaux par application ; seul un
+compteur qui recule sur un ensemble inchangé est traité comme un vrai
+redémarrage (archivage de la journée puis base à zéro). L'interface active est lue via `ConnectivityManager.getActiveNetwork()`
 et `LinkProperties.getInterfaceName()` (API 21+), puis `NetworkCapabilities`
 pour distinguer Wi-Fi, cellulaire, VPN et autre.
 
