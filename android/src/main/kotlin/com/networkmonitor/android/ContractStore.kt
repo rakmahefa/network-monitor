@@ -12,6 +12,16 @@ sealed class ReadResult {
     data class Err(val message: String) : ReadResult()
 }
 
+/**
+ * Décide si un contrat dérivé doit être réécrit. Sans ce test, un contrat
+ * inchangé était remplacé (avec fsync) à chaque période de sauvegarde, même
+ * au repos complet.
+ */
+internal object ContractWriteGate {
+    fun shouldWrite(fileExists: Boolean, revision: Long, lastRevision: Long): Boolean =
+        !fileExists || revision != lastRevision
+}
+
 /** Chemins, lecture vérifiée et écriture atomique des contrats locaux. */
 class ContractStore(context: Context) {
     private val appContext = context.applicationContext
@@ -162,6 +172,11 @@ class ContractStore(context: Context) {
 
     fun atomicWrite(file: File, value: JSONObject) {
         atomicWriteText(file, value.toString(2) + "\n")
+    }
+
+    /** Comme [atomicWrite], sans indentation : pour les gros contrats machine. */
+    fun atomicWriteCompact(file: File, value: JSONObject) {
+        atomicWriteText(file, value.toString() + "\n")
     }
 
     @Synchronized
