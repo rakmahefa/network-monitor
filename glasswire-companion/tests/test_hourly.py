@@ -122,6 +122,26 @@ class HourlyStoreTests(unittest.TestCase):
         doc = json.loads(self.days_path.read_text(encoding="utf-8"))
         self.assertEqual(doc["days"]["2026-12-20"], {"firefox": {"rx": 100, "tx": 10}})
 
+    def test_app_days_archive_covers_a_31_day_month(self):
+        # Vue « Mois » : du 1er au 31, soit 31 jours. L'archive doit encore
+        # contenir le 1er quand le 31 est archivé.
+        days = [f"2026-12-{date:02}" for date in range(1, 32)]
+        for day in days:
+            self.store._archive(day, {"firefox": {"rx": 100, "tx": 10}})
+
+        doc = json.loads(self.days_path.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(doc["days"]), days)
+
+    def test_app_days_archive_stays_bounded(self):
+        start = datetime(2026, 1, 1)
+        for offset in range(40):
+            day = (start + timedelta(days=offset)).date().isoformat()
+            self.store._archive(day, {"firefox": {"rx": 1, "tx": 0}})
+
+        doc = json.loads(self.days_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(doc["days"]), store_mod.ARCHIVE_KEEP_DAYS)
+        self.assertNotIn("2026-01-01", doc["days"])
+
     def test_stale_totals_archived_twice_after_restart_are_not_doubled(self):
         # Minuit : `_roll` archive le jour mais `app-totals.json` n'est réécrit
         # qu'au bout de 5 s. Un redémarrage dans cette fenêtre relit encore le

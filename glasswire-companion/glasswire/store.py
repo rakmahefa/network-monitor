@@ -3,7 +3,7 @@
 Le démon d'alertes est le seul collecteur. Il tient :
 
 - `app-totals.json` : le compte du jour par application ;
-- `app-days.json`   : l'archive des jours passés (30 jours) ;
+- `app-days.json`   : l'archive des jours passés (32 jours) ;
 - `app-hours.json`  : les octets par application et par heure locale ;
 - `ip-hours.json`   : les octets TCP observés par adresse distante et par heure.
 
@@ -28,6 +28,11 @@ DAYS_FILE = cfg.STATE_DIR / "app-days.json"
 HOURS_FILE = cfg.STATE_DIR / "app-hours.json"
 IP_HOURS_FILE = cfg.STATE_DIR / "ip-hours.json"
 KEEP_DAYS = 30
+# La vue « Mois » remonte au 1er du mois : jusqu'à 31 jours à couvrir, alors que
+# `KEEP_DAYS` n'en garde que 30. L'archive par application garde donc deux jours
+# de marge (`ARCHIVE_KEEP_DAYS >= 31`), sinon le 1er jour d'un mois de 31 jours
+# est purgé au moment même où il devrait s'afficher.
+ARCHIVE_KEEP_DAYS = 32
 MAX_IPS_PER_HOUR = 512
 HOURS_SAVE_SECONDS = 60.0
 TOTALS_SAVE_SECONDS = 5.0
@@ -47,9 +52,9 @@ def local_parts(moment=None):
     return moment.strftime("%Y-%m-%d"), moment.hour
 
 
-def _prune(days):
-    """Garde les `KEEP_DAYS` derniers jours, triés comme des dates ISO."""
-    for old in sorted(days)[:-KEEP_DAYS]:
+def _prune(days, keep=KEEP_DAYS):
+    """Garde les `keep` derniers jours, triés comme des dates ISO."""
+    for old in sorted(days)[:-keep]:
         days.pop(old, None)
     return days
 
@@ -330,7 +335,7 @@ class Store:
                 target[name] = {"rx": rx, "tx": tx}
         if target:
             days[day] = target
-        _prune(days)
+        _prune(days, ARCHIVE_KEEP_DAYS)
         contract.atomic_write(DAYS_FILE, doc)
 
 

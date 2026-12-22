@@ -863,6 +863,10 @@ fn calendar_window(today: &str, period: i64) -> Vec<String> {
 ///
 /// Jour : aujourd'hui ; semaine : lundi → aujourd'hui ; mois : 1er du mois →
 /// aujourd'hui. Le mode « Mois » reste porté par `apps_period = 30`.
+///
+/// La fenêtre peut donc faire 31 jours : la rétention de `app-days.json` doit
+/// rester supérieure ou égale à 31 (`ARCHIVE_KEEP_DAYS` de `store.py`, côté
+/// compagnon, et `APP_DAYS_KEEP` côté Android).
 fn period_window(today: &str, period: i64) -> Vec<String> {
     let Some(base) = parse_day(today) else {
         return Vec::new();
@@ -2075,6 +2079,33 @@ mod tests {
         assert_eq!(month.last().unwrap(), "2026-12-01");
         // La fenêtre glissante reste disponible pour « hier ».
         assert_eq!(calendar_window("2026-12-13", 7).len(), 7);
+    }
+
+    #[test]
+    fn month_window_reconciles_with_a_32_day_archive() {
+        // Un mois de 31 jours entièrement archivé (rétention de `app-days.json`).
+        let mut archive = Archive::new();
+        let mut uses = Vec::new();
+        for date in 1..=31 {
+            let day = format!("2026-12-{date:02}");
+            archive.extend(archive_with(&day, "firefox", 100, 10));
+            uses.push(day_use(&day, 150, 10));
+        }
+        let aggregate = aggregate_period(
+            "2026-12-31",
+            30,
+            &archive,
+            &uses,
+            &[],
+            (0, 0),
+            (0, 0),
+            true,
+        );
+        // Le 1er du mois n'est plus perdu : la fenêtre est couverte en entier.
+        assert_eq!(aggregate.covered, 31);
+        assert_eq!(aggregate.apps.get("firefox"), Some(&(3100, 310)));
+        let listed: u64 = aggregate.apps.values().map(|(rx, tx)| rx + tx).sum();
+        assert_eq!(listed + aggregate.other_rx + aggregate.other_tx, 31 * 160);
     }
 
     #[test]
