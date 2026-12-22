@@ -1,7 +1,10 @@
 # Intégration continue Android
 
 Le portage Android est compilé uniquement dans GitHub Actions. La machine de
-développement locale n'installe ni SDK Android, ni NDK, ni Gradle.
+développement locale n'installe ni SDK Android, ni NDK, ni Gradle Android.
+Le wrapper Gradle (`gradlew`, Gradle 8.7) et le projet racine
+(`settings.gradle.kts`, plugins AGP 8.5.2 et Kotlin 2.0.20) sont versionnés
+pour exécuter les tests JVM du module `:android`.
 
 ## Job `android`
 
@@ -15,6 +18,7 @@ Le job est ajouté dans `.github/workflows/ci.yml`, sur `ubuntu-24.04`.
 | SDK Android | `android-actions/setup-android@v3` |
 | Plateforme | `platforms;android-34`, `build-tools;34.0.0`, `platform-tools` |
 | NDK | `ndk;28.2.13676358` (exporté via `ANDROID_NDK_HOME`) |
+| Gradle | wrapper versionné `./gradlew` (8.7) |
 | Rust | stable (`rustup toolchain install stable`, `rustup default stable`) |
 | Cibles Rust | `aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android` |
 | `cargo-ndk` | `cargo install cargo-ndk --locked` |
@@ -45,7 +49,17 @@ GRADLE_OPTS=-Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal
    `gradle-${{ runner.os }}-${{ hashFiles('network-monitor-ui/Cargo.lock', 'android/build.gradle.kts') }}`,
    chemins `~/.gradle/caches/modules-2`, `~/.gradle/caches/jars-9`,
    `~/.gradle/wrapper`). Il évite de retélécharger Maven Central à chaque run.
-8. Construction de l'APK release pour arm64, avec réessai borné (3 tentatives)
+8. Tests JVM du module Android, exécutés avant la construction de l'APK ; un
+   échec fait échouer le job `android` :
+
+```bash
+./gradlew :android:test --no-daemon
+```
+
+   Le projet racine (`settings.gradle.kts`) inclut `:android` et fixe AGP
+   8.5.2 et Kotlin 2.0.20 ; le wrapper télécharge Gradle 8.7.
+
+9. Construction de l'APK release pour arm64, avec réessai borné (3 tentatives)
    pour absorber les `429`/timeouts transitoires du dépôt Maven :
 
 ```bash
@@ -75,7 +89,7 @@ refuse ensuite de s'installer sur un téléphone ARM. L'APK est écrit dans
 `target/dx/network-monitor/release/android/app/app/build/outputs/apk/debug/app-debug.apk`
 (un dossier `app` dans le dossier `app` du projet Gradle généré).
 
-9. Publication de l'artefact :
+10. Publication de l'artefact :
 
 ```yaml
 - uses: actions/upload-artifact@v4
@@ -95,6 +109,8 @@ refuse ensuite de s'installer sur un téléphone ARM. L'APK est écrit dans
 - `android/build.gradle.kts` porte la ligne
   `namespace = "com.networkmonitor.android"` (lue par la macro
   `manganis::ffi` à la compilation Rust).
+- `settings.gradle.kts`, `gradlew`, `gradlew.bat` et `gradle/wrapper/` sont
+  versionnés pour lancer `./gradlew :android:test` depuis la racine.
 - Le module Kotlin ne déclare aucune dépendance AndroidX supplémentaire et
   compile avec `compileSdk = 34`, `minSdk = 24`, `targetSdk = 34` et Java 17.
 
@@ -124,5 +140,7 @@ cd glasswire-companion && python3 -m unittest discover -s tests
 ```
 
 Le module Kotlin peut aussi être compilé de contrôle avec `kotlinc` 2.0.20
-contre `android-34` (sans Gradle) ; l'assemblage de l'APK avec Gradle et le
-NDK r28 reste fait dans la CI, ce qui est l'objectif du job `android`.
+contre `android-34` (sans Gradle). Avec le SDK Android et un JDK 17, les tests
+JVM du module s'exécutent directement avec `./gradlew :android:test` ;
+l'assemblage de l'APK avec Gradle et le NDK r28 reste fait dans la CI, ce qui
+est l'objectif du job `android`.

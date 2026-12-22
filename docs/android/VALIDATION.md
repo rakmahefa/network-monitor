@@ -45,8 +45,10 @@ adb shell appops set com.networkmonitor.app GET_USAGE_STATS ignore
 
 ## Vérifications locales exécutées
 
-- `AppBucketsTest` et `AppsStatusTest` : 17 tests JUnit, exécutés avec
-  `kotlinc`/JUnit contre `android-36` (API compatible avec `compileSdk 34`).
+- `AppBucketsTest`, `AppsStatusTest`, `TrafficReconciliationTest` et les autres
+  tests JUnit du module : exécutés avec `./gradlew :android:test` (et aussi
+  avec `kotlinc`/JUnit contre `android-36`, API compatible avec
+  `compileSdk 34`).
 - Compilation Kotlin de contrôle de tout `android/src/main/kotlin`.
 - `cargo test --locked` et `cargo clippy --locked --all-targets -- -D warnings`
   sur `network-monitor-ui`.

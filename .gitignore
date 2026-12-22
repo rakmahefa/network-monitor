@@ -11,3 +11,8 @@ known_apps.json
 
 # Rust
 network-monitor-ui/target/
+
+# Gradle (tests JVM Android)
+.gradle/
+android/build/
+build/

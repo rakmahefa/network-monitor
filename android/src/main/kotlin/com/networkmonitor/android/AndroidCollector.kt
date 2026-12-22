@@ -1121,28 +1121,31 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         // Une interface ignorée ou un point d'accès de partage n'alimente pas les
         // octets par application, comme le fait le compagnon sous Linux.
         val activeIfaceExcluded =
-            activeIface.isNotEmpty() && (activeIface in ignoreInterfaces || activeIface in sharingSet)
+            TrafficReconciliation.isActiveIfaceExcluded(activeIface, ignoreInterfaces, sharingSet)
 
         for ((name, delta) in appDeltas) {
             val total = delta.first + delta.second
             if (total <= 0L) continue
-            if (!activeIfaceExcluded) {
-                if (!bucketActive) {
-                    model.add(name, activeNetwork, activeIface, delta.first, delta.second, nowWall)
-                    val previous = totalsApps[name] ?: Pair(0L, 0L)
-                    totalsApps[name] = Pair(previous.first + delta.first, previous.second + delta.second)
-                    totalsSource = "trafficstats"
-                    totalsDirty = true
-                    val hourApps = hoursModel.getOrPut(dayKey) { HashMap() }.getOrPut(hour) { HashMap() }
-                    val hourPrevious = hourApps[name] ?: Pair(0L, 0L)
-                    hourApps[name] = Pair(hourPrevious.first + delta.first, hourPrevious.second + delta.second)
-                }
-                val prevBudget = appBytesByNetIface[Pair(activeNetwork, activeIface)] ?: Pair(0L, 0L)
-                appBytesByNetIface[Pair(activeNetwork, activeIface)] =
-                    Pair(prevBudget.first + delta.first, prevBudget.second + delta.second)
-                if (elapsed > 0.0) {
-                    appRates[name] = Pair(delta.first / elapsed, delta.second / elapsed)
-                }
+            if (TrafficReconciliation.accumulateAppDelta(
+                    name = name,
+                    delta = delta,
+                    activeNetwork = activeNetwork,
+                    activeIface = activeIface,
+                    activeIfaceExcluded = activeIfaceExcluded,
+                    bucketActive = bucketActive,
+                    model = model,
+                    totalsApps = totalsApps,
+                    dayKey = dayKey,
+                    hour = hour,
+                    hoursModel = hoursModel,
+                    appBytesByNetIface = appBytesByNetIface,
+                    appRates = appRates,
+                    elapsed = elapsed,
+                    nowWall = nowWall,
+                )
+            ) {
+                totalsSource = "trafficstats"
+                totalsDirty = true
             }
             if (name !in excluded) {
                 if (known.obj(name) == null) {
@@ -1197,19 +1200,18 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         // 4. Reste par interface, puis cellules « Non attribué ».
         if (!bucketActive) {
             for ((name, delta) in deltaBytes) {
-                if (name in sharingSet || name in ignoreInterfaces) continue
-                if (delta.first + delta.second == 0L) continue
-                val network = if (name == activeIface) {
-                    activeNetwork
-                } else {
-                    NetworkUtil.labelFor(name, state)
-                }
-                val budget = appBytesByNetIface[Pair(network, name)] ?: Pair(0L, 0L)
-                val restRx = delta.first - min(delta.first, budget.first)
-                val restTx = delta.second - min(delta.second, budget.second)
-                if (restRx + restTx > 0L) {
-                    model.add(TrafficStore.APP_OTHER, network, name, restRx, restTx, nowWall)
-                }
+                TrafficReconciliation.reconcileRestByInterface(
+                    iface = name,
+                    delta = delta,
+                    activeIface = activeIface,
+                    activeNetwork = activeNetwork,
+                    ignoreInterfaces = ignoreInterfaces,
+                    sharingSet = sharingSet,
+                    appBytesByNetIface = appBytesByNetIface,
+                    model = model,
+                    nowWall = nowWall,
+                    networkLabel = { NetworkUtil.labelFor(it, state) },
+                )
             }
         }
 

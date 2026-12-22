@@ -1,0 +1,217 @@
+package com.networkmonitor.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TrafficReconciliationTest {
+    private val dayKey = "2026-12-22"
+    private val hour = 10
+    private val nowWall = CalendarUtil.localDayStart(dayKey)!! + hour * 3_600_000L
+
+    private fun emptyHours() =
+        HashMap<String, MutableMap<Int, MutableMap<String, Pair<Long, Long>>>>()
+
+    private fun runAppDelta(
+        activeIface: String,
+        ignoreInterfaces: Set<String> = emptySet(),
+        sharingSet: Set<String> = emptySet(),
+        bucketActive: Boolean = false,
+        delta: Pair<Long, Long> = Pair(1_000L, 400L),
+        elapsed: Double = 2.0,
+    ): AppResult {
+        val model = TrafficModel()
+        val totalsApps = LinkedHashMap<String, Pair<Long, Long>>()
+        val hoursModel = emptyHours()
+        val appBytesByNetIface = HashMap<Pair<String, String>, Pair<Long, Long>>()
+        val appRates = LinkedHashMap<String, Pair<Double, Double>>()
+        val excluded = TrafficReconciliation.isActiveIfaceExcluded(
+            activeIface,
+            ignoreInterfaces,
+            sharingSet,
+        )
+        val totalsUpdated = TrafficReconciliation.accumulateAppDelta(
+            name = "Firefox",
+            delta = delta,
+            activeNetwork = "Maison",
+            activeIface = activeIface,
+            activeIfaceExcluded = excluded,
+            bucketActive = bucketActive,
+            model = model,
+            totalsApps = totalsApps,
+            dayKey = dayKey,
+            hour = hour,
+            hoursModel = hoursModel,
+            appBytesByNetIface = appBytesByNetIface,
+            appRates = appRates,
+            elapsed = elapsed,
+            nowWall = nowWall,
+        )
+        return AppResult(
+            model = model,
+            totalsApps = totalsApps,
+            hoursModel = hoursModel,
+            appBytesByNetIface = appBytesByNetIface,
+            appRates = appRates,
+            totalsUpdated = totalsUpdated,
+            activeIfaceExcluded = excluded,
+        )
+    }
+
+    private data class AppResult(
+        val model: TrafficModel,
+        val totalsApps: Map<String, Pair<Long, Long>>,
+        val hoursModel: Map<String, Map<Int, Map<String, Pair<Long, Long>>>>,
+        val appBytesByNetIface: Map<Pair<String, String>, Pair<Long, Long>>,
+        val appRates: Map<String, Pair<Double, Double>>,
+        val totalsUpdated: Boolean,
+        val activeIfaceExcluded: Boolean,
+    )
+
+    @Test
+    fun activeIfaceExcludedDetectsIgnoredAndSharingInterfaces() {
+        assertTrue(TrafficReconciliation.isActiveIfaceExcluded("rmnet_data0", setOf("rmnet_data0"), emptySet()))
+        assertTrue(TrafficReconciliation.isActiveIfaceExcluded("swlan0", emptySet(), setOf("swlan0")))
+        assertFalse(TrafficReconciliation.isActiveIfaceExcluded("wlan0", setOf("rmnet_data0"), setOf("swlan0")))
+        assertFalse(TrafficReconciliation.isActiveIfaceExcluded("", setOf(""), setOf("")))
+    }
+
+    @Test
+    fun ignoredActiveInterfaceDoesNotFeedAppAggregates() {
+        val result = runAppDelta(
+            activeIface = "rmnet_data0",
+            ignoreInterfaces = setOf("rmnet_data0"),
+        )
+
+        assertTrue(result.activeIfaceExcluded)
+        assertFalse(result.totalsUpdated)
+        assertTrue(result.model.days.isEmpty())
+        assertTrue(result.model.hours.isEmpty())
+        assertTrue(result.totalsApps.isEmpty())
+        assertTrue(result.hoursModel.isEmpty())
+        assertTrue(result.appBytesByNetIface.isEmpty())
+        assertTrue(result.appRates.isEmpty())
+    }
+
+    @Test
+    fun sharingActiveInterfaceDoesNotFeedAppAggregates() {
+        val result = runAppDelta(
+            activeIface = "swlan0",
+            sharingSet = setOf("swlan0"),
+        )
+
+        assertTrue(result.activeIfaceExcluded)
+        assertFalse(result.totalsUpdated)
+        assertTrue(result.model.days.isEmpty())
+        assertTrue(result.model.hours.isEmpty())
+        assertTrue(result.totalsApps.isEmpty())
+        assertTrue(result.hoursModel.isEmpty())
+        assertTrue(result.appBytesByNetIface.isEmpty())
+        assertTrue(result.appRates.isEmpty())
+    }
+
+    @Test
+    fun activeInterfaceFeedsAllAppAggregates() {
+        val result = runAppDelta(activeIface = "wlan0")
+
+        assertFalse(result.activeIfaceExcluded)
+        assertTrue(result.totalsUpdated)
+        assertTrue(result.model.days.isNotEmpty())
+        assertTrue(result.model.hours.isNotEmpty())
+        assertEquals(Pair(1_000L, 400L), result.totalsApps["Firefox"])
+        assertEquals(
+            Pair(1_000L, 400L),
+            result.hoursModel[dayKey]?.get(hour)?.get("Firefox"),
+        )
+        assertEquals(
+            Pair(1_000L, 400L),
+            result.appBytesByNetIface[Pair("Maison", "wlan0")],
+        )
+        assertEquals(Pair(500.0, 200.0), result.appRates["Firefox"])
+    }
+
+    @Test
+    fun bucketCacheStillFeedsBudgetAndRatesWithoutTrafficStatsTotals() {
+        val result = runAppDelta(
+            activeIface = "wlan0",
+            bucketActive = true,
+        )
+
+        assertFalse(result.totalsUpdated)
+        assertTrue(result.model.days.isEmpty())
+        assertTrue(result.model.hours.isEmpty())
+        assertTrue(result.totalsApps.isEmpty())
+        assertTrue(result.hoursModel.isEmpty())
+        assertEquals(
+            Pair(1_000L, 400L),
+            result.appBytesByNetIface[Pair("Maison", "wlan0")],
+        )
+        assertEquals(Pair(500.0, 200.0), result.appRates["Firefox"])
+    }
+
+    @Test
+    fun restLoopSkipsIgnoredAndSharingInterfaces() {
+        val ignored = restResult("rmnet_data0", ignoreInterfaces = setOf("rmnet_data0"))
+        assertFalse(ignored.added)
+        assertTrue(ignored.model.days.isEmpty())
+        assertEquals(0, ignored.labelCalls)
+
+        val sharing = restResult("swlan0", sharingSet = setOf("swlan0"))
+        assertFalse(sharing.added)
+        assertTrue(sharing.model.days.isEmpty())
+        assertEquals(0, sharing.labelCalls)
+    }
+
+    @Test
+    fun restLoopAddsRemainderAfterAppBudget() {
+        val model = TrafficModel()
+        val result = restResult(
+            "rmnet_data0",
+            delta = Pair(1_000L, 400L),
+            appBytesByNetIface = mapOf(Pair("Données mobiles", "rmnet_data0") to Pair(600L, 100L)),
+            model = model,
+        )
+
+        assertTrue(result.added)
+        val facts = result.model.days.values.flatMap { it.values }.map { it.toPair() }
+        assertEquals(listOf(Triple(TrafficStore.APP_OTHER, "Données mobiles", "rmnet_data0") to Pair(400L, 300L)), facts)
+        assertEquals(0, result.labelCalls)
+    }
+
+    private fun TrafficFact.toPair() =
+        Triple(app, network, iface) to Pair(rx, tx)
+
+    private data class RestResult(
+        val added: Boolean,
+        val model: TrafficModel,
+        val labelCalls: Int,
+    )
+
+    private fun restResult(
+        iface: String,
+        delta: Pair<Long, Long> = Pair(1_000L, 400L),
+        ignoreInterfaces: Set<String> = emptySet(),
+        sharingSet: Set<String> = emptySet(),
+        appBytesByNetIface: Map<Pair<String, String>, Pair<Long, Long>> = emptyMap(),
+        model: TrafficModel = TrafficModel(),
+    ): RestResult {
+        var labelCalls = 0
+        val added = TrafficReconciliation.reconcileRestByInterface(
+            iface = iface,
+            delta = delta,
+            activeIface = iface,
+            activeNetwork = "Données mobiles",
+            ignoreInterfaces = ignoreInterfaces,
+            sharingSet = sharingSet,
+            appBytesByNetIface = appBytesByNetIface,
+            model = model,
+            nowWall = nowWall,
+            networkLabel = {
+                labelCalls += 1
+                "Autre"
+            },
+        )
+        return RestResult(added, model, labelCalls)
+    }
+}

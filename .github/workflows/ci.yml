@@ -211,6 +211,13 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('network-monitor-ui/Cargo.lock', 'android/build.gradle.kts') }}
           restore-keys: gradle-${{ runner.os }}-
 
+      - name: Tests JVM Android
+        env:
+          GRADLE_OPTS: >-
+            -Dorg.gradle.internal.repository.max.retries=5
+            -Dorg.gradle.internal.repository.initial.backoff=1000
+        run: ./gradlew :android:test --no-daemon
+
       - name: Construction de l'APK release (arm64)
         working-directory: network-monitor-ui
         env:
