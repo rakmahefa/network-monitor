@@ -953,8 +953,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         } else 0.0
         val rates = HashMap<String, Pair<Double, Double>>()
         val deltaBytes = HashMap<String, Pair<Long, Long>>()
-        if (lastCounters != null && elapsed > 0.0) {
-            val previous = lastCounters!!
+        val previousCounters = lastCounters
+        if (previousCounters != null && elapsed > 0.0) {
+            val previous = previousCounters
             for ((name, value) in counters) {
                 val prev = previous[name] ?: continue
                 val deltaRx = max(value.first - prev.first, 0L)
@@ -1023,7 +1024,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val sharingTodayTotal = sharingTodayRx + sharingTodayTx
 
         // 2. Base du jour et bascule de journée.
-        if (totalsDay != today) {
+        val daySwitched = totalsDay != today
+        if (daySwitched) {
             if (totalsDay.isNotEmpty()) {
                 val apps = JSONObject()
                 for ((name, value) in totalsApps) {
@@ -1039,14 +1041,27 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             baseTx = -1L
             totalsDirty = true
         }
-        if (baseRx < 0L || baseTx < 0L) {
+        val baseMissing = baseRx < 0L || baseTx < 0L
+        if (baseMissing) {
             baseRx = deviceRx
             baseTx = deviceTx
             if (totalsSince.isEmpty()) totalsSince = CalendarUtil.localClock(nowWall)
             totalsDirty = true
         }
-        if (deviceRx < baseRx || deviceTx < baseTx) {
-            // Compteurs réinitialisés (redémarrage) : on repart de zéro.
+        val baseline = if (daySwitched || baseMissing) {
+            CounterBaseline.NONE
+        } else {
+            CounterBaseline.decide(previousCounters, counters)
+        }
+        if (baseline.reset) {
+            // Vrai redémarrage : on archive la journée avant de repartir de zéro.
+            if (totalsApps.isNotEmpty()) {
+                val apps = JSONObject()
+                for ((name, value) in totalsApps) {
+                    apps.put(name, JSONObject().put("rx", value.first).put("tx", value.second))
+                }
+                archiveDay(today, apps)
+            }
             totalsApps = LinkedHashMap()
             totalsSource = ""
             synchronized(bucketLock) {
@@ -1063,6 +1078,12 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             baseRx = 0L
             baseTx = 0L
             totalsSince = CalendarUtil.localClock(nowWall)
+            totalsDirty = true
+        } else if (baseline.adjust) {
+            // Interface disparue ou apparue (VPN, tethering, repli TrafficStats) :
+            // on recale la base sans perdre les totaux par application du jour.
+            baseRx = max(baseRx - baseline.removedRx + baseline.addedRx, 0L)
+            baseTx = max(baseTx - baseline.removedTx + baseline.addedTx, 0L)
             totalsDirty = true
         }
 
