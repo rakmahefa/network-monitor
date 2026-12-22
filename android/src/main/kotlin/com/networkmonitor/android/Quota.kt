@@ -238,7 +238,7 @@ object Quota {
         val settings = settingsFromConfig(config)
         val doc = compute(traffic, settings, today, Sharing.knownInterfaces(store))
         try {
-            store.atomicWrite(store.quotaFile, doc)
+            store.atomicWriteCompact(store.quotaFile, doc)
         } catch (_: Exception) {
         }
         return doc

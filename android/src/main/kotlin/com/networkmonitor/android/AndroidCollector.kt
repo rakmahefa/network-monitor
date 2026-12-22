@@ -92,6 +92,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var lastUidCounters: Map<Int, Pair<Long, Long>>? = null
     private var lastSampleElapsedMs = 0L
     private var lastTrafficSaveMs = 0L
+    private var lastTrafficRevision = -1L
     private var lastHoursSaveMs = 0L
     private var lastQuotaSaveMs = 0L
     private var lastSummaryMs = 0L
@@ -174,6 +175,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             val model = TrafficModel()
             model.load(loaded)
             trafficModel = model
+            // Le fichier reflète déjà ce modèle : rien à réécrire tant que rien ne bouge.
+            lastTrafficRevision = model.revision
         }
         if (appHours == null) {
             appHours = loadAppHours()
@@ -208,7 +211,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         if (!store.trafficFile.exists()) {
             try {
                 val model = trafficModel ?: TrafficModel()
-                store.atomicWrite(store.trafficFile, model.toJsonObject(today))
+                store.atomicWriteCompact(store.trafficFile, model.toJsonObject(today))
+                lastTrafficRevision = model.revision
                 lastTrafficSaveMs = nowElapsed
             } catch (_: Throwable) {
             }
@@ -277,7 +281,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("base_rx", max(baseRx, 0L))
             .put("base_tx", max(baseTx, 0L))
         try {
-            store.atomicWrite(store.appTotalsFile, doc)
+            store.atomicWriteCompact(store.appTotalsFile, doc)
             totalsDirty = false
         } catch (_: Throwable) {
         }
@@ -397,7 +401,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             if (hoursOut.length() > 0) daysOut.put(day, hoursOut)
         }
         try {
-            store.atomicWrite(
+            store.atomicWriteCompact(
                 store.appHoursFile,
                 JSONObject()
                     .put("version", 1)
@@ -1255,9 +1259,13 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             lastHoursSaveMs = nowElapsed
         }
         if (lastTrafficSaveMs == 0L || nowElapsed - lastTrafficSaveMs >= 30_000L) {
-            try {
-                store.atomicWrite(store.trafficFile, model.toJsonObject(today))
-            } catch (_: Throwable) {
+            val exists = store.trafficFile.exists()
+            if (ContractWriteGate.shouldWrite(exists, model.revision, lastTrafficRevision)) {
+                try {
+                    store.atomicWriteCompact(store.trafficFile, model.toJsonObject(today))
+                    lastTrafficRevision = model.revision
+                } catch (_: Throwable) {
+                }
             }
             lastTrafficSaveMs = nowElapsed
         }
@@ -1287,7 +1295,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         if (lastSsidSaveMs == 0L || nowElapsed - lastSsidSaveMs >= 30_000L || !store.ssidFile.exists()) {
             try {
                 ssidDoc.put("ts", Formatters.nowIso())
-                store.atomicWrite(store.ssidFile, ssidDoc)
+                store.atomicWriteCompact(store.ssidFile, ssidDoc)
             } catch (_: Throwable) {
             }
             lastSsidSaveMs = nowElapsed
@@ -1299,7 +1307,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         if (lastQuotaSaveMs == 0L || nowElapsed - lastQuotaSaveMs >= 30_000L || !store.quotaFile.exists()) {
             try {
                 quotaDoc.put("ts", Formatters.nowIso())
-                store.atomicWrite(store.quotaFile, quotaDoc)
+                store.atomicWriteCompact(store.quotaFile, quotaDoc)
             } catch (_: Throwable) {
             }
             lastQuotaSaveMs = nowElapsed
