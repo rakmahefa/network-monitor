@@ -67,6 +67,22 @@ ESTAB 0 0 10.0.0.20:40001 203.0.113.11:443 users:(\"firefox\",pid=1,fd=4) ino:11
 
 
 class MobileSummaryTotalsTests(unittest.TestCase):
+    def test_ignored_and_sharing_interfaces_are_dropped_from_app_cells(self):
+        app_by_interface = {
+            ("firefox", "wlan0"): (100, 10),
+            ("firefox", "tun0"): (900, 90),
+            ("firefox", "ap0"): (500, 50),
+        }
+        cells = alertd.app_cells_by_interface(
+            app_by_interface,
+            ssid="Maison 5G",
+            ssid_interface="wlan0",
+            wireless=["wlan0"],
+            include_unknown=True,
+            ignore=("tun0", "ap0"),
+        )
+        self.assertEqual(cells, {("firefox", "Maison 5G", "wlan0"): (100, 10)})
+
     def test_today_totals_separate_mobile_from_other_networks(self):
         doc = {
             "days": {
@@ -140,6 +156,54 @@ class DeferredWriteTests(unittest.TestCase):
                 daemon._writer.close()
         self.assertEqual(fake.added, [("firefox", 100, 10)])
         self.assertEqual(fake.ips, [("203.0.113.5", 10, 1)])
+
+    def test_on_window_drops_ignored_and_sharing_interfaces(self):
+        fake = _RecordingStore()
+        with (
+            mock.patch.object(alertd, "Store", return_value=fake),
+            mock.patch.object(alertd.prefs, "publish_tracking"),
+            mock.patch.object(alertd.prefs, "publish_quota"),
+            mock.patch.object(alertd.lan, "current_ssid", return_value=("Maison 5G", "wlan0")),
+            mock.patch.object(alertd.lan, "wireless_interfaces", return_value=["wlan0"]),
+            mock.patch.object(alertd.lan, "interface_addresses", return_value={}),
+        ):
+            daemon = alertd.AlertDaemon(
+                dry_run=True, overrides={"ignore_interfaces": ["lo", "tun0"]}
+            )
+            try:
+                with mock.patch.object(
+                    daemon._sharing_tracker, "exclude_interfaces", return_value=("ap0",)
+                ):
+                    daemon.on_window(
+                        {"firefox": (1500, 150), "code": (20, 2)},
+                        {},
+                        {
+                            ("firefox", "wlan0"): (100, 10),
+                            ("firefox", "tun0"): (900, 90),
+                            ("firefox", "ap0"): (500, 50),
+                            ("code", "eth0"): (20, 2),
+                        },
+                        1.0,
+                    )
+                # Les cellules retenues sont lues avant la remise à zéro du tick.
+                self.assertEqual(
+                    daemon._app_pending,
+                    {
+                        ("firefox", "Maison 5G", "wlan0"): [100, 10],
+                        ("code", "Hors Wi-Fi", "eth0"): [20, 2],
+                    },
+                )
+                self.assertEqual(
+                    daemon._app_live_pending,
+                    {
+                        ("firefox", "Maison 5G", "wlan0"): [100, 10],
+                        ("code", "Hors Wi-Fi", "eth0"): [20, 2],
+                    },
+                )
+            finally:
+                daemon._writer.close()
+        # app-totals.json ne compte pas les octets des interfaces exclues.
+        self.assertEqual(fake.added, [("firefox", 100, 10), ("code", 20, 2)])
 
     def test_store_save_writer_runs_off_caller_thread(self):
         with tempfile.TemporaryDirectory() as temp:

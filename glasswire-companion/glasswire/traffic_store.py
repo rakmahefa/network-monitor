@@ -322,6 +322,7 @@ class TrafficTracker:
         moment = time.time() if moment is None else moment
 
         # 1. Octets par application, déjà attribués à un réseau et une interface.
+        excluded = set(exclude_interfaces or ())
         app_total = {}
         for key, pair in (apps or {}).items():
             try:
@@ -331,6 +332,8 @@ class TrafficTracker:
                 continue
             if rx < 0 or tx < 0 or rx + tx == 0:
                 continue
+            if iface and iface in excluded:
+                continue
             slot = app_total.setdefault((network, iface), [0, 0])
             slot[0] += rx
             slot[1] += tx
@@ -339,7 +342,6 @@ class TrafficTracker:
         # 2. Octets par interface : le réseau vient de l'interface, moins les
         #    octets déjà comptés pour les applications de ce même réseau.
         groups = {}
-        excluded = set(exclude_interfaces or ())
         if elapsed and elapsed > 0 and isinstance(rates, dict):
             for name, pair in rates.items():
                 if name in excluded:

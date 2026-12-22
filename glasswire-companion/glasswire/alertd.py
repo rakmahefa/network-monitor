@@ -21,9 +21,12 @@ SSID_SECONDS = 10.0
 ADDRESS_SECONDS = 60.0
 
 
-def app_cells_by_interface(apps, ssid="", ssid_interface="", wireless=(), include_unknown=False):
+def app_cells_by_interface(
+    apps, ssid="", ssid_interface="", wireless=(), include_unknown=False, ignore=()
+):
     """Associe les octets d'une application à l'interface de sa socket TCP."""
     cells = {}
+    excluded = set(ignore or ())
     for key, pair in (apps or {}).items():
         try:
             name, interface = key
@@ -33,6 +36,8 @@ def app_cells_by_interface(apps, ssid="", ssid_interface="", wireless=(), includ
         if not name or rx < 0 or tx < 0 or rx + tx == 0:
             continue
         if interface:
+            if interface in excluded:
+                continue
             network = ssid_traffic.label_for(
                 interface, ssid=ssid, ssid_interface=ssid_interface, wireless=wireless
             )
@@ -44,6 +49,24 @@ def app_cells_by_interface(apps, ssid="", ssid_interface="", wireless=(), includ
         slot[0] += rx
         slot[1] += tx
     return {key: (value[0], value[1]) for key, value in cells.items()}
+
+
+def ignored_app_bytes(apps, ignore=()):
+    """Octets par application mesurés sur une interface exclue."""
+    excluded = set(ignore or ())
+    out = {}
+    for key, pair in (apps or {}).items():
+        try:
+            name, interface = key
+            rx, tx = int(pair[0]), int(pair[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not interface or interface not in excluded:
+            continue
+        slot = out.setdefault(name, [0, 0])
+        slot[0] += max(rx, 0)
+        slot[1] += max(tx, 0)
+    return {name: (value[0], value[1]) for name, value in out.items()}
 
 
 def notification_env():
@@ -511,21 +534,28 @@ class AlertDaemon:
     def _interface_for_local(self, address):
         return lan.interface_for_address(address, self._address_interfaces)
 
+    def _ignored_interfaces(self):
+        """Interfaces ignorées et interfaces du partage Wi-Fi, hors quota."""
+        return set(self.sampler.ignore) | set(self._sharing_tracker.exclude_interfaces())
+
     def on_window(self, window, by_address=None, app_by_interface=None, sample_elapsed=0.0):
         """Enregistre le trafic de la fenêtre, puis cherche les nouvelles apps."""
         ssid, ssid_interface = self._ssid
+        ignored = self._ignored_interfaces()
         live_cells = app_cells_by_interface(
             app_by_interface,
             ssid=ssid,
             ssid_interface=ssid_interface,
             wireless=self._wireless,
             include_unknown=True,
+            ignore=ignored,
         )
         attributed_cells = app_cells_by_interface(
             app_by_interface,
             ssid=ssid,
             ssid_interface=ssid_interface,
             wireless=self._wireless,
+            ignore=ignored,
         )
         with self._lock:
             self._app_live_elapsed += max(float(sample_elapsed), 0.0)
@@ -542,10 +572,15 @@ class AlertDaemon:
                 slot[0] += inbound
                 slot[1] += outbound
 
+        dropped = ignored_app_bytes(app_by_interface, ignored)
         for name, (inbound, outbound) in window.items():
             if name in self._excluded:
                 continue
-            self._store.add(name, inbound, outbound)
+            drop_rx, drop_tx = dropped.get(name, (0, 0))
+            inbound = max(inbound - drop_rx, 0)
+            outbound = max(outbound - drop_tx, 0)
+            if inbound + outbound:
+                self._store.add(name, inbound, outbound)
         for address, (inbound, outbound) in (by_address or {}).items():
             self._store.add_ip(address, inbound, outbound)
         if not self.alerts.get("notify_new_apps", True):
