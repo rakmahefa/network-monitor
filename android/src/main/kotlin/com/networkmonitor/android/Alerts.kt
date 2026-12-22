@@ -568,7 +568,7 @@ object Alerts {
             if (store.quotaFile.exists()) {
                 quota = QuotaSnapshot.fromDoc(JSONObject(store.readText(store.quotaFile)))
             }
-            val sharingSet = Sharing.knownInterfaces(store)
+            val sharingSet = Sharing.activeInterfaces(store)
             if (store.sharingFile.exists()) {
                 shared = Sharing.todayTotal(JSONObject(store.readText(store.sharingFile)), today)
             }

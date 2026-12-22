@@ -30,4 +30,6 @@ android {
 dependencies {
     // SDK Android + org.json uniquement : aucune dépendance AndroidX.
     testImplementation("junit:junit:4.13.2")
+    // Implémentation réelle d'org.json pour les tests JVM (android.jar est un stub).
+    testImplementation("org.json:json:20240303")
 }

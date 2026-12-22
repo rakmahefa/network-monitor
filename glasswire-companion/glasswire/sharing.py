@@ -127,10 +127,7 @@ def load_state(path=None):
     except contract.ContractError:
         return {"days": {}, "known": []}
     known = clean_interfaces(doc.get("known_interfaces"))
-    for name in clean_interfaces(doc.get("interfaces")):
-        if name not in known:
-            known.append(name)
-    return {"days": clean_days(doc.get("days")), "known": sorted(known)}
+    return {"days": clean_days(doc.get("days")), "known": known}
 
 
 def build_doc(days, active_interfaces=(), known_interfaces=(), today=None, error=""):
@@ -162,8 +159,17 @@ def build_doc(days, active_interfaces=(), known_interfaces=(), today=None, error
 
 
 def known_interfaces(path=None):
-    """Interfaces de partage connues, pour les exclure du quota."""
+    """Interfaces de partage déjà vues (traçabilité et affichage seulement)."""
     return load_state(path)["known"]
+
+
+def active_interfaces(path=None):
+    """Interfaces de partage actives, seules exclues du quota et des agrégats."""
+    try:
+        doc = contract.read_json(path or sharing_path(), KIND)
+    except contract.ContractError:
+        return []
+    return clean_interfaces(doc.get("interfaces"))
 
 
 def read_doc(path=None, today=None):
@@ -222,9 +228,10 @@ class SharingTracker:
             self._dirty = True
 
     def exclude_interfaces(self):
-        """Interfaces dont le trafic ne doit pas compter pour la machine."""
+        """Interfaces AP actives : seules à ne pas compter pour la machine."""
         self._ensure()
-        return tuple(self.known)
+        self._refresh_detect(time.monotonic())
+        return tuple(self.active)
 
     def today_total(self, today=None):
         self._ensure()

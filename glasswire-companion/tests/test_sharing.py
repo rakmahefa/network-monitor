@@ -82,6 +82,23 @@ class SharingTrackerTests(unittest.TestCase):
         self.assertEqual(doc["interfaces"], [])
         self.assertEqual(doc["today_total"], 10)
         self.assertEqual(doc["known_interfaces"], ["ap0"])
+        # Le partage coupé ne doit plus exclure l'interface des agrégats.
+        self.assertEqual(tracker.exclude_interfaces(), ())
+        self.assertEqual(sharing.active_interfaces(self.path), [])
+
+    def test_main_interface_back_to_station_stops_being_excluded(self):
+        tracker = self.tracker(["wlan0"])
+        tracker.record({"wlan0": (500.0, 250.0)}, elapsed=2.0, moment=self.now)
+        self.assertEqual(tracker.exclude_interfaces(), ("wlan0",))
+        station = self.tracker([])
+        doc = station.record({"wlan0": (1500.0, 500.0)}, elapsed=2.0, moment=self.now, force=True)
+        self.assertFalse(doc["active"])
+        self.assertEqual(doc["interfaces"], [])
+        # `known` garde la trace, mais l'exclusion suit uniquement l'état actif.
+        self.assertEqual(doc["known_interfaces"], ["wlan0"])
+        self.assertEqual(station.exclude_interfaces(), ())
+        self.assertEqual(sharing.active_interfaces(self.path), [])
+        self.assertEqual(sharing.known_interfaces(self.path), ["wlan0"])
 
     def test_new_day_resets_today_but_keeps_history(self):
         day_one = datetime(2026, 12, 21, 23, 59, tzinfo=datetime.now().astimezone().tzinfo).timestamp()
@@ -134,6 +151,26 @@ class SharingIntegrationTests(unittest.TestCase):
                  mock.patch.object(prefs, "vnstat_days", return_value=entries):
                 result = prefs.publish_quota(config, path=quota_path, today=date(2026, 12, 21))
             self.assertEqual(result["consumed"], 15)
+
+    def test_publish_quota_counts_wifi_back_after_hotspot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sharing_path = base / "sharing.json"
+            doc = sharing.build_doc(
+                {},
+                active_interfaces=[],
+                known_interfaces=["wlan0"],
+                today=date(2026, 12, 21),
+            )
+            contract.atomic_write(sharing_path, doc)
+            quota_path = base / "quota.json"
+            entries = [("wlan0", date(2026, 12, 21), 500, 500)]
+            config = {"quota": {"enabled": True, "bytes": 10_000, "period": "day"}}
+            with mock.patch.object(sharing, "sharing_path", return_value=sharing_path), \
+                 mock.patch.object(prefs, "quota_path", return_value=quota_path), \
+                 mock.patch.object(prefs, "vnstat_days", return_value=entries):
+                result = prefs.publish_quota(config, path=quota_path, today=date(2026, 12, 21))
+            self.assertEqual(result["consumed"], 1000)
 
     def test_traffic_and_ssid_trackers_skip_sharing_interfaces(self):
         with tempfile.TemporaryDirectory() as tmp:

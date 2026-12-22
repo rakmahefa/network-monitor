@@ -83,34 +83,55 @@ object Sharing {
     }
 
     fun load(store: ContractStore): Pair<MutableMap<String, Pair<Long, Long>>, MutableList<String>> {
+        if (!store.sharingFile.exists()) return Pair(TreeMap(), ArrayList())
+        val doc = try {
+            JSONObject(store.readText(store.sharingFile))
+        } catch (_: Throwable) {
+            return Pair(TreeMap(), ArrayList())
+        }
+        return loadFromDoc(doc)
+    }
+
+    fun loadFromDoc(doc: JSONObject): Pair<MutableMap<String, Pair<Long, Long>>, MutableList<String>> {
         val days = TreeMap<String, Pair<Long, Long>>()
         val known = ArrayList<String>()
-        if (!store.sharingFile.exists()) return Pair(days, known)
-        try {
-            val doc = JSONObject(store.readText(store.sharingFile))
-            if (doc.i64("version", 0L) != 1L || doc.str("kind") != KIND) return Pair(days, known)
-            days.putAll(cleanDays(doc.obj("days")))
-            val names = LinkedHashSet<String>()
-            names.addAll(cleanNames(doc.arr("known_interfaces")))
-            names.addAll(cleanNames(doc.arr("interfaces")))
-            known.addAll(names.sorted())
-        } catch (_: Throwable) {
-        }
+        if (doc.i64("version", 0L) != 1L || doc.str("kind") != KIND) return Pair(days, known)
+        days.putAll(cleanDays(doc.obj("days")))
+        // `interfaces` est le dernier état actif : jamais fusionné dans `known`,
+        // sinon une interface redevenue station resterait exclue à vie.
+        known.addAll(cleanNames(doc.arr("known_interfaces")))
         return Pair(days, known)
     }
 
+    /** Interfaces de partage déjà vues : traçabilité et affichage seulement. */
     fun knownInterfaces(store: ContractStore): Set<String> {
-        val doc = try {
-            if (!store.sharingFile.exists()) return emptySet()
+        return knownFromDoc(readSharingDoc(store))
+    }
+
+    fun knownFromDoc(doc: JSONObject?): Set<String> {
+        if (doc == null) return emptySet()
+        if (doc.i64("version", 0L) != 1L || doc.str("kind") != KIND) return emptySet()
+        return cleanNames(doc.arr("known_interfaces")).toSet()
+    }
+
+    /** Interfaces AP actives : seules exclues du quota et des agrégats. */
+    fun activeInterfaces(store: ContractStore): Set<String> {
+        return activeFromDoc(readSharingDoc(store))
+    }
+
+    fun activeFromDoc(doc: JSONObject?): Set<String> {
+        if (doc == null) return emptySet()
+        if (doc.i64("version", 0L) != 1L || doc.str("kind") != KIND) return emptySet()
+        return cleanNames(doc.arr("interfaces")).toSet()
+    }
+
+    private fun readSharingDoc(store: ContractStore): JSONObject? {
+        if (!store.sharingFile.exists()) return null
+        return try {
             JSONObject(store.readText(store.sharingFile))
         } catch (_: Throwable) {
-            return emptySet()
+            null
         }
-        if (doc.i64("version", 0L) != 1L || doc.str("kind") != KIND) return emptySet()
-        val names = LinkedHashSet<String>()
-        names.addAll(cleanNames(doc.arr("known_interfaces")))
-        names.addAll(cleanNames(doc.arr("interfaces")))
-        return names
     }
 
     fun buildDoc(
