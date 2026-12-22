@@ -319,11 +319,17 @@ class Store:
         except contract.ContractError:
             doc = {"version": 1, "days": {}}
         days = doc.setdefault("days", {})
-        target = days.setdefault(day, {})
+        # Remplace l'entrée du jour au lieu de l'additionner : `_roll` et `_load`
+        # passent toujours les totaux complets d'une journée, donc un réarchivage
+        # (redémarrage juste après minuit, horloge locale qui recule) ne doit pas
+        # compter deux fois. Même invariant que `AndroidCollector.archiveDay`.
+        target = {}
         for name, value in apps.items():
-            slot = target.setdefault(name, {"rx": 0, "tx": 0})
-            slot["rx"] += int(value.get("rx", 0))
-            slot["tx"] += int(value.get("tx", 0))
+            rx, tx = _int_pair(value)
+            if rx + tx:
+                target[name] = {"rx": rx, "tx": tx}
+        if target:
+            days[day] = target
         _prune(days)
         contract.atomic_write(DAYS_FILE, doc)
 
