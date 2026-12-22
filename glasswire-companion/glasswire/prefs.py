@@ -242,7 +242,7 @@ def compute_quota(quota, today=None, days=None, exclude_interfaces=()):
 def publish_quota(config=None, path=None, today=None):
     config = config or cfg.load_config()
     doc = compute_quota(
-        config.get("quota"), today=today, exclude_interfaces=sharing.known_interfaces()
+        config.get("quota"), today=today, exclude_interfaces=sharing.active_interfaces()
     )
     try:
         contract.atomic_write(path or quota_path(), doc)
@@ -321,7 +321,7 @@ def read_quota_state():
     quota = config.get("quota") or {}
     start, end, label, period = period_bounds(quota)
     interfaces = sorted({name for name, _day, _rx, _tx in _safe_days()})
-    doc = compute_quota(quota, exclude_interfaces=sharing.known_interfaces())
+    doc = compute_quota(quota, exclude_interfaces=sharing.active_interfaces())
     return {
         "ok": True,
         "quota": doc,

@@ -236,7 +236,7 @@ object Quota {
 
     fun publish(store: ContractStore, traffic: TrafficStore, config: JSONObject, today: String): JSONObject {
         val settings = settingsFromConfig(config)
-        val doc = compute(traffic, settings, today, Sharing.knownInterfaces(store))
+        val doc = compute(traffic, settings, today, Sharing.activeInterfaces(store))
         try {
             store.atomicWriteCompact(store.quotaFile, doc)
         } catch (_: Exception) {

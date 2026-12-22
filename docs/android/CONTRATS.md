@@ -317,7 +317,7 @@ Bornes de période :
 
 La consommation Android additionne les jours du magasin `traffic.json` dans
 la fenêtre, filtrés par interface si elle est renseignée et en excluant les
-interfaces de partage Wi-Fi connues (`known_interfaces` de `sharing.json`).
+interfaces de partage Wi-Fi *actives* (`interfaces` de `sharing.json`).
 Les seuils 90/100 %, le rappel quotidien et les événements associés sont
 décrits dans la section « Alertes » ci-dessus.
 
@@ -350,7 +350,9 @@ est purement informatif et exclu du quota.
 - `active` vaut vrai quand une interface AP est détectée ; `interface` est la
   première, `interfaces` la liste triée des interfaces AP actives.
 - `known_interfaces` accumule toutes les interfaces AP déjà vues (y compris
-  inactives) pour les exclure du quota et du magasin de trafic.
+  inactives) pour la traçabilité et l'affichage uniquement : seules les
+  interfaces listées dans `interfaces` (AP actives) sont exclues du quota et du
+  magasin de trafic, sinon une interface redevenue station resterait exclue à vie.
 - `today*` décrit le jour local courant ; `days` conserve 90 jours.
 - Détection Android : `/proc/net/dev` et `NetworkUtil` (noms `ap*`, `uap*`,
   `swlan*`, `softap*`, ou interface Wi-Fi avec adresse locale distincte du

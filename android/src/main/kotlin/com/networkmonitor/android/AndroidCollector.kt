@@ -1018,7 +1018,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             lastSharingSaveMs = nowElapsed
             sharingDirty = false
         }
-        val sharingSet = sharingKnown.toSet()
+        val sharingSet = sharingActive.toSet()
         val sharingTodayRx = sharingDays[today]?.first ?: 0L
         val sharingTodayTx = sharingDays[today]?.second ?: 0L
         val sharingTodayTotal = sharingTodayRx + sharingTodayTx
