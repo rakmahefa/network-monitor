@@ -2,7 +2,7 @@
 # C'est ce fichier qui part sur l'AUR sous le nom network-monitor-bin.
 # Le ATTENTION : sha256sums passe à la vraie somme une fois la Release créée.
 pkgname=network-monitor-bin
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Surveillance réseau : interface Rust et compagnon Python (binaire)"
 arch=('x86_64')
@@ -15,7 +15,7 @@ optdepends=('nmap: balayage du réseau local'
             'libnotify: notifications de bureau'
             'networkmanager: nom du Wi-Fi (SSID)')
 source=("$url/releases/download/v$pkgver/network-monitor-$pkgver-x86_64.tar.gz")
-sha256sums=('e330713a8a927b69b4ed37a4ad8d8298682a172a79ecb1780f21f6a3e3fb8a16')
+sha256sums=('94af120df2bb6be7b08d80ea84fd4d95aca3781d452a7fa52afdbd69af048009')
 # Le binaire livré est déjà allégé : pas de paquet -debug séparé.
 options=('!debug')
 # Redémarre le démon network-monitor-alertd après installation ou mise à jour.

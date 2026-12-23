@@ -3,7 +3,7 @@
 # Le ATTENTION : sha256sums passe à la vraie somme une fois le tag publié
 # (makepkg -g >> PKGBUILD).
 pkgname=network-monitor
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Surveillance réseau : interface Rust et compagnon Python"
 arch=('x86_64')
@@ -15,7 +15,7 @@ optdepends=('nmap: balayage du réseau local'
             'networkmanager: nom du Wi-Fi (SSID)')
 makedepends=('cargo' 'rust' 'pkg-config')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('b41332e844df77b47ea898fcc9bfec1c47410e086391f0b468e60394a9dfd543')
+sha256sums=('fb505d4bc89debded8b06c0dda31151c242baac4bc16b96254ccac52c981e7e4')
 # Redémarre le démon network-monitor-alertd après installation ou mise à jour.
 install=network-monitor.install
 
