@@ -8,9 +8,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.max
 
 data class AlertEvent(
@@ -22,6 +25,8 @@ data class AlertEvent(
     val upBps: Long = 0L,
     val thresholdMbS: Double = 0.0,
     val app: String = "",
+    val pid: Long = 0L,
+    val attribution: String = "",
     val bytes: Long = 0L,
     val percent: Long = 0L,
     val consumed: Long = 0L,
@@ -38,8 +43,10 @@ data class AlertEvent(
 
     fun detail(recent: Boolean): String = when (type) {
         "spike" -> {
-            val base = "↓ ${Formatters.fmtBytes(downBps)}/s · ↑ ${Formatters.fmtBytes(upBps)}/s"
-            if (recent) "$base (seuil ${Formatters.fmtNumber(thresholdMbS)} Mo/s)" else base
+            val base = "↓ ${Formatters.fmtBytes(downBps)}/s · ↑ ${Formatters.fmtBytes(upBps)}/s" +
+                if (recent) " (seuil ${Formatters.fmtNumber(thresholdMbS)} Mo/s)" else ""
+            val attr = Alerts.spikeAttribution(app, pid, attribution)
+            if (attr.isEmpty()) base else "$base · $attr"
         }
         "quota_warning" -> "${percent} % · ${Formatters.fmtBytes(consumed)} sur ${Formatters.fmtBytes(bytes)}"
         "quota_exceeded", "quota_reminder" -> {
@@ -55,6 +62,48 @@ data class AlertEvent(
         kind = label(),
         detail = detail(recent),
     )
+}
+
+internal fun parseAlertEvent(value: JSONObject): AlertEvent? {
+    val ts = value.str("ts")
+    val type = value.str("type")
+    if (ts.isEmpty() || type.isEmpty()) return null
+    val day = if (ts.length >= 10) ts.substring(0, 10) else ts
+    val timeHm = if (ts.length >= 16) ts.substring(11, 16) else ""
+    val timeMd = if (ts.length >= 16) ts.substring(8, 10) + "/" + timeHm else ts
+    return when (type) {
+        "spike" -> AlertEvent(
+            day = day,
+            timeHm = timeHm,
+            timeMd = timeMd,
+            type = type,
+            downBps = value.u64("down_bps"),
+            upBps = value.u64("up_bps"),
+            thresholdMbS = value.f64("threshold_mb_s", 0.0),
+            app = value.str("app"),
+            pid = value.u64("pid"),
+            attribution = value.str("attribution"),
+        )
+        "new_app" -> AlertEvent(
+            day = day,
+            timeHm = timeHm,
+            timeMd = timeMd,
+            type = type,
+            app = value.str("app", "?"),
+            bytes = value.u64("bytes"),
+        )
+        "quota_warning", "quota_exceeded", "quota_reminder" -> AlertEvent(
+            day = day,
+            timeHm = timeHm,
+            timeMd = timeMd,
+            type = type,
+            bytes = value.u64("bytes"),
+            percent = value.u64("percent"),
+            consumed = value.u64("consumed"),
+            over = value.u64("over"),
+        )
+        else -> null
+    }
 }
 
 /** Document `quota.json` réduit aux champs utiles aux seuils. */
@@ -282,6 +331,37 @@ object Alerts {
         return "$base · $suffix"
     }
 
+    fun spikeAttribution(app: String, pid: Long, attribution: String): String {
+        val cleanApp = app.trim()
+        val cleanAttr = attribution.trim()
+        return when {
+            cleanApp.isNotEmpty() && cleanAttr == "foreground" ->
+                "Application au premier plan : $cleanApp (indicatif)"
+            cleanApp.isNotEmpty() && pid > 0L ->
+                "Principal contributeur : $cleanApp (PID $pid)"
+            cleanApp.isNotEmpty() -> "Application : $cleanApp"
+            cleanAttr == "unknown" -> "Attribution : non attribuée"
+            else -> ""
+        }
+    }
+
+    fun spikeBody(
+        downBps: Double,
+        upBps: Double,
+        thresholdMbS: Double,
+        app: String = "",
+        pid: Long = 0L,
+        attribution: String = "",
+    ): String {
+        val threshold = String.format(Locale.US, "%.1f", thresholdMbS).replace('.', ',')
+        val base = "↓ ${Formatters.fmtRate(downBps)} · ↑ ${Formatters.fmtRate(upBps)}" +
+            " (seuil $threshold Mo/s)"
+        val line = spikeAttribution(app, pid, attribution).ifEmpty {
+            "Attribution : non attribuée"
+        }
+        return "$base\n$line"
+    }
+
     fun summaryBody(
         quota: QuotaSnapshot,
         mobile: Long,
@@ -483,19 +563,51 @@ object Alerts {
         )
     }
 
-    private fun postNotification(context: Context, title: String, body: String): Boolean {
+    private fun appDetailsPendingIntent(context: Context, packageName: String): PendingIntent {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:$packageName")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return PendingIntent.getActivity(
+            context,
+            ALERT_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun postNotification(
+        context: Context,
+        title: String,
+        body: String,
+        actionTitle: String? = null,
+        actionPackage: String? = null,
+    ): Boolean {
         if (!canNotify(context)) return false
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
         ensureChannels(manager)
-        val notification = newBuilder(context, CHANNEL_ID)
+        val firstLine = body.lineSequence().firstOrNull() ?: body
+        val builder = newBuilder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_monitor)
             .setContentTitle(title)
-            .setContentText(body)
+            .setContentText(firstLine)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setGroup(GROUP)
             .setAutoCancel(true)
-            .build()
-        manager.notify(ALERT_ID, notification)
+        if (!actionPackage.isNullOrBlank()) {
+            val pending = appDetailsPendingIntent(context, actionPackage)
+            builder.setContentIntent(pending)
+            if (!actionTitle.isNullOrBlank()) {
+                builder.addAction(
+                    Notification.Action.Builder(
+                        android.R.drawable.ic_menu_manage,
+                        actionTitle,
+                        pending,
+                    ).build(),
+                )
+            }
+        }
+        manager.notify(ALERT_ID, builder.build())
         return true
     }
 
@@ -629,9 +741,15 @@ object Alerts {
         }
     }
 
-    fun notifyBestEffort(context: Context, title: String, body: String) {
+    fun notifyBestEffort(
+        context: Context,
+        title: String,
+        body: String,
+        actionTitle: String? = null,
+        actionPackage: String? = null,
+    ) {
         try {
-            postNotification(context, title, body)
+            postNotification(context, title, body, actionTitle, actionPackage)
         } catch (_: Exception) {
         }
     }
@@ -663,52 +781,7 @@ object Alerts {
     fun parseEvents(store: ContractStore): List<AlertEvent> {
         val out = ArrayList<AlertEvent>()
         for (value in store.readEvents()) {
-            val ts = value.str("ts")
-            val type = value.str("type")
-            if (ts.isEmpty() || type.isEmpty()) continue
-            val day = if (ts.length >= 10) ts.substring(0, 10) else ts
-            val timeHm = if (ts.length >= 16) ts.substring(11, 16) else ""
-            val timeMd = if (ts.length >= 16) ts.substring(8, 10) + "/" + timeHm else ts
-            val event = when (type) {
-                "spike" -> AlertEvent(
-                    day = day,
-                    timeHm = timeHm,
-                    timeMd = timeMd,
-                    type = type,
-                    downBps = value.u64("down_bps"),
-                    upBps = value.u64("up_bps"),
-                    thresholdMbS = value.f64("threshold_mb_s", 0.0),
-                    app = "",
-                    bytes = 0L,
-                )
-                "new_app" -> AlertEvent(
-                    day = day,
-                    timeHm = timeHm,
-                    timeMd = timeMd,
-                    type = type,
-                    downBps = 0L,
-                    upBps = 0L,
-                    thresholdMbS = 0.0,
-                    app = value.str("app", "?"),
-                    bytes = value.u64("bytes"),
-                )
-                "quota_warning", "quota_exceeded", "quota_reminder" -> AlertEvent(
-                    day = day,
-                    timeHm = timeHm,
-                    timeMd = timeMd,
-                    type = type,
-                    downBps = 0L,
-                    upBps = 0L,
-                    thresholdMbS = 0.0,
-                    app = "",
-                    bytes = value.u64("bytes"),
-                    percent = value.u64("percent"),
-                    consumed = value.u64("consumed"),
-                    over = value.u64("over"),
-                )
-                else -> continue
-            }
-            out.add(event)
+            parseAlertEvent(value)?.let { out.add(it) }
         }
         return out
     }

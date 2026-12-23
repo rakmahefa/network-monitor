@@ -501,9 +501,36 @@ struct Event {
 
 #[derive(Clone, Debug, PartialEq)]
 enum EventKind {
-    Spike { down_bps: u64, up_bps: u64, threshold_mb_s: f64 },
+    Spike {
+        down_bps: u64,
+        up_bps: u64,
+        threshold_mb_s: f64,
+        app: Option<String>,
+        pid: Option<u64>,
+        attribution: Option<String>,
+    },
     NewApp { app: String, bytes: u64 },
     Quota { kind: &'static str, percent: u64, consumed: u64, bytes: u64, over: u64 },
+}
+
+fn spike_attribution(
+    app: &Option<String>,
+    pid: Option<u64>,
+    attribution: &Option<String>,
+) -> Option<String> {
+    if let Some(app) = app {
+        if attribution.as_deref() == Some("foreground") {
+            return Some(format!("Application au premier plan : {app} (indicatif)"));
+        }
+        if let Some(pid) = pid {
+            return Some(format!("Principal contributeur : {app} (PID {pid})"));
+        }
+        return Some(format!("Application : {app}"));
+    }
+    if attribution.as_deref() == Some("unknown") {
+        return Some("Attribution : non attribuée".to_string());
+    }
+    None
 }
 
 fn parse_event(line: &str) -> Option<Event> {
@@ -520,6 +547,12 @@ fn parse_event(line: &str) -> Option<Event> {
             down_bps: value["down_bps"].as_u64().unwrap_or(0),
             up_bps: value["up_bps"].as_u64().unwrap_or(0),
             threshold_mb_s: value["threshold_mb_s"].as_f64().unwrap_or(0.0),
+            app: value["app"].as_str().filter(|v| !v.is_empty()).map(str::to_string),
+            pid: value["pid"].as_u64().filter(|v| *v > 0),
+            attribution: value["attribution"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
         },
         "new_app" => EventKind::NewApp {
             app: value["app"].as_str().unwrap_or("?").to_string(),
@@ -556,11 +589,24 @@ impl Event {
 
     fn detail(&self) -> String {
         match &self.kind {
-            EventKind::Spike { down_bps, up_bps, .. } => format!(
-                "↓ {}/s · ↑ {}/s",
-                fmt_bytes(*down_bps),
-                fmt_bytes(*up_bps)
-            ),
+            EventKind::Spike {
+                down_bps,
+                up_bps,
+                app,
+                pid,
+                attribution,
+                ..
+            } => {
+                let base = format!(
+                    "↓ {}/s · ↑ {}/s",
+                    fmt_bytes(*down_bps),
+                    fmt_bytes(*up_bps)
+                );
+                match spike_attribution(app, *pid, attribution) {
+                    Some(attr) => format!("{base} · {attr}"),
+                    None => base,
+                }
+            }
             EventKind::NewApp { app, bytes } => {
                 format!("{app} · {}", fmt_bytes(*bytes))
             }
@@ -579,11 +625,24 @@ impl Event {
 
     fn detail_recent(&self) -> String {
         match &self.kind {
-            EventKind::Spike { down_bps, up_bps, threshold_mb_s } => format!(
-                "↓ {}/s · ↑ {}/s (seuil {threshold_mb_s} Mo/s)",
-                fmt_bytes(*down_bps),
-                fmt_bytes(*up_bps)
-            ),
+            EventKind::Spike {
+                down_bps,
+                up_bps,
+                threshold_mb_s,
+                app,
+                pid,
+                attribution,
+            } => {
+                let base = format!(
+                    "↓ {}/s · ↑ {}/s (seuil {threshold_mb_s} Mo/s)",
+                    fmt_bytes(*down_bps),
+                    fmt_bytes(*up_bps)
+                );
+                match spike_attribution(app, *pid, attribution) {
+                    Some(attr) => format!("{base} · {attr}"),
+                    None => base,
+                }
+            }
             _ => self.detail(),
         }
     }
@@ -2553,6 +2612,44 @@ mod tests {
         assert_eq!(events_for_day(&[event], "2026-12-14").len(), 1);
         assert!(parse_event("pas du json").is_none());
         assert!(parse_event(r#"{"ts": "2026-12-14T11:00:00+03:00", "type": "autre"}"#).is_none());
+    }
+
+    #[test]
+    fn spike_attribution_is_optional_and_legacy_events_still_parse() {
+        let legacy = parse_event(
+            r#"{"ts":"2026-12-14T11:00:00+03:00","type":"spike","down_bps":2048,"up_bps":0,"threshold_mb_s":3.0}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.detail(), "↓ 2,0 Ko/s · ↑ 0 o/s");
+        assert_eq!(
+            legacy.detail_recent(),
+            "↓ 2,0 Ko/s · ↑ 0 o/s (seuil 3 Mo/s)"
+        );
+
+        let socket = parse_event(
+            r#"{"ts":"2026-12-14T11:01:00+03:00","type":"spike","down_bps":2048,"up_bps":0,"threshold_mb_s":3.0,"app":"firefox","pid":1234,"attribution":"socket"}"#,
+        )
+        .unwrap();
+        assert!(socket
+            .detail()
+            .ends_with(" · Principal contributeur : firefox (PID 1234)"));
+        assert!(socket
+            .detail_recent()
+            .ends_with(" · Principal contributeur : firefox (PID 1234)"));
+
+        let foreground = parse_event(
+            r#"{"ts":"2026-12-14T11:02:00+03:00","type":"spike","down_bps":2048,"up_bps":0,"threshold_mb_s":3.0,"app":"YouTube","attribution":"foreground"}"#,
+        )
+        .unwrap();
+        assert!(foreground
+            .detail()
+            .ends_with(" · Application au premier plan : YouTube (indicatif)"));
+
+        let unknown = parse_event(
+            r#"{"ts":"2026-12-14T11:03:00+03:00","type":"spike","down_bps":2048,"up_bps":0,"threshold_mb_s":3.0,"attribution":"unknown"}"#,
+        )
+        .unwrap();
+        assert!(unknown.detail().ends_with(" · Attribution : non attribuée"));
     }
 
     fn events_for_day(events: &[Event], day: &str) -> Vec<Alert> {

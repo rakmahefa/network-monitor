@@ -18,6 +18,7 @@ n'est pas attribué — et une connexion plus courte qu'un relevé disparaît.
 import os
 import ipaddress
 import re
+import signal
 import subprocess
 
 INFO = re.compile(r"bytes_sent:(\d+).*bytes_received:(\d+)")
@@ -158,6 +159,52 @@ def start_ticks(pid):
         return int(rest[19])
     except (IndexError, ValueError):
         return None
+
+
+def process_uid(pid):
+    """UID propriétaire d'un processus, ou None s'il n'existe plus."""
+    try:
+        return os.stat(f"/proc/{int(pid)}").st_uid
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def stop_process(pid, expected_start=None, uid=None, own_pid=None):
+    """Envoie SIGTERM à un processus de l'utilisateur, après vérifications.
+
+    Refuse le PID 1, le démon lui-même, root et les autres UID, ainsi qu'un
+    PID réutilisé (date de démarrage différente de `expected_start`).
+    Retourne `(ok, message)`.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False, "PID invalide"
+    if pid <= 1:
+        return False, "arrêt refusé"
+    if own_pid is None:
+        own_pid = os.getpid()
+    if pid == own_pid:
+        return False, "arrêt du démon refusé"
+    current_uid = os.getuid() if uid is None else uid
+    owner_uid = process_uid(pid)
+    if owner_uid is None:
+        return False, "processus introuvable"
+    if owner_uid == 0:
+        return False, "processus système refusé"
+    if owner_uid != current_uid:
+        return False, "processus d'un autre utilisateur"
+    if expected_start is not None and start_ticks(pid) != expected_start:
+        return False, "processus remplacé"
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return False, "processus introuvable"
+    except PermissionError:
+        return False, "permission refusée"
+    except OSError as error:
+        return False, f"arrêt impossible : {error}"
+    return True, "arrêt demandé"
 
 
 def _scan_owners(wanted=None):

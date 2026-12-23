@@ -180,10 +180,27 @@ Les événements sont écrits dans `events.jsonl` en JSON compact, une ligne par
 
 - pic de trafic : `{"ts": "...", "type": "spike", "down_bps": 0, "up_bps": 0,
   "threshold_mb_s": 3.0}` quand le débit dépasse le seuil pendant
-  `spike_samples` fenêtres, avec respect du `cooldown_s` ;
+  `spike_samples` fenêtres, avec respect du `cooldown_s`. Les champs
+  optionnels `app`, `pid` et `attribution` documentent le meilleur effort
+  d'attribution : `attribution = "foreground"` avec `app` (nom lisible) si
+  `UsageStatsManager` (`PACKAGE_USAGE_STATS` accordé) a vu une application
+  reprise dans les 15 dernières secondes, sinon `attribution = "unknown"`.
+  Ce n'est pas une preuve de causalité : `NetworkStatsManager` agrège des
+  buckets de plusieurs heures et `TrafficStats` par UID ne voit que l'UID
+  appelant. Une attribution exacte nécessiterait un `VpnService`, hors
+  périmètre ;
 - nouvelle application : `{"ts": "...", "type": "new_app", "app": "Firefox",
   "bytes": 4096}` quand une application jusqu'ici inconnue dépasse
   `min_app_bytes`, si `notify_new_apps` est vrai.
+
+Le seuil de pic et l'attribution utilisent le même périmètre : interfaces hors
+`alerts.ignore_interfaces` et hors interfaces de partage Wi-Fi actives. La
+notification de pic affiche les débits et le seuil sur une première ligne,
+puis l'attribution (`Application au premier plan : <app> (indicatif)` ou
+`Attribution : non attribuée`). Quand une application au premier plan est
+identifiée, l'action « Arrêter… » ouvre l'écran système des informations de
+l'application (`Settings.ACTION_APPLICATION_DETAILS_SETTINGS`) ; Android
+n'autorise aucun force-stop par une application tierce.
 
 Le fichier est vidé par l'action `alerts --clear`. Au-delà de 1 000 000
 d'octets, il est remplacé par `events.old.jsonl` avant la prochaine

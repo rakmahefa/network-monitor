@@ -442,39 +442,39 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
 
 ### P1 — alertes de pic
 
-- [ ] **PIC-1 (contrat)** : figer le format enrichi des notifications de pic
+- [x] **PIC-1 (contrat)** : figer le format enrichi des notifications de pic
   (titre, lignes débit/seuil, ligne d'attribution, action) et le schéma
   d'événement `spike` avec champs optionnels `app`, `pid`, `attribution`
   (rétrocompatible) ; mettre à jour `docs/android/CONTRATS.md` et
   `docs/android/COLLECTE.md` en même temps que le code.
-- [ ] **PIC-2 (périmètre)** : trancher le périmètre du seuil de pic (toutes
+- [x] **PIC-2 (périmètre)** : trancher le périmètre du seuil de pic (toutes
   interfaces ou hors `ignore_interfaces`/partage Wi-Fi) et attribuer le
   responsable sur ce même périmètre.
-- [ ] **PIC-3 (Linux, attribution)** : conserver le dernier lot par application
+- [x] **PIC-3 (Linux, attribution)** : conserver le dernier lot par application
   et par PID issu de `SocketTrafficReader` (étendre `sockets.owners`/`window`
   pour garder le PID), calculer le principal contributeur au moment du pic +
   gérer `Attribution : non attribuée` (TCP seulement, UDP/QUIC et autres UID
   exclus).
-- [ ] **PIC-4 (Linux, action)** : généraliser `notify()`/`_send_notification`
+- [x] **PIC-4 (Linux, action)** : généraliser `notify()`/`_send_notification`
   pour accepter une action et son callback (actuellement clé `gerer` codée en
   dur) ; ajouter l'action « Arrêter <processus> » avec vérification UID,
   PID + date de démarrage (`/proc/<pid>/stat`), envoi `SIGTERM`, journalisation
   et notification de résultat ; tester le refus pour root/autre UID et le PID
   réutilisé.
-- [ ] **PIC-5 (Android, attribution)** : ajouter l'identification au meilleur
+- [x] **PIC-5 (Android, attribution)** : ajouter l'identification au meilleur
   effort de l'application au premier plan via `UsageStatsManager` (si
   `PACKAGE_USAGE_STATS` accordé), libellé « indicatif », sinon « non
   attribuée » ; ne pas utiliser les buckets `NetworkStats` comme preuve d'un pic
   de 2 s ; documenter que l'attribution exacte nécessiterait un `VpnService`
   (hors périmètre).
-- [ ] **PIC-6 (Android, action)** : ajouter l'action « Arrêter… » à la
+- [x] **PIC-6 (Android, action)** : ajouter l'action « Arrêter… » à la
   notification de pic via `PendingIntent` (ouvrir
   `Settings.ACTION_APPLICATION_DETAILS_SETTINGS` pour le package ciblé, ajouter
   un receiver si nécessaire et le déclarer dans `AppManifest.xml`) ; ne pas
   promettre de force-stop tiers ; si l'option `killBackgroundProcesses` est
   retenue pour les apps en arrière-plan, la borner aux cas autorisés et garder
   le repli réglages.
-- [ ] **PIC-7 (affichage/events)** : afficher `app`/`pid`/`attribution` dans
+- [x] **PIC-7 (affichage/events)** : afficher `app`/`pid`/`attribution` dans
   `events.jsonl` et la page Alertes des deux plateformes (`actions.py`,
   `data.rs`, `Alerts.kt`), avec tests de parsing d'anciens événements sans ces
   champs.

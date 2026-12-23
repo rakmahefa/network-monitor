@@ -968,8 +968,6 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 rates[name] = Pair(delta.first / elapsed, delta.second / elapsed)
             }
         }
-        val rxRateTotal = rates.values.sumOf { it.first }
-        val txRateTotal = rates.values.sumOf { it.second }
         lastCounters = counters
         lastSampleElapsedMs = nowElapsed
 
@@ -1255,12 +1253,16 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             }
         }
 
-        // 5. Alertes de pic.
+        // 5. Alertes de pic (même périmètre que le quota : hors interfaces
+        // ignorées et hors partage Wi-Fi actif).
         val alertsEnabled = settings.bool("enabled", true)
         if (alertsEnabled) {
+            val spikeRates = rates.filterKeys { it !in ignoreInterfaces && it !in sharingSet }
+            val spikeRx = spikeRates.values.sumOf { it.first }
+            val spikeTx = spikeRates.values.sumOf { it.second }
             val thresholdMb = settings.f64("spike_mb_per_s", 3.0)
             val thresholdBytes = thresholdMb * 1024.0 * 1024.0
-            val totalRate = rxRateTotal + txRateTotal
+            val totalRate = spikeRx + spikeTx
             if (thresholdBytes > 0.0 && totalRate >= thresholdBytes) {
                 aboveSamples += 1
             } else {
@@ -1270,20 +1272,31 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             val cooldownMs = max(settings.i64("cooldown_s", 300L), 0L) * 1000L
             val last = lastSpikeElapsedMs
             if (aboveSamples >= needed && (last == null || nowElapsed - last >= cooldownMs)) {
-                store.appendEvent(
-                    JSONObject()
-                        .put("ts", Formatters.nowIso())
-                        .put("type", "spike")
-                        .put("down_bps", Math.round(rxRateTotal))
-                        .put("up_bps", Math.round(txRateTotal))
-                        .put("threshold_mb_s", thresholdMb),
-                )
+                val foreground = Attribution.recentForeground(appContext, nowWall)
+                val event = JSONObject()
+                    .put("ts", Formatters.nowIso())
+                    .put("type", "spike")
+                    .put("down_bps", Math.round(spikeRx))
+                    .put("up_bps", Math.round(spikeTx))
+                    .put("threshold_mb_s", thresholdMb)
+                    .put("attribution", if (foreground != null) "foreground" else "unknown")
+                if (foreground != null) event.put("app", foreground.label)
+                store.appendEvent(event)
                 lastSpikeElapsedMs = nowElapsed
                 aboveSamples = 0
+                val body = Alerts.spikeBody(
+                    downBps = spikeRx,
+                    upBps = spikeTx,
+                    thresholdMbS = thresholdMb,
+                    app = foreground?.label ?: "",
+                    attribution = if (foreground != null) "foreground" else "unknown",
+                )
                 Alerts.notifyBestEffort(
                     appContext,
                     "Pic de trafic réseau",
-                    "↓ ${Formatters.fmtRate(rxRateTotal)} · ↑ ${Formatters.fmtRate(txRateTotal)}",
+                    body,
+                    actionTitle = if (foreground != null) "Arrêter…" else null,
+                    actionPackage = foreground?.packageName,
                 )
             }
         }

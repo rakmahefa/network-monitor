@@ -194,9 +194,17 @@ atomique :
 
 Chaque ligne valide de `events.jsonl` produit un événement :
 
-- `spike` : libellé « Pic de trafic », détail
+- `spike` : libellé « Pic de trafic ». Champs de base :
+  `{"ts": "...", "type": "spike", "down_bps": 0, "up_bps": 0,
+  "threshold_mb_s": 3.0}`. Champs optionnels rétrocompatibles :
+  `app` (nom lisible), `pid` (entier positif, si connu) et `attribution`
+  (`socket`, `foreground` ou `unknown`). Détail :
   `↓ {octets}/s · ↑ {octets}/s` et, dans les événements récents,
-  ` (seuil {threshold} Mo/s)` ;
+  ` (seuil {threshold} Mo/s)` ; si une attribution est présente, suffixe
+  ` · Principal contributeur : {app} (PID {pid})` (socket Linux),
+  ` · Application au premier plan : {app} (indicatif)` (Android) ou
+  ` · Attribution : non attribuée` (unknown). Les anciens événements sans ces
+  champs gardent le détail minimal ;
 - `new_app` : libellé « Nouvelle application », détail
   `{application} · {octets}` ;
 - `quota_warning` : libellé « Quota presque atteint », détail
@@ -211,6 +219,37 @@ Les événements de quota portent aussi `period`, `start`, `end` et
 `interface`. Les événements du jour affiché sont ordonnés du plus récent au
 plus ancien. Les événements récents sont limités à 80 et datés au format
 `JJ/HH:MM`.
+
+### Notifications de pic de trafic
+
+Titre fixe « Pic de trafic réseau ». Corps sur deux lignes minimum :
+
+```text
+↓ {débit descendant}/s · ↑ {débit montant}/s (seuil {threshold} Mo/s)
+{attribution}
+```
+
+L'attribution vaut `Principal contributeur : {app} (PID {pid})` sur bureau
+lorsqu'un processus propriétaire des sockets TCP est identifié,
+`Application au premier plan : {app} (indicatif)` sur Android lorsque
+`UsageStatsManager` fournit une application reprise récemment, sinon
+`Attribution : non attribuée`. Android ouvre le corps complet en
+`BigTextStyle` et n'affiche que la première ligne en vue repliée.
+
+Action facultative :
+
+- bureau : `Arrêter {app}` via `notify-send --action`, proposée uniquement si
+  le processus appartient à l'utilisateur du démon (UID non root, PID > 1,
+  différent du démon, date de démarrage connue). Le clic vérifie à nouveau
+  l'UID et la date de démarrage (`/proc/<pid>/stat`), envoie `SIGTERM` puis
+  notifie le résultat ;
+- Android : `Arrêter…` ouvre
+  `Settings.ACTION_APPLICATION_DETAILS_SETTINGS` pour le package au premier
+  plan ; aucun force-stop tiers n'est promis ni tenté. Sans attribution, la
+  notification n'a pas d'action.
+
+Le seuil et l'attribution portent sur le même périmètre : interfaces hors
+`alerts.ignore_interfaces` et hors partage Wi-Fi actif.
 
 ### Notifications de quota
 

@@ -68,6 +68,24 @@ def read_state(limit=80):
     }
 
 
+def _spike_attribution(event):
+    app = str(event.get("app") or "").strip()
+    attribution = str(event.get("attribution") or "").strip()
+    try:
+        pid = int(event.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    if app:
+        if attribution == "foreground":
+            return f"Application au premier plan : {app} (indicatif)"
+        if pid > 0:
+            return f"Principal contributeur : {app} (PID {pid})"
+        return f"Application : {app}"
+    if attribution == "unknown":
+        return "Attribution : non attribuée"
+    return ""
+
+
 def _format_events(events):
     out = []
     for event in events:
@@ -78,6 +96,9 @@ def _format_events(events):
                 f" · ↑ {fmt_bytes(event.get('up_bps', 0))}/s"
                 f" (seuil {event.get('threshold_mb_s', '?')} Mo/s)"
             )
+            attribution = _spike_attribution(event)
+            if attribution:
+                detail = f"{detail} · {attribution}"
             label = "Pic de trafic"
         elif kind in ("quota_warning", "quota_exceeded", "quota_reminder"):
             percent = event.get("percent", "?")

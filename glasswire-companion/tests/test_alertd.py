@@ -1,3 +1,5 @@
+import json
+import os
 import tempfile
 import threading
 import unittest
@@ -115,6 +117,173 @@ class MobileSummaryTotalsTests(unittest.TestCase):
         self.assertEqual(mobile, 120)
         self.assertEqual(wifi, 16)
 
+
+
+class SpikeAlertTests(unittest.TestCase):
+    def daemon(self, temp):
+        events = Path(temp) / "events.jsonl"
+        events.write_text("", encoding="utf-8")
+        patches = [
+            mock.patch.object(alertd, "Store", return_value=mock.MagicMock()),
+            mock.patch.object(alertd.prefs, "publish_tracking"),
+            mock.patch.object(alertd.prefs, "publish_quota", return_value={}),
+            mock.patch.object(alertd.lan, "current_ssid", return_value=("", "")),
+            mock.patch.object(alertd.lan, "wireless_interfaces", return_value=[]),
+            mock.patch.object(alertd.lan, "interface_addresses", return_value={}),
+            mock.patch.object(alertd.cfg, "EVENTS_FILE", events),
+            mock.patch.object(alertd.cfg, "STATE_DIR", Path(temp)),
+        ]
+        stack = []
+        for patch in patches:
+            stack.append(patch)
+            patch.start()
+        try:
+            return alertd.AlertDaemon(dry_run=True), events, stack
+        except Exception:
+            for patch in reversed(stack):
+                patch.stop()
+            raise
+
+    def test_socket_attribution_and_stop_action(self):
+        with tempfile.TemporaryDirectory() as temp:
+            daemon, events, stack = self.daemon(temp)
+            try:
+                daemon._last_socket_lot = [(4321, "firefox", 900, 100)]
+                with (
+                    mock.patch.object(alertd.sockets, "start_ticks", return_value=42),
+                    mock.patch.object(alertd.sockets, "process_uid", return_value=1000),
+                    mock.patch.object(alertd.os, "getuid", return_value=1000),
+                    mock.patch.object(alertd, "notify") as notify,
+                ):
+                    daemon._alert_spike(2 * 1024 * 1024, 512 * 1024)
+                event = json.loads(events.read_text(encoding="utf-8").splitlines()[0])
+                self.assertEqual(event["app"], "firefox")
+                self.assertEqual(event["pid"], 4321)
+                self.assertEqual(event["attribution"], "socket")
+                self.assertEqual(event["threshold_mb_s"], 3.0)
+                body = notify.call_args.args[1]
+                lines = body.splitlines()
+                self.assertIn("↓", lines[0])
+                self.assertIn("seuil 3,0 Mo/s", lines[0])
+                self.assertEqual(lines[1], "Principal contributeur : firefox (PID 4321)")
+                kwargs = notify.call_args.kwargs
+                self.assertEqual(kwargs["action"], "Arrêter firefox")
+                self.assertEqual(kwargs["action_key"], "stop")
+                callback = kwargs["on_action"]
+
+                with (
+                    mock.patch.object(
+                        alertd.sockets, "stop_process", return_value=(True, "arrêt demandé")
+                    ) as stop,
+                    mock.patch.object(alertd, "notify") as result,
+                ):
+                    callback()
+                stop.assert_called_once_with(4321, expected_start=42)
+                self.assertEqual(result.call_args.args[0], "Arrêt demandé")
+                self.assertIn("firefox (PID 4321) : arrêt demandé", result.call_args.args[1])
+            finally:
+                daemon._writer.close()
+                for patch in reversed(stack):
+                    patch.stop()
+
+    def test_unknown_or_non_actionable_attribution(self):
+        with tempfile.TemporaryDirectory() as temp:
+            daemon, events, stack = self.daemon(temp)
+            try:
+                with mock.patch.object(alertd, "notify") as notify:
+                    daemon._alert_spike(1024 * 1024, 0)
+                event = json.loads(events.read_text(encoding="utf-8").splitlines()[0])
+                self.assertEqual(event["attribution"], "unknown")
+                self.assertNotIn("app", event)
+                self.assertNotIn("pid", event)
+                body = notify.call_args.args[1]
+                self.assertEqual(body.splitlines()[1], "Attribution : non attribuée")
+                self.assertNotIn("action", notify.call_args.kwargs)
+
+                daemon._last_socket_lot = [(999, "systemd", 50, 0)]
+                with (
+                    mock.patch.object(alertd.sockets, "start_ticks", return_value=7),
+                    mock.patch.object(alertd.sockets, "process_uid", return_value=0),
+                    mock.patch.object(alertd, "notify") as notify,
+                ):
+                    daemon._alert_spike(1024 * 1024, 0)
+                self.assertEqual(
+                    notify.call_args.args[1].splitlines()[1],
+                    "Principal contributeur : systemd (PID 999)",
+                )
+                self.assertNotIn("action", notify.call_args.kwargs)
+            finally:
+                daemon._writer.close()
+                for patch in reversed(stack):
+                    patch.stop()
+
+    def test_on_window_keeps_process_lot_on_spike_perimeter(self):
+        fake = _RecordingStore()
+        with (
+            mock.patch.object(alertd, "Store", return_value=fake),
+            mock.patch.object(alertd.prefs, "publish_tracking"),
+            mock.patch.object(alertd.prefs, "publish_quota"),
+            mock.patch.object(alertd.lan, "current_ssid", return_value=("Maison 5G", "wlan0")),
+            mock.patch.object(alertd.lan, "wireless_interfaces", return_value=["wlan0"]),
+            mock.patch.object(alertd.lan, "interface_addresses", return_value={}),
+        ):
+            daemon = alertd.AlertDaemon(
+                dry_run=True, overrides={"ignore_interfaces": ["lo", "tun0"]}
+            )
+            try:
+                with mock.patch.object(
+                    daemon._sharing_tracker, "exclude_interfaces", return_value=("ap0",)
+                ):
+                    daemon.on_window(
+                        {"firefox": (100, 10)},
+                        {},
+                        {},
+                        1.0,
+                        app_by_pid={
+                            (111, "firefox", "wlan0"): (100, 10),
+                            (222, "firefox", "tun0"): (50, 5),
+                            (333, "code", "ap0"): (40, 4),
+                        },
+                    )
+                self.assertEqual(
+                    daemon._last_socket_lot,
+                    [(111, "firefox", 100, 10)],
+                )
+            finally:
+                daemon._writer.close()
+
+
+class SocketTrafficReaderTests(unittest.TestCase):
+    def test_reader_forwards_lot_by_pid(self):
+        captured = {}
+        reader = None
+
+        def on_window(window, by_address, by_interface, elapsed, app_by_pid=None):
+            captured["app_by_pid"] = app_by_pid
+            reader.stop()
+
+        reader = alertd.SocketTrafficReader(
+            on_window, interface_for_local=lambda _address: "wlan0"
+        )
+        own_pid = os.getpid()
+        with (
+            mock.patch.object(
+                sockets,
+                "read",
+                return_value=[(10, 100, 50, "192.168.1.2", "203.0.113.1")],
+            ),
+            mock.patch.object(sockets, "owners", return_value={10: (999, "firefox")}),
+            mock.patch.object(
+                sockets,
+                "start_ticks",
+                side_effect=lambda pid: 10 if pid == own_pid else 20,
+            ),
+        ):
+            reader.run()
+        self.assertEqual(
+            captured["app_by_pid"],
+            {(999, "firefox", "wlan0"): (100, 50)},
+        )
 
 class _RecordingStore:
     """Store minimal : enregistre les ajouts et interdit toute écriture."""

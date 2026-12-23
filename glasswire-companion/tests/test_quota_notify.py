@@ -236,6 +236,44 @@ class AlertSettingsQuotaReminderTests(unittest.TestCase):
         self.assertIn("90 %", formatted[0]["detail"])
         self.assertIn("dépassement", formatted[1]["detail"])
 
+    def test_format_events_spike_attribution_and_legacy(self):
+        legacy = actions._format_events(
+            [{"type": "spike", "down_bps": 2048, "up_bps": 0, "threshold_mb_s": 3.0}]
+        )[0]
+        self.assertEqual(legacy["label"], "Pic de trafic")
+        self.assertNotIn("Attribution", legacy["detail"])
+
+        socket_event = actions._format_events(
+            [
+                {
+                    "type": "spike",
+                    "down_bps": 2048,
+                    "up_bps": 0,
+                    "threshold_mb_s": 3.0,
+                    "app": "firefox",
+                    "pid": 1234,
+                    "attribution": "socket",
+                }
+            ]
+        )[0]
+        self.assertIn("Principal contributeur : firefox (PID 1234)", socket_event["detail"])
+
+        foreground = actions._format_events(
+            [
+                {
+                    "type": "spike",
+                    "app": "YouTube",
+                    "attribution": "foreground",
+                }
+            ]
+        )[0]
+        self.assertIn("Application au premier plan : YouTube (indicatif)", foreground["detail"])
+
+        unknown = actions._format_events(
+            [{"type": "spike", "attribution": "unknown"}]
+        )[0]
+        self.assertIn("Attribution : non attribuée", unknown["detail"])
+
 
 class AlertDaemonQuotaTests(unittest.TestCase):
     def test_evaluate_quota_writes_events_and_notifies_with_action(self):

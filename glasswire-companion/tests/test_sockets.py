@@ -1,6 +1,8 @@
 import os
+import signal
 import socket
 import unittest
+from unittest import mock
 
 from glasswire import sockets
 
@@ -80,6 +82,62 @@ class OwnersCacheTests(unittest.TestCase):
         self.assertIsNone(cache[missing])
         self.assertEqual(sockets.owners({missing}, cache), {})
 
+
+
+class StopProcessTests(unittest.TestCase):
+    def test_stop_process_sends_sigterm_to_own_process(self):
+        with (
+            mock.patch.object(sockets, "process_uid", return_value=1000),
+            mock.patch.object(sockets, "start_ticks", return_value=42),
+            mock.patch.object(sockets.os, "kill") as kill,
+        ):
+            ok, message = sockets.stop_process(
+                4321, expected_start=42, uid=1000, own_pid=1
+            )
+        self.assertTrue(ok)
+        self.assertEqual(message, "arrêt demandé")
+        kill.assert_called_once_with(4321, signal.SIGTERM)
+
+    def test_stop_process_refuses_root_and_other_uid(self):
+        for owner, expected in ((0, "processus système refusé"), (1001, "processus d'un autre utilisateur")):
+            with (
+                mock.patch.object(sockets, "process_uid", return_value=owner),
+                mock.patch.object(sockets.os, "kill") as kill,
+            ):
+                ok, message = sockets.stop_process(4321, uid=1000, own_pid=1)
+            self.assertFalse(ok)
+            self.assertEqual(message, expected)
+            kill.assert_not_called()
+
+    def test_stop_process_refuses_recycled_pid_and_protected_pids(self):
+        with (
+            mock.patch.object(sockets, "process_uid", return_value=1000),
+            mock.patch.object(sockets, "start_ticks", return_value=99),
+            mock.patch.object(sockets.os, "kill") as kill,
+        ):
+            ok, message = sockets.stop_process(
+                4321, expected_start=42, uid=1000, own_pid=1
+            )
+        self.assertFalse(ok)
+        self.assertEqual(message, "processus remplacé")
+        kill.assert_not_called()
+
+        for pid in (1, 10):
+            with mock.patch.object(sockets.os, "kill") as kill:
+                ok, message = sockets.stop_process(pid, uid=1000, own_pid=10)
+            self.assertFalse(ok)
+            self.assertIn("refusé", message)
+            kill.assert_not_called()
+
+    def test_stop_process_reports_missing_process(self):
+        with (
+            mock.patch.object(sockets, "process_uid", return_value=None),
+            mock.patch.object(sockets.os, "kill") as kill,
+        ):
+            ok, message = sockets.stop_process(4321, uid=1000, own_pid=1)
+        self.assertFalse(ok)
+        self.assertEqual(message, "processus introuvable")
+        kill.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

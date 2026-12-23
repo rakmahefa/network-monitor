@@ -96,7 +96,16 @@ def open_quota_page():
         pass
 
 
-def notify(summary, body, icon="network-monitor", urgency="normal", dry_run=False, action=None):
+def notify(
+    summary,
+    body,
+    icon="network-monitor",
+    urgency="normal",
+    dry_run=False,
+    action=None,
+    action_key="gerer",
+    on_action=None,
+):
     if dry_run:
         suffix = f" [action: {action}]" if action else ""
         print(f"[notification] {summary} — {body}{suffix}", flush=True)
@@ -105,7 +114,7 @@ def notify(summary, body, icon="network-monitor", urgency="normal", dry_run=Fals
     # l'échantillon suivant.
     threading.Thread(
         target=_send_notification,
-        args=(summary, body, icon, urgency, action),
+        args=(summary, body, icon, urgency, action, action_key, on_action),
         daemon=True,
         name="notify-send",
     ).start()
@@ -162,7 +171,7 @@ def clear_quota_notifications():
             pass
 
 
-def _send_notification(summary, body, icon, urgency, action=None):
+def _send_notification(summary, body, icon, urgency, action=None, action_key="gerer", on_action=None):
     base = ["notify-send", "--app-name=Network Monitor", f"--icon={icon}", f"--urgency={urgency}"]
     if action:
         # --action implique --wait : le fil attend le clic sans bloquer le démon.
@@ -174,7 +183,7 @@ def _send_notification(summary, body, icon, urgency, action=None):
             read_fd, write_fd = os.pipe()
             os.set_inheritable(write_fd, True)
             process = subprocess.Popen(
-                base + [f"--action=gerer={action}", f"--id-fd={write_fd}", summary, body],
+                base + [f"--action={action_key}={action}", f"--id-fd={write_fd}", summary, body],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
@@ -211,8 +220,15 @@ def _send_notification(summary, body, icon, urgency, action=None):
             if notification_id > 0:
                 _forget_alert_id(notification_id)
             if process.returncode == 0:
-                if (stdout or "").strip() == "gerer":
-                    open_quota_page()
+                if (stdout or "").strip() == action_key:
+                    callback = on_action
+                    if callback is None and action_key == "gerer":
+                        callback = open_quota_page
+                    if callback is not None:
+                        try:
+                            callback()
+                        except Exception:
+                            pass
                 return
             # Serveur sans actions : repli sur une notification simple.
         elif write_fd >= 0:
@@ -266,6 +282,7 @@ class SocketTrafficReader(threading.Thread):
             window = {}
             by_interface = {}
             by_address = {}
+            by_process = {}
             for row in totals:
                 if len(row) >= 5:
                     inode, inbound, outbound, local, address = row[:5]
@@ -300,6 +317,9 @@ class SocketTrafficReader(threading.Thread):
                 app_slot = by_interface.setdefault((owner[1], interface), [0, 0])
                 app_slot[0] += delta[0]
                 app_slot[1] += delta[1]
+                process_slot = by_process.setdefault((owner[0], owner[1], interface), [0, 0])
+                process_slot[0] += delta[0]
+                process_slot[1] += delta[1]
                 if address:
                     peer = by_address.setdefault(address, [0, 0])
                     peer[0] += delta[0]
@@ -308,15 +328,19 @@ class SocketTrafficReader(threading.Thread):
             sampled_at = time.monotonic()
             sample_elapsed = max(sampled_at - last_sample, 0.0)
             last_sample = sampled_at
+            process_lot = {
+                key: (value[0], value[1]) for key, value in by_process.items()
+            }
             if window:
                 self.on_window(
                     {name: (value[0], value[1]) for name, value in window.items()},
                     {address: (value[0], value[1]) for address, value in by_address.items()},
                     {key: (value[0], value[1]) for key, value in by_interface.items()},
                     sample_elapsed,
+                    app_by_pid=process_lot,
                 )
             else:
-                self.on_window({}, {}, {}, sample_elapsed)
+                self.on_window({}, {}, {}, sample_elapsed, app_by_pid=process_lot)
             elapsed = time.monotonic() - started
             self._stop.wait(max(SAMPLE_SECONDS - elapsed, 0.2))
 
@@ -362,6 +386,8 @@ class AlertDaemon:
         self._app_live_pending = {}
         self._app_live_elapsed = 0.0
         self._traffic_tracker = traffic_store.TrafficTracker(writer=self._writer)
+        # Dernier lot de sockets par (PID, application, interface), pour le pic.
+        self._last_socket_lot = []
 
     def _file_mtime(self):
         try:
@@ -545,10 +571,35 @@ class AlertDaemon:
         """Interfaces ignorées et interfaces du partage Wi-Fi, hors quota."""
         return set(self.sampler.ignore) | set(self._sharing_tracker.exclude_interfaces())
 
-    def on_window(self, window, by_address=None, app_by_interface=None, sample_elapsed=0.0):
+    def on_window(
+        self,
+        window,
+        by_address=None,
+        app_by_interface=None,
+        sample_elapsed=0.0,
+        app_by_pid=None,
+    ):
         """Enregistre le trafic de la fenêtre, puis cherche les nouvelles apps."""
         ssid, ssid_interface = self._ssid
         ignored = self._ignored_interfaces()
+        if app_by_pid is not None:
+            lot = []
+            for key, pair in app_by_pid.items():
+                try:
+                    pid, name, interface = key
+                    pid = int(pid)
+                    rx, tx = int(pair[0]), int(pair[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if pid <= 0 or not name or name in self._excluded:
+                    continue
+                if rx + tx <= 0:
+                    continue
+                if interface and interface in ignored:
+                    continue
+                lot.append((pid, name, rx, tx))
+            with self._lock:
+                self._last_socket_lot = lot
         live_cells = app_cells_by_interface(
             app_by_interface,
             ssid=ssid,
@@ -679,8 +730,16 @@ class AlertDaemon:
 
         if not self.alerts.get("enabled", True):
             return
+        ignored = self._ignored_interfaces()
+        spike_rates = {
+            name: pair
+            for name, pair in self.sampler.rates.items()
+            if name not in ignored
+        }
+        spike_rx = sum(max(float(pair[0]), 0.0) for pair in spike_rates.values())
+        spike_tx = sum(max(float(pair[1]), 0.0) for pair in spike_rates.values())
         threshold = float(self.alerts.get("spike_mb_per_s", 3.0)) * 1024 * 1024
-        if threshold > 0 and (rx + tx) >= threshold:
+        if threshold > 0 and (spike_rx + spike_tx) >= threshold:
             self._above_samples += 1
         else:
             self._above_samples = 0
@@ -688,7 +747,7 @@ class AlertDaemon:
         needed = max(int(self.alerts.get("spike_samples", 2)), 1)
         cooldown = float(self.alerts.get("cooldown_s", 300))
         if self._above_samples >= needed and (time.monotonic() - self._last_spike) >= cooldown:
-            self._alert_spike(rx, tx)
+            self._alert_spike(spike_rx, spike_tx)
             self._last_spike = time.monotonic()
             self._above_samples = 0
 
@@ -714,22 +773,71 @@ class AlertDaemon:
         for name, total in interesting.items():
             self._consider_app(name, total)
 
+    def _top_socket_process(self):
+        with self._lock:
+            lot = list(self._last_socket_lot)
+        if not lot:
+            return None
+        return max(lot, key=lambda item: (item[2] + item[3], item[1], -item[0]))
+
+    def _process_actionable(self, pid, expected_start):
+        if pid <= 1 or pid == os.getpid() or expected_start is None:
+            return False
+        owner = sockets.process_uid(pid)
+        return owner is not None and owner != 0 and owner == os.getuid()
+
+    def _stop_alert_process(self, pid, name, expected_start):
+        ok, message = sockets.stop_process(pid, expected_start=expected_start)
+        self._log(f"arrêt de {name} (PID {pid}) : {message}")
+        notify(
+            "Arrêt demandé" if ok else "Arrêt refusé",
+            f"{name} (PID {pid}) : {message}",
+            icon="network-monitor",
+            dry_run=self.dry_run,
+        )
+        return ok
+
     def _alert_spike(self, rx, tx):
+        threshold = float(self.alerts.get("spike_mb_per_s", 0))
+        process = self._top_socket_process()
+        lines = [
+            f"↓ {fmt_rate(rx)} · ↑ {fmt_rate(tx)} (seuil {threshold:.1f} Mo/s)".replace(".", ",")
+        ]
         event = {
             "ts": now_iso(),
             "type": "spike",
             "down_bps": round(rx),
             "up_bps": round(tx),
             "threshold_mb_s": self.alerts.get("spike_mb_per_s"),
+            "attribution": "unknown",
         }
+        action = None
+        action_key = "gerer"
+        on_action = None
+        if process is not None:
+            pid, name, _process_rx, _process_tx = process
+            expected_start = sockets.start_ticks(pid)
+            event["app"] = name
+            event["pid"] = pid
+            event["attribution"] = "socket"
+            lines.append(f"Principal contributeur : {name} (PID {pid})")
+            if self._process_actionable(pid, expected_start):
+                action = f"Arrêter {name}"
+                action_key = "stop"
+                on_action = lambda: self._stop_alert_process(pid, name, expected_start)
+        else:
+            lines.append("Attribution : non attribuée")
         cfg.append_event(event)
         self._log(f"pic de trafic ↓ {fmt_rate(rx)} ↑ {fmt_rate(tx)}")
-        notify(
-            "Pic de trafic réseau",
-            f"↓ {fmt_rate(rx)}   ↑ {fmt_rate(tx)}  (seuil {float(self.alerts.get('spike_mb_per_s', 0)):.1f} Mo/s)",
-            icon="network-monitor",
-            dry_run=self.dry_run,
-        )
+        kwargs = {
+            "icon": "network-monitor",
+            "dry_run": self.dry_run,
+        }
+        if action:
+            kwargs["action"] = action
+            kwargs["action_key"] = action_key
+            kwargs["on_action"] = on_action
+        notify("Pic de trafic réseau", "\n".join(lines), **kwargs)
 
     def _consider_app(self, name, total):
         if name in self._known:
