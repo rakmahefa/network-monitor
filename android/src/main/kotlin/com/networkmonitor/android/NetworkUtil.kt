@@ -21,6 +21,11 @@ data class NetworkState(
 
 data class DefaultRoute(val gateway: String, val iface: String)
 
+data class InterfaceCounters(
+    val values: Map<String, Pair<Long, Long>>,
+    val error: String = "",
+)
+
 object NetworkUtil {
     fun currentState(context: Context): NetworkState {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -118,11 +123,69 @@ object NetworkUtil {
         }
     }
 
-    fun readCounters(): Map<String, Pair<Long, Long>> {
+    fun readCounters(): Map<String, Pair<Long, Long>> = readCountersWithError().values
+
+    /**
+     * Compteurs par interface : API 31+ `TrafficStats.getRxBytes/getTxBytes`,
+     * avec repli `/proc/net/dev` si la source API est vide ou indisponible.
+     * `error` est renseigné quand aucune source lisible n'a donné de compteur.
+     */
+    fun readCountersWithError(): InterfaceCounters {
+        val names = interfaceNames()
+        val proc = readProcCounters()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val candidates = LinkedHashSet<String>()
+            names?.let { candidates.addAll(it) }
+            proc?.keys?.let { candidates.addAll(it) }
+            val stats = readTrafficStats(candidates)
+            if (stats.isNotEmpty()) {
+                val merged = LinkedHashMap<String, Pair<Long, Long>>()
+                merged.putAll(stats)
+                if (proc != null) {
+                    for ((name, value) in proc) {
+                        if (!merged.containsKey(name)) merged[name] = value
+                    }
+                }
+                return InterfaceCounters(merged)
+            }
+        }
+        if (proc != null && proc.isNotEmpty()) return InterfaceCounters(proc)
+        return InterfaceCounters(emptyMap(), "compteurs réseau indisponibles")
+    }
+
+    fun interfaceNames(): List<String>? {
+        return try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            val out = LinkedHashSet<String>()
+            while (interfaces.hasMoreElements()) {
+                val name = interfaces.nextElement().name
+                if (name.isNotEmpty()) out.add(name)
+            }
+            out.toList()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.S)
+    private fun readTrafficStats(names: Collection<String>): Map<String, Pair<Long, Long>> {
         val out = LinkedHashMap<String, Pair<Long, Long>>()
-        try {
+        for (name in names) {
+            try {
+                val rx = android.net.TrafficStats.getRxBytes(name)
+                val tx = android.net.TrafficStats.getTxBytes(name)
+                if (rx >= 0L && tx >= 0L) out[name] = Pair(rx, tx)
+            } catch (_: Exception) {
+            }
+        }
+        return out
+    }
+
+    private fun readProcCounters(): Map<String, Pair<Long, Long>>? {
+        return try {
             val file = File("/proc/net/dev")
-            if (!file.canRead()) return emptyMap()
+            if (!file.canRead()) return null
+            val out = LinkedHashMap<String, Pair<Long, Long>>()
             val lines = file.readLines(Charsets.US_ASCII)
             for (line in lines.drop(2)) {
                 val colon = line.indexOf(':')
@@ -134,9 +197,10 @@ object NetworkUtil {
                 val tx = fields[8].toLongOrNull() ?: continue
                 if (name.isNotEmpty()) out[name] = Pair(rx, tx)
             }
+            out
         } catch (_: Exception) {
+            null
         }
-        return out
     }
 
     fun fallbackCounters(activeIface: String): Map<String, Pair<Long, Long>> {

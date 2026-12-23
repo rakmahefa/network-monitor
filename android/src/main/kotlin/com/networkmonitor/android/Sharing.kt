@@ -34,11 +34,17 @@ object Sharing {
         counters: Map<String, Pair<Long, Long>>,
         state: NetworkState,
         withAddress: Set<String>,
+        interfaceNames: Collection<String> = emptyList(),
+        tethered: Set<String> = emptySet(),
     ): List<String> {
+        val names = LinkedHashSet<String>()
+        names.addAll(counters.keys)
+        names.addAll(interfaceNames)
+        names.addAll(tethered)
         val out = ArrayList<String>()
-        for (name in counters.keys) {
+        for (name in names) {
             if (name == "lo" || name.lowercase().startsWith("p2p")) continue
-            val ap = looksLikeAp(name)
+            val ap = name in tethered || looksLikeAp(name)
             val nonDefaultWifi = NetworkUtil.isWifiName(name) &&
                 name != state.wifiIface &&
                 name != state.activeIface &&

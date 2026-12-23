@@ -107,6 +107,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private var lastSharingSaveMs = 0L
     private var sharingDirty = false
     private var sharingDay = ""
+    private var sharingLastError = ""
 
     private var storeCacheRevision = -1L
     private var storeCache: TrafficStore? = null
@@ -937,11 +938,18 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val usageAccessGranted = Permissions.usageGranted(appContext)
 
         // 1. Compteurs d'interface.
-        var counters = NetworkUtil.readCounters()
+        TetheringState.ensureRegistered(appContext)
+        val counterRead = NetworkUtil.readCountersWithError()
+        var counters = counterRead.values
             .filterKeys { it != "lo" && it !in ignoreInterfaces }
         if (counters.isEmpty()) {
             counters = NetworkUtil.fallbackCounters(state.activeIface)
                 .filterKeys { it != "lo" && it !in ignoreInterfaces }
+        }
+        val sharingError = when {
+            counterRead.error.isEmpty() -> ""
+            counters.isNotEmpty() -> "compteurs par interface indisponibles"
+            else -> counterRead.error
         }
         val deviceRx = counters.values.sumOf { it.first }
         val deviceTx = counters.values.sumOf { it.second }
@@ -955,13 +963,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val deltaBytes = HashMap<String, Pair<Long, Long>>()
         val previousCounters = lastCounters
         if (previousCounters != null && elapsed > 0.0) {
-            val previous = previousCounters
-            for ((name, value) in counters) {
-                val prev = previous[name] ?: continue
-                val deltaRx = max(value.first - prev.first, 0L)
-                val deltaTx = max(value.second - prev.second, 0L)
-                deltaBytes[name] = Pair(deltaRx, deltaTx)
-                rates[name] = Pair(deltaRx / elapsed, deltaTx / elapsed)
+            for ((name, delta) in CounterBaseline.deltas(previousCounters, counters)) {
+                deltaBytes[name] = delta
+                rates[name] = Pair(delta.first / elapsed, delta.second / elapsed)
             }
         }
         val rxRateTotal = rates.values.sumOf { it.first }
@@ -977,7 +981,14 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
         if (sharingDetectMs == 0L || nowElapsed - sharingDetectMs >= Sharing.DETECT_MS) {
             val withAddress = NetworkUtil.localAddresses().values.toSet()
-            val detected = Sharing.detect(counters, state, withAddress)
+            val interfaceNames = NetworkUtil.interfaceNames() ?: emptyList()
+            val detected = Sharing.detect(
+                counters,
+                state,
+                withAddress,
+                interfaceNames,
+                TetheringState.interfaces(),
+            )
             if (detected != sharingActive) {
                 sharingActive = detected
                 sharingDirty = true
@@ -1008,7 +1019,11 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val sharingDaysBefore = sharingDays.size
         Sharing.prune(sharingDays, today)
         if (sharingDays.size != sharingDaysBefore) sharingDirty = true
-        val sharingDoc = Sharing.buildDoc(today, sharingActive, sharingKnown, sharingDays)
+        if (sharingError != sharingLastError) {
+            sharingLastError = sharingError
+            sharingDirty = true
+        }
+        val sharingDoc = Sharing.buildDoc(today, sharingActive, sharingKnown, sharingDays, sharingError)
         val sharingDue = lastSharingSaveMs == 0L || nowElapsed - lastSharingSaveMs >= Sharing.SAVE_MS
         if ((sharingDirty || !store.sharingFile.exists()) && (sharingDue || !store.sharingFile.exists())) {
             try {

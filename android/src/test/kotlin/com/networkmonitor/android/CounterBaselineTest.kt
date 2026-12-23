@@ -67,6 +67,27 @@ class CounterBaselineTest {
     }
 
     @Test
+    fun counterRegressionDeltaCountsBytesSinceReset() {
+        val deltas = CounterBaseline.deltas(
+            mapOf("ap0" to Pair(1000L, 200L), "wlan0" to Pair(500L, 100L)),
+            mapOf("ap0" to Pair(40L, 7L), "wlan0" to Pair(600L, 150L)),
+        )
+        assertEquals(Pair(40L, 7L), deltas["ap0"])
+        assertEquals(Pair(100L, 50L), deltas["wlan0"])
+    }
+
+    @Test
+    fun newlyAppearedInterfaceHasNoDeltaOnFirstSample() {
+        val deltas = CounterBaseline.deltas(
+            mapOf("wlan0" to Pair(500L, 100L)),
+            mapOf("wlan0" to Pair(600L, 120L), "ap0" to Pair(40L, 7L)),
+        )
+        assertEquals(setOf("wlan0"), deltas.keys)
+        assertEquals(Pair(100L, 20L), deltas["wlan0"])
+        assertTrue(CounterBaseline.deltas(null, mapOf("wlan0" to Pair(1L, 1L))).isEmpty())
+    }
+
+    @Test
     fun zeroCountersOnTheSameSetDoNotReset() {
         val decision = CounterBaseline.decide(
             mapOf(wifi to Pair(0L, 0L)),

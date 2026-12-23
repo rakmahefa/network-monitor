@@ -29,6 +29,26 @@ object CounterBaseline {
 
     val NONE = Decision(reset = false)
 
+    /**
+     * Écarts entre deux relevés. Un compteur qui recule est une remise à zéro
+     * (redémarrage ou recréation d'interface) : la valeur courante représente
+     * alors les octets écoulés depuis la remise à zéro.
+     */
+    fun deltas(
+        previous: Map<String, Pair<Long, Long>>?,
+        current: Map<String, Pair<Long, Long>>,
+    ): Map<String, Pair<Long, Long>> {
+        if (previous == null) return emptyMap()
+        val out = LinkedHashMap<String, Pair<Long, Long>>()
+        for ((name, value) in current) {
+            val prev = previous[name] ?: continue
+            val rx = if (value.first >= prev.first) value.first - prev.first else value.first
+            val tx = if (value.second >= prev.second) value.second - prev.second else value.second
+            out[name] = Pair(maxOf(rx, 0L), maxOf(tx, 0L))
+        }
+        return out
+    }
+
     fun decide(
         previous: Map<String, Pair<Long, Long>>?,
         current: Map<String, Pair<Long, Long>>,

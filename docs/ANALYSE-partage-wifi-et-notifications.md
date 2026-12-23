@@ -406,7 +406,7 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
 
 ### P0/P1 — partage Android
 
-- [ ] **AN-1** : ajouter dans `NetworkUtil` une source de compteurs par
+- [x] **AN-1** : ajouter dans `NetworkUtil` une source de compteurs par
   interface :
   - API 31+ : `TrafficStats.getRxBytes(name)` / `getTxBytes(name)` ;
   - API < 31 ou échec : repli `/proc/net/dev` ;
@@ -414,18 +414,18 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
     silencieuse). Pour les remises à zéro/redémarrage, s'appuyer sur
     `CounterBaseline` (`CounterBaseline.kt`, #33) plutôt que sur une baisse de
     somme, et ne pas confondre disparition d'interface AP et reset de compteur.
-- [ ] **AN-2** : adapter `Sharing.detect` pour ne plus dépendre uniquement de
+- [x] **AN-2** : adapter `Sharing.detect` pour ne plus dépendre uniquement de
   `counters.keys` : énumérer `NetworkInterface.getNetworkInterfaces()`, croiser
   avec les compteurs `TrafficStats` et les préfixes AP ; conserver les règles
   `p2p*`/`lo`/exclusions actuelles. Gérer les remises à zéro de compteurs.
-- [ ] **AN-3** : évaluer le passage à `compileSdk = 36` et l'usage de
+- [x] **AN-3** : évaluer le passage à `compileSdk = 36` et l'usage de
   `TetheringManager` (API 36, `ACCESS_NETWORK_STATE`) pour obtenir la liste
   autoritaire des interfaces partagées ; garder un repli pour API < 36. Décision
   à prendre sur le niveau de risque CI/AGP.
-- [ ] **AN-4** : si aucun compteur n'est exploitable ou si la détection échoue,
+- [x] **AN-4** : si aucun compteur n'est exploitable ou si la détection échoue,
   renseigner `error` dans `Sharing.buildDoc` et le propager depuis
   `AndroidCollector` (ne pas écrire `0 o` comme si tout allait bien).
-- [ ] **AN-5** : compléter `SharingTest.kt` : nom `wlan*` avec adresse, AP sans
+- [x] **AN-5** : compléter `SharingTest.kt` : nom `wlan*` avec adresse, AP sans
   adresse, compteurs absents/illisibles, reset de compteurs, `error` non vide.
 
 ### P1 — partage Linux
