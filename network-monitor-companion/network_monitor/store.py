@@ -334,8 +334,14 @@ class Store:
         contract.atomic_write(DAYS_FILE, doc)
 
 
-def vnstat_day():
-    """Octets du jour, toutes interfaces, selon vnstat. None si indisponible."""
+def vnstat_day(today=None):
+    """Octets du jour `today` (local), toutes interfaces, selon vnstat.
+
+    vnstat n'écrit l'entrée du jour qu'à sa première mise à jour : la dernière
+    entrée de `traffic.day` peut encore être celle d'hier. Seule l'entrée datée
+    du jour courant compte ; une journée sans entrée vaut zéro. None si vnstat
+    est indisponible.
+    """
     import json
     import subprocess
 
@@ -350,13 +356,22 @@ def vnstat_day():
         data = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+    try:
+        year, month, day = (int(part) for part in (today or _today()).split("-"))
+    except (AttributeError, ValueError):
+        return None
     rx = tx = 0
     for interface in data.get("interfaces", []):
-        days = interface.get("traffic", {}).get("day", [])
-        if not days:
-            continue
-        rx += int(days[-1].get("rx", 0))
-        tx += int(days[-1].get("tx", 0))
+        for entry in interface.get("traffic", {}).get("day", []):
+            date = entry.get("date") or {}
+            try:
+                stamp = (int(date.get("year")), int(date.get("month")), int(date.get("day")))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if stamp != (year, month, day):
+                continue
+            rx += int(entry.get("rx", 0))
+            tx += int(entry.get("tx", 0))
     return rx, tx
 
 
