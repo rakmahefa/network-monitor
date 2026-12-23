@@ -17,6 +17,8 @@ class SocketAddressTests(unittest.TestCase):
         self.assertEqual(sockets.peer_address("*:*"), "")
         self.assertEqual(sockets.peer_address("0.0.0.0:*"), "")
         self.assertEqual(sockets.peer_address(""), "")
+        self.assertEqual(sockets.peer_address("[::ffff:8.8.8.8]:443"), "8.8.8.8")
+        self.assertEqual(sockets.peer_address("[::ffff:808:808]:443"), "8.8.8.8")
 
     def test_parse_ss_keeps_the_local_socket_address(self):
         output = """ESTAB 0 0 192.168.1.20:40000 203.0.113.10:443 users:(\"firefox\",pid=1,fd=3) ino:10
@@ -43,6 +45,16 @@ ESTAB 0 0 10.0.0.20:40001 203.0.113.11:443 users:(\"firefox\",pid=1,fd=4) ino:11
         self.assertEqual(totals["192.168.1.5"], (150, 15))
         self.assertEqual(totals["192.168.1.6"], (7, 1))
         self.assertNotIn("", totals)
+
+    def test_by_ip_merges_ipv4_mapped_with_plain_ipv4(self):
+        totals = sockets.by_ip(
+            [
+                (1, 100, 10, "::ffff:192.168.1.5"),
+                (2, 50, 5, "192.168.1.5"),
+                (3, 7, 1, "::ffff:c0a8:106"),
+            ]
+        )
+        self.assertEqual(totals, {"192.168.1.5": (150, 15), "192.168.1.6": (7, 1)})
 
     def test_by_ip_uses_only_positive_deltas(self):
         previous = [

@@ -40,6 +40,23 @@ def wireless_interfaces():
     return sorted(names)
 
 
+def canonical_address(text):
+    """Forme canonique d'une adresse IP, sans zone ; IPv4-mapped ramenée en IPv4.
+
+    `ss` expose parfois une socket IPv4 comme `::ffff:192.168.0.26` alors que
+    `ip addr` ne liste que `192.168.0.26`. Les deux formes désignent la même
+    adresse et doivent donc partager la même clé de table et d'interface.
+    """
+    value = (text or "").strip().split("%", 1)[0]
+    try:
+        parsed = ipaddress.ip_address(value)
+    except ValueError:
+        return ""
+    if getattr(parsed, "ipv4_mapped", None) is not None:
+        parsed = parsed.ipv4_mapped
+    return parsed.compressed
+
+
 def parse_interface_addresses(output):
     """Mappe les adresses IP locales vers leur interface.
 
@@ -53,8 +70,11 @@ def parse_interface_addresses(output):
             continue
         interface = fields[1].split("@", 1)[0]
         try:
-            address = ipaddress.ip_interface(fields[3]).ip.compressed
+            raw = str(ipaddress.ip_interface(fields[3]).ip)
         except ValueError:
+            continue
+        address = canonical_address(raw)
+        if not address:
             continue
         previous = addresses.get(address)
         if previous is None and address in addresses:
@@ -71,9 +91,8 @@ def interface_for_address(address, addresses):
         if scope:
             return scope.split("/", 1)[0]
         text = host
-    try:
-        host = ipaddress.ip_address(text).compressed
-    except ValueError:
+    host = canonical_address(text)
+    if not host:
         return ""
     interface = addresses.get(host)
     return interface if isinstance(interface, str) else ""

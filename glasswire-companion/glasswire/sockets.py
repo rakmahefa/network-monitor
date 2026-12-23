@@ -42,9 +42,21 @@ def socket_address(text):
     return host
 
 
+def canonical_peer(address):
+    """Adresse distante canonique : zone retirée, IPv4-mapped ramenée en IPv4."""
+    host = (address or "").split("%", 1)[0]
+    try:
+        parsed = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if getattr(parsed, "ipv4_mapped", None) is not None:
+        parsed = parsed.ipv4_mapped
+    return parsed.compressed
+
+
 def peer_address(text):
     """Adresse distante seule d'un champ `ss`, sans zone IPv6."""
-    return socket_address(text).split("%", 1)[0]
+    return canonical_peer(socket_address(text))
 
 
 def _loopback(address):
@@ -122,6 +134,7 @@ def by_ip(rows, previous=None):
     totals = {}
     for row in rows:
         inode, rx, tx, ip = row[0], row[1], row[2], row[-1]
+        ip = canonical_peer(ip)
         if not ip:
             continue
         if previous:
