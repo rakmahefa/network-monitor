@@ -389,18 +389,18 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
 
 ### P0 — visuel et marque
 
-- [ ] **NV-1 (Android)** : modifier `Alerts.summaryBody` pour produire une ligne
+- [x] **NV-1 (Android)** : modifier `Alerts.summaryBody` pour produire une ligne
   par métrique ; adapter `buildSummary` pour que `setContentText` ne contienne
   que la première ligne et `BigTextStyle` les cinq lignes. Mettre à jour les
   tests Android concernés.
-- [ ] **NV-2 (Bureau)** : modifier `quota_notify.summary_body` selon le même
+- [x] **NV-2 (Bureau)** : modifier `quota_notify.summary_body` selon le même
   format ; ajouter/adapter les tests `test_quota_notify.py` et
   `test_sharing.py` (assertions sur les lignes séparées, plus sur la ligne
   unique).
-- [ ] **NV-3 (Marque)** : unifier `--app-name` dans `alertd.py`
+- [x] **NV-3 (Marque)** : unifier `--app-name` dans `alertd.py`
   (`_send_notification` et `_send_summary`) vers « Network Monitor » ; vérifier
   qu'aucun autre libellé utilisateur ne reste en « GlassWire ».
-- [ ] **NV-4 (Spécification)** : figer le format dans un test de contrat ou une
+- [x] **NV-4 (Spécification)** : figer le format dans un test de contrat ou une
   fonction commune de formatage par plateforme (ordre des lignes, libellés,
   cas `indisponible`), pour éviter une nouvelle dérive Android/bureau.
 

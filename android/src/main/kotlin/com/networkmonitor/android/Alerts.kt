@@ -288,12 +288,17 @@ object Alerts {
         wifi: Long,
         shared: Long,
         clock: String,
+        sharedError: String = "",
     ): String {
         val lines = ArrayList<String>()
+        lines.add("Mobile : ${Formatters.fmtBytes(max(mobile, 0L))}")
+        lines.add("Wi-Fi : ${Formatters.fmtBytes(max(wifi, 0L))}")
         lines.add(
-            "Mobile : ${Formatters.fmtBytes(max(mobile, 0L))} · " +
-                "Wi-Fi : ${Formatters.fmtBytes(max(wifi, 0L))} · " +
-                "Partage Wi-Fi : ${Formatters.fmtBytes(max(shared, 0L))}",
+            if (sharedError.trim().isNotEmpty()) {
+                "Partage Wi-Fi : indisponible"
+            } else {
+                "Partage Wi-Fi : ${Formatters.fmtBytes(max(shared, 0L))}"
+            },
         )
         val limit = max(quota.bytes, 0L)
         val consumed = max(quota.consumed, 0L)
@@ -534,8 +539,9 @@ object Alerts {
         shared: Long,
         clock: String,
         ongoing: Boolean,
+        sharedError: String = "",
     ): Notification {
-        val body = summaryBody(quota, mobile, wifi, shared, clock)
+        val body = summaryBody(quota, mobile, wifi, shared, clock, sharedError)
         val firstLine = body.lineSequence().firstOrNull() ?: SUMMARY_TITLE
         val builder = newBuilder(context, CHANNEL_STATUS_ID)
             .setSmallIcon(R.drawable.ic_stat_monitor)
@@ -562,6 +568,7 @@ object Alerts {
         var mobile = 0L
         var wifi = 0L
         var shared = 0L
+        var sharedError = ""
         val today = CalendarUtil.localDay()
         try {
             val store = MonitorRuntime.store(context)
@@ -570,7 +577,9 @@ object Alerts {
             }
             val sharingSet = Sharing.activeInterfaces(store)
             if (store.sharingFile.exists()) {
-                shared = Sharing.todayTotal(JSONObject(store.readText(store.sharingFile)), today)
+                val sharingDoc = JSONObject(store.readText(store.sharingFile))
+                shared = Sharing.todayTotal(sharingDoc, today)
+                sharedError = sharingDoc.str("error")
             }
             val bucket = TrafficStore.read(store).day(today)
             if (bucket != null) {
@@ -582,7 +591,7 @@ object Alerts {
             }
         } catch (_: Throwable) {
         }
-        return buildSummary(context, quota, mobile, wifi, shared, CalendarUtil.localClock(), true)
+        return buildSummary(context, quota, mobile, wifi, shared, CalendarUtil.localClock(), true, sharedError)
     }
 
     fun updateSummary(
@@ -593,11 +602,12 @@ object Alerts {
         shared: Long,
         clock: String,
         ongoing: Boolean = MonitorRuntime.serviceActive,
+        sharedError: String = "",
     ): Boolean {
         if (!canNotify(context)) return false
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
         ensureChannels(manager)
-        manager.notify(SUMMARY_ID, buildSummary(context, quota, mobile, wifi, shared, clock, ongoing))
+        manager.notify(SUMMARY_ID, buildSummary(context, quota, mobile, wifi, shared, clock, ongoing, sharedError))
         return true
     }
 

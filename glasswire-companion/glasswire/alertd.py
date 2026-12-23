@@ -163,7 +163,7 @@ def clear_quota_notifications():
 
 
 def _send_notification(summary, body, icon, urgency, action=None):
-    base = ["notify-send", "--app-name=GlassWire", f"--icon={icon}", f"--urgency={urgency}"]
+    base = ["notify-send", "--app-name=Network Monitor", f"--icon={icon}", f"--urgency={urgency}"]
     if action:
         # --action implique --wait : le fil attend le clic sans bloquer le démon.
         # --id-fd transmet l'identifiant pour pouvoir fermer la notification.
@@ -479,7 +479,7 @@ class AlertDaemon:
             previous = int(self._quota_state.get("summary_id") or 0)
         command = [
             "notify-send",
-            "--app-name=GlassWire",
+            "--app-name=Network Monitor",
             "--icon=network-monitor",
             "--urgency=low",
             "--expire-time=0",

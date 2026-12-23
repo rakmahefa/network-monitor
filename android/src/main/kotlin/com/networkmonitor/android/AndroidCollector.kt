@@ -1342,6 +1342,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             nowElapsed,
             sharingTodayTotal,
             sharingSet,
+            sharingDoc.str("error"),
             forceSummary,
         )
 
@@ -1925,6 +1926,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         nowElapsed: Long,
         sharingToday: Long,
         excludedInterfaces: Set<String>,
+        sharingError: String = "",
         forceSummary: Boolean = false,
     ) {
         val snapshot = QuotaSnapshot.fromDoc(quotaDoc)
@@ -1968,6 +1970,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 sharingToday,
                 CalendarUtil.localClock(nowWall),
                 ongoing = MonitorRuntime.serviceActive,
+                sharedError = sharingError,
             )
             if (posted) lastSummaryMs = nowElapsed
         }

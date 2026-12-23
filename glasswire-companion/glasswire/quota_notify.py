@@ -132,14 +132,18 @@ def detail_for(event_type, doc):
     return text
 
 
-def summary_body(doc, mobile_bytes, wifi_bytes, clock, shared_bytes=0):
+def summary_body(doc, mobile_bytes, wifi_bytes, clock, shared_bytes=0, shared_error=""):
     doc = doc or {}
     mobile = max(int(mobile_bytes or 0), 0)
     wifi = max(int(wifi_bytes or 0), 0)
     shared = max(int(shared_bytes or 0), 0)
+    shared_label = (
+        "indisponible" if str(shared_error or "").strip() else fmt_bytes(shared)
+    )
     lines = [
-        f"Mobile : {fmt_bytes(mobile)} · Wi-Fi : {fmt_bytes(wifi)}"
-        f" · Partage Wi-Fi : {fmt_bytes(shared)}"
+        f"Mobile : {fmt_bytes(mobile)}",
+        f"Wi-Fi : {fmt_bytes(wifi)}",
+        f"Partage Wi-Fi : {shared_label}",
     ]
     enabled = bool(doc.get("enabled", False))
     error = str(doc.get("error") or "").strip()

@@ -220,10 +220,11 @@ class SharingIntegrationTests(unittest.TestCase):
             "error": "",
         }
         body = quota_notify.summary_body(doc, 300, 700, "10:30", 900)
-        first_line = body.splitlines()[0]
-        self.assertIn("Mobile : 300 o", first_line)
-        self.assertIn("Wi-Fi : 700 o", first_line)
-        self.assertIn("Partage Wi-Fi : 900 o", first_line)
+        lines = body.splitlines()
+        self.assertEqual(lines[0], "Mobile : 300 o")
+        self.assertEqual(lines[1], "Wi-Fi : 700 o")
+        self.assertEqual(lines[2], "Partage Wi-Fi : 900 o")
+        self.assertEqual(len(lines), 5)
 
 
 if __name__ == "__main__":

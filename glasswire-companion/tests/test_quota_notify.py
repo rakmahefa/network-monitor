@@ -144,12 +144,22 @@ class QuotaStateMachineTests(unittest.TestCase):
 
     def test_summary_body_reports_networks_and_quota(self):
         body = quota_notify.summary_body(quota_doc(500), 300, 700, "10:30")
-        self.assertIn("Mobile : 300 o", body)
-        self.assertIn("Wi-Fi : 700 o", body)
-        self.assertIn("Quota : 50 %", body)
-        self.assertIn("10:30", body)
+        self.assertEqual(
+            body.splitlines(),
+            [
+                "Mobile : 300 o",
+                "Wi-Fi : 700 o",
+                "Partage Wi-Fi : 0 o",
+                "Quota : 50 % · reste 500 o",
+                "Dernier relevé : 10:30",
+            ],
+        )
         exceeded = quota_notify.summary_body(quota_doc(1200), 0, 0, "10:30")
         self.assertIn("Quota dépassé : 120 %", exceeded)
+        unavailable = quota_notify.summary_body(
+            quota_doc(500), 0, 0, "10:30", 0, shared_error="mesure indisponible"
+        )
+        self.assertEqual(unavailable.splitlines()[2], "Partage Wi-Fi : indisponible")
 
     def test_quota_notifications_use_the_network_monitor_icon(self):
         for event_type in (

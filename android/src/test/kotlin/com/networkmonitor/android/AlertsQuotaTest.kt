@@ -117,10 +117,26 @@ class AlertsQuotaTest {
     @Test
     fun summaryBodyMatchesCompanionFormat() {
         val body = Alerts.summaryBody(doc(500L), 300L, 700L, 0L, "10:30")
-        assertTrue(body.contains("Mobile : 300 o · Wi-Fi : 700 o"))
-        assertTrue(body.contains("Quota : 50 %"))
-        assertTrue(body.contains("10:30"))
+        assertEquals(
+            listOf(
+                "Mobile : 300 o",
+                "Wi-Fi : 700 o",
+                "Partage Wi-Fi : 0 o",
+                "Quota : 50 % · reste 500 o",
+                "Dernier relevé : 10:30",
+            ),
+            body.split("\n"),
+        )
         val exceeded = Alerts.summaryBody(doc(1200L), 0L, 0L, 0L, "10:30")
         assertTrue(exceeded.contains("Quota dépassé : 120 %"))
+        val unavailable = Alerts.summaryBody(
+            doc(500L),
+            0L,
+            0L,
+            0L,
+            "10:30",
+            sharedError = "mesure indisponible",
+        )
+        assertEquals("Partage Wi-Fi : indisponible", unavailable.split("\n")[2])
     }
 }
