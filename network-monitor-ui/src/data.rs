@@ -652,18 +652,27 @@ fn aggregate_period(
     today_attr: (u64, u64),
     today_other: (u64, u64),
     today_covered: bool,
+    tracking: &tracking::Tracking,
 ) -> PeriodApps {
     let mut out = PeriodApps::default();
     for day in period_window(today, period) {
         if day == today {
+            let mut hidden = (0u64, 0u64);
             for app in today_apps {
+                if tracking.is_excluded(&app.name) {
+                    hidden.0 += app.rx;
+                    hidden.1 += app.tx;
+                    continue;
+                }
                 let slot = out.apps.entry(app.name.clone()).or_insert((0, 0));
                 slot.0 += app.rx;
                 slot.1 += app.tx;
             }
-            out.attr += today_attr.0 + today_attr.1;
-            out.other_rx += today_other.0;
-            out.other_tx += today_other.1;
+            // Les octets d'une application masquée basculent dans « Autre » :
+            // somme(applications) + Autre reste égal au total de la période.
+            out.attr += today_attr.0.saturating_sub(hidden.0) + today_attr.1.saturating_sub(hidden.1);
+            out.other_rx += today_other.0 + hidden.0;
+            out.other_tx += today_other.1 + hidden.1;
             if today_covered {
                 out.covered += 1;
             }
@@ -674,16 +683,23 @@ fn aggregate_period(
             continue;
         }
         out.covered += 1;
-        let (rx, tx) = sums(apps);
-        out.attr += rx + tx;
-        if let Some(use_day) = day_uses.iter().find(|item| item.day == day) {
-            out.other_rx += use_day.rx.saturating_sub(rx);
-            out.other_tx += use_day.tx.saturating_sub(tx);
-        }
+        let mut kept = (0u64, 0u64);
         for (name, (rx, tx)) in apps {
+            if tracking.is_excluded(name) {
+                continue;
+            }
+            kept.0 += rx;
+            kept.1 += tx;
             let slot = out.apps.entry(name.clone()).or_insert((0, 0));
             slot.0 += rx;
             slot.1 += tx;
+        }
+        // `attr` ne compte plus que les applications listées ; le reste du
+        // total du jour (masquées comprises) va dans « Autre ».
+        out.attr += kept.0 + kept.1;
+        if let Some(use_day) = day_uses.iter().find(|item| item.day == day) {
+            out.other_rx += use_day.rx.saturating_sub(kept.0);
+            out.other_tx += use_day.tx.saturating_sub(kept.1);
         }
     }
     out
@@ -879,12 +895,6 @@ fn period_window(today: &str, period: i64) -> Vec<String> {
         return vec![today.to_string()];
     }
     (start..=base).rev().map(format_day).collect()
-}
-
-fn sums(totals: &HashMap<String, (u64, u64)>) -> (u64, u64) {
-    totals
-        .values()
-        .fold((0, 0), |(rx, tx), (r, t)| (rx + r, tx + t))
 }
 
 /// Totaux lus dans `app-totals.json`, écrit par le démon d'alertes.
@@ -1695,7 +1705,6 @@ fn collect(view: &View) -> Snapshot {
     let other_tx = day_all.1.saturating_sub(totals.start_tx).saturating_sub(attr_tx);
     let since_label = totals.since.clone();
     let mut list = totals.apps;
-    keep_tracked(&mut list, &tracking);
 
     // ---- Période partagée : 1, 7 ou 30 (fenêtre calendaire en cours) ----
     let chart_days = day_list(&points);
@@ -1710,7 +1719,9 @@ fn collect(view: &View) -> Snapshot {
         (attr_rx, attr_tx),
         (other_rx, other_tx),
         !apps_stale,
+        &tracking,
     );
+    keep_tracked(&mut list, &tracking);
     let per_attr = aggregate.attr;
     let per_other_rx = aggregate.other_rx;
     let per_other_tx = aggregate.other_tx;
@@ -1720,7 +1731,6 @@ fn collect(view: &View) -> Snapshot {
         .into_iter()
         .map(|(name, (rx, tx))| AppUse { name, rx, tx, icon: None, live_bps: None })
         .collect();
-    keep_tracked(&mut apps_period, &tracking);
     apps_period.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
     let apps_period_total = apps_period.len();
     apps_period.truncate(24);
@@ -2028,6 +2038,7 @@ mod tests {
             (0, 0),
             (0, 0),
             false,
+            &tracking::Tracking::default(),
         );
         // Seuls le 12 et le 13 comptent : le 6 est hors fenêtre et n'est pas
         // utilisé pour remplir le jour manquant du 11.
@@ -2049,6 +2060,7 @@ mod tests {
             (0, 0),
             (0, 0),
             true,
+            &tracking::Tracking::default(),
         );
         assert_eq!(aggregate.covered, 2);
         assert!(aggregate.apps.contains_key("inside"));
@@ -2163,6 +2175,7 @@ mod tests {
             (0, 0),
             (0, 0),
             false,
+            &tracking::Tracking::default(),
         );
         assert_eq!(aggregate.covered, 10);
         // « Autre » est calculé pour chaque jour couvert : 10 × (100 − 60).
@@ -2203,6 +2216,7 @@ mod tests {
             (0, 0),
             (0, 0),
             true,
+            &tracking::Tracking::default(),
         );
         assert_eq!(aggregate.apps.get("firefox"), Some(&(100, 50)));
         // « Autre » vient du total toutes interfaces (150/50) moins les apps.
@@ -2560,5 +2574,53 @@ mod tests {
         assert_eq!(apps[0].name, "codex");
         keep_tracked(&mut apps, &tracking::Tracking::default());
         assert_eq!(apps.len(), 1);
+    }
+
+    #[test]
+    fn hidden_apps_bytes_fall_into_other() {
+        let tracking = tracking::Tracking {
+            excluded: vec!["steam".to_string()],
+            ..Default::default()
+        };
+        // Aujourd'hui : totals.apps contient steam (20,2) et codex (10,5),
+        // attr = somme de toutes les applications de app-totals.json.
+        let today_apps = vec![
+            AppUse { name: "codex".to_string(), rx: 10, tx: 5, icon: None, live_bps: None },
+            AppUse { name: "steam".to_string(), rx: 20, tx: 2, icon: None, live_bps: None },
+        ];
+        let today_attr = (30, 7);
+        let today_other = (100, 40);
+        let empty_archive = Archive::new();
+        let today = aggregate_period(
+            "2026-12-16", 1, &empty_archive, &[], &today_apps, today_attr, today_other, true, &tracking,
+        );
+        // La ligne masquée disparaît de la liste…
+        assert_eq!(today.apps.len(), 1);
+        assert_eq!(today.apps["codex"], (10, 5));
+        // …mais ses octets vont dans « Autre » et attr ne les compte plus.
+        assert_eq!(today.attr, 15);
+        assert_eq!(today.other_rx, 120);
+        assert_eq!(today.other_tx, 42);
+        let total = today_attr.0 + today_attr.1 + today_other.0 + today_other.1;
+        let listed: u64 = today.apps.values().map(|(rx, tx)| rx + tx).sum();
+        assert_eq!(listed + today.other_rx + today.other_tx, total);
+
+        // Jours archivés : même invariant, les octets masqués restent dans le total.
+        let mut archive = Archive::new();
+        let mut day = HashMap::new();
+        day.insert("codex".to_string(), (10u64, 5u64));
+        day.insert("steam".to_string(), (20u64, 2u64));
+        archive.insert("2026-12-15".to_string(), day);
+        let day_uses = vec![DayUse { day: "2026-12-15".to_string(), rx: 100, tx: 40, ..Default::default() }];
+        let past = aggregate_period(
+            "2026-12-16", 7, &archive, &day_uses, &[], (0, 0), (0, 0), false, &tracking,
+        );
+        assert_eq!(past.apps["codex"], (10, 5));
+        assert!(!past.apps.contains_key("steam"));
+        assert_eq!(past.attr, 15);
+        assert_eq!(past.other_rx, 90); // 100 - 10 (codex), steam compris dans Autre
+        assert_eq!(past.other_tx, 35); // 40 - 5
+        let listed: u64 = past.apps.values().map(|(rx, tx)| rx + tx).sum();
+        assert_eq!(listed + past.other_rx + past.other_tx, 140);
     }
 }
