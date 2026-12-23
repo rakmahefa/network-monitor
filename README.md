@@ -70,7 +70,7 @@ temporaire puis `os.replace`).
 | `devices.json` | appareils du réseau local et SSID observé |
 | `ssid.json` | trafic mesuré par Wi-Fi (SSID), par jour et par période |
 | `traffic.json` | magasin de trafic unifié : cellules (app, réseau, interface) par heure et par jour, 90 jours |
-| `sharing.json` | partage Wi-Fi (point d'accès) : volume du jour, interfaces AP et archive 90 jours, hors quota |
+| `sharing.json` | partage Wi-Fi (point d'accès) : volume du jour, interfaces AP, état/erreur et archive 90 jours, hors quota |
 
 Le démon écrit `traffic.json` (kind `traffic-store`) : les octets mesurés par
 interface sont classés par réseau (SSID, « Données mobiles », « Hors Wi-Fi »,
@@ -87,9 +87,14 @@ aujourd'hui) affichent une barre par jour, avec le détail par application.
 
 Le trafic des appareils connectés au point d'accès de la machine (partage
 Wi-Fi) est suivi à part dans `sharing.json` : interfaces détectées via `iw dev`
-(mode AP) ou leurs noms (`ap*`, `uap*`, `swlan*`, `softap*`), volume du jour et
-archive 90 jours. Il est purement informatif : il n'entre ni dans le quota de
-données, ni dans `traffic.json`, ni dans `ssid.json`.
+(mode AP), avec repli sur les noms (`ap*`, `uap*`, `swlan*`, `softap*`) dans
+`/sys/class/net` si `iw` est absent, échoue ou ne renvoie rien ; volume du jour
+et archive 90 jours. Si ni `iw` ni `/sys/class/net` ne sont consultables,
+`sharing.json` porte `error = "détection du partage indisponible"` et le résumé
+affiche `Partage Wi-Fi : indisponible` au lieu d'un `0 o` trompeur. Un jour
+sans trafic reste légitimement à `0 o` avec `error` vide. Le partage est
+purement informatif : il n'entre ni dans le quota de données, ni dans
+`traffic.json`, ni dans `ssid.json`.
 
 L'interface Rust lit ces documents. Elle ne mesure pas et n'écrit pas la
 configuration. Chaque contrat est gardé en mémoire avec son empreinte
@@ -228,13 +233,61 @@ données » (bureau : `notify-send --action` dans un fil dédié, meilleur effor
 selon le serveur ; Android : extra `open=quota`). Toutes portent l'icône
 Network Monitor (`network-monitor` sur bureau, `ic_stat_monitor` sur Android) ;
 sur Android, les alertes de quota gardent la couleur jaune/rouge via
-`setColor`. Le résumé « Données utilisées aujourd'hui » indique Mobile, Wi-Fi
-et Partage Wi-Fi du jour, et est mis à jour au plus toutes les 60 s :
-notification remplaçable sur bureau (`--print-id` / `--replace-id`), résumé du
-groupe `network-monitor` sur Android (canaux `network-monitor`,
-`network-monitor-quota` et `network-monitor-status`). Quand le suivi continu
-Android est actif, ce résumé devient la notification `ongoing` du service de
-premier plan ; le désactiver arrête le service et retire la notification.
+`setColor`. Le nom d'application des notifications bureau est
+`Network Monitor` (`--app-name=Network Monitor`), comme le canal et l'icône
+Android.
+
+Le résumé « Données utilisées aujourd'hui » est multiligne, une ligne par
+métrique dans cet ordre stable :
+
+```text
+Mobile : 11,2 Mo
+Wi-Fi : 701,2 Mo
+Partage Wi-Fi : 0 o
+Quota : 42 % · reste 292,1 Mo
+Dernier relevé : 08:32
+```
+
+`Partage Wi-Fi` affiche `indisponible` quand `sharing.json` porte un `error`
+non vide, jamais un `0 o` ambigu. Android met `setContentText` sur la première
+ligne et le corps complet dans `BigTextStyle` (cinq lignes) ; le résumé est
+remplaçable sur bureau (`--print-id` / `--replace-id`) et dans le groupe
+`network-monitor` sur Android (canaux `network-monitor`,
+`network-monitor-quota` et `network-monitor-status`), mis à jour au plus
+toutes les 60 s. Quand le suivi continu Android est actif, ce résumé devient la
+notification `ongoing` du service de premier plan ; le désactiver arrête le
+service et retire la notification.
+
+### Alertes de pic de trafic
+
+Un pic est signalé après `alerts.spike_samples` mesures au-dessus de
+`alerts.spike_mb_per_s`, avec le délai `alerts.cooldown_s`, sur le débit des
+interfaces hors `alerts.ignore_interfaces` et hors partage Wi-Fi actif. La
+notification « Pic de trafic réseau » affiche les débits et le seuil, puis une
+ligne d'attribution :
+
+- bureau : `Principal contributeur : <app> (PID <pid>)` pour le processus
+  propriétaire des sockets TCP de l'utilisateur, avec l'action « Arrêter
+  <app> » (voir ci-dessous) ; `Attribution : non attribuée` sinon. Seuls le TCP
+  est observé (pas l'UDP/QUIC), une socket peut être partagée et un processus
+  multi-processus n'est pas exhaustif ;
+- Android : `Application au premier plan : <app> (indicatif)` si
+  `UsageStatsManager` (`PACKAGE_USAGE_STATS` accordé) a vu une activité reprise
+  dans les 15 dernières secondes, `Attribution : non attribuée` sinon. Ce n'est
+  pas une preuve de causalité : `NetworkStatsManager` agrège des buckets de
+  plusieurs heures et `TrafficStats` par UID ne voit que l'UID appelant. Une
+  attribution exacte nécessiterait un `VpnService`, hors périmètre.
+
+L'action d'arrêt est bornée. Sur bureau, « Arrêter <app> » n'est proposée que
+pour un processus de l'utilisateur du démon (UID non root, PID > 1, différent
+du démon, date de démarrage `/proc/<pid>/stat` connue) ; au clic, l'UID et la
+date de démarrage sont revérifiés pour écarter un PID recyclé, puis `SIGTERM`
+est envoyé et le résultat est journalisé et notifié. Sur Android, aucun
+force-stop tiers n'est possible : l'action « Arrêter… » ouvre simplement
+l'écran système des informations de l'application
+(`Settings.ACTION_APPLICATION_DETAILS_SETTINGS`). Les événements `spike` de
+`events.jsonl` conservent les champs de base et ajoutent au besoin `app`,
+`pid` et `attribution`, sans casser les anciens événements.
 
 ## Mesure et limites
 
@@ -280,7 +333,14 @@ premier plan ; le désactiver arrête le service et retire la notification.
   buckets `NetworkStatsManager.queryDetails` (Wi-Fi et mobile) lorsque
   l'accès « Utilisation des données » est accordé ; sans cet accès, le repli
   `TrafficStats` par UID ne mesure en pratique que Network Monitor et
-  l'interface l'indique clairement. La granularité des buckets est définie
+  l'interface l'indique clairement. Les compteurs par interface viennent de
+  `TrafficStats.getRxBytes(String)` / `getTxBytes(String)` sur API 31+ (repli
+  `/proc/net/dev` si la source API est vide ou indisponible), avec l'erreur
+  explicite `compteurs réseau indisponibles` ou `compteurs par interface
+  indisponibles` quand aucune source fiable n'est lisible. La détection du
+  partage croise les noms d'interface, les préfixes AP et, sur API 36+,
+  `TetheringManager` (`TetheringEventCallback`) sans permission
+  supplémentaire. La granularité des buckets est définie
   par l'appareil (le plus souvent 2 h ; elle peut varier selon l'appareil) et
   un rafraîchissement échoué conserve
   les dernières données du jour en état « périmé ». Il n'y a pas d'historique
@@ -288,7 +348,11 @@ premier plan ; le désactiver arrête le service et retire la notification.
   comme « SSID masqué ». Les appareils viennent de `/proc/net/arp` et de la
   passerelle, avec un balayage local limité (pas de `nmap`). La page
   Alertes utilise les notifications Android et son propre journal
-  `events.jsonl`.
+  `events.jsonl`. Le résumé est découpé en une ligne par métrique (Android :
+  première ligne en vue repliée, corps complet en `BigTextStyle`) et la marque
+  affichée est partout « Network Monitor ». Les pics ne sont attribuables
+  qu'à titre indicatif via l'application au premier plan, et l'action
+  « Arrêter… » ouvre les réglages Android sans promettre de force-stop.
 
 ## Tests
 
@@ -299,7 +363,10 @@ cd network-monitor-ui && cargo test
 
 Les tests Python couvrent la lecture de `devices.json`, les erreurs et les
 commandes, l'agrégation horaire par application, les bornes de journée et le
-changement d'heure, le suivi du SSID et l'analyse des adresses TCP.
+changement d'heure, le suivi du SSID et l'analyse des adresses TCP. Les tests
+JVM Android s'exécutent avec `./gradlew :android:testDebugUnitTest` (SDK
+Android 36) et couvrent les contrats, le partage Wi-Fi, le résumé et les
+alertes de pic.
 
 ## Licence
 

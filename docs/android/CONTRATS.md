@@ -253,24 +253,46 @@ Le seuil et l'attribution portent sur le même périmètre : interfaces hors
 
 ### Notifications de quota
 
-Canaux Android :
+Canaux Android (tous créés par `Alerts.ensureChannels`) :
 
-- `network-monitor` (importance par défaut) : pics et nouvelles applis ;
-- `network-monitor-quota` (importance par défaut) : avertissement,
-  dépassement et rappel ;
-- `network-monitor-status` (importance basse, silencieux) : résumé du jour.
+- `network-monitor` (nom « Network Monitor », importance par défaut) : pics et
+  nouvelles applis ;
+- `network-monitor-quota` (nom « Alertes de quota », importance par défaut) :
+  avertissement, dépassement et rappel ;
+- `network-monitor-status` (nom « Résumé du jour », importance basse,
+  silencieux) : résumé du jour.
 
-Groupe `network-monitor`. IDs : résumé `1000` (Mobile / Wi-Fi / Partage Wi-Fi
-du jour + état du quota + heure du dernier relevé, `setGroupSummary`,
-`setOnlyAlertOnce`, `BigTextStyle`), avertissement `1101`, dépassement `1102`,
-rappel `1103`, alertes existantes `1001`. Toutes les notifications utilisent
-la petite icône monochrome `R.drawable.ic_stat_monitor` (Network Monitor) ;
-les alertes de quota gardent la couleur jaune (`0xFFFFA000`) ou rouge
-(`0xFFD32F2F`) appliquée par `setColor`. Les notifications de quota et le résumé portent
-l'action « Gérer » qui ouvre l'application avec l'extra `open=quota` (page
-« Volume de données »). Quand le service de suivi continu tourne, le résumé
-`1000` est la notification `ongoing` du service (`setOngoing(true)`), mise à
-jour à chaque tick de 60 s ; il est annulé à l'arrêt du service.
+Groupe `network-monitor`. IDs : résumé `1000`, avertissement `1101`,
+dépassement `1102`, rappel `1103`, alertes existantes `1001`. Toutes les
+notifications utilisent la petite icône monochrome
+`R.drawable.ic_stat_monitor` (Network Monitor) et le nom d'application
+« Network Monitor » ; les alertes de quota gardent la couleur jaune
+(`0xFFFFA000`) ou rouge (`0xFFD32F2F`) appliquée par `setColor`. Les
+notifications de quota et le résumé portent l'action « Gérer » qui ouvre
+l'application avec l'extra `open=quota` (page « Volume de données »).
+
+#### Résumé du jour
+
+Titre `Données utilisées aujourd'hui`, corps multiligne avec une ligne par
+métrique dans cet ordre stable :
+
+```text
+Mobile : {octets}
+Wi-Fi : {octets}
+Partage Wi-Fi : {octets ou "indisponible"}
+Quota : {pourcentage} % · reste {octets} | dépassé {pourcentage} % [· +{octets}] | désactivé | calcul indisponible
+Dernier relevé : HH:MM
+```
+
+`Partage Wi-Fi : indisponible` est affiché dès que `error` de `sharing.json`
+est non vide. Android met la première ligne (`Mobile : ...`) dans
+`setContentText` et les cinq lignes dans `BigTextStyle` ; la notification est
+`setGroupSummary(true)`, `setOnlyAlertOnce(true)`, non auto-annulable. Sur
+bureau, `quota_notify.summary_body` produit exactement les mêmes lignes et le
+corps est passé à `notify-send --app-name=Network Monitor --expire-time=0`
+(remplaçable via `--print-id` / `--replace-id`). Quand le service de suivi
+continu tourne, le résumé `1000` est `ongoing` (`setOngoing(true)`), mis à jour
+à chaque tick de 60 s ; il est annulé à l'arrêt du service.
 
 Seuils fixes : avertissement à 90 %, dépassement à 100 %. Une seule alerte de
 chaque type par période (`period + start + end`), un saut direct au-delà de
@@ -393,10 +415,21 @@ est purement informatif et exclu du quota.
   interfaces listées dans `interfaces` (AP actives) sont exclues du quota et du
   magasin de trafic, sinon une interface redevenue station resterait exclue à vie.
 - `today*` décrit le jour local courant ; `days` conserve 90 jours.
-- Détection Android : `/proc/net/dev` et `NetworkUtil` (noms `ap*`, `uap*`,
-  `swlan*`, `softap*`, ou interface Wi-Fi avec adresse locale distincte du
-  Wi-Fi connecté et du réseau actif ; `p2p*` et `lo` exclus). Bureau : `iw dev`
-  (type `AP`), repli sur les mêmes noms dans `/sys/class/net`.
+- `error` est vide quand la détection a pu s'exécuter (même sans interface AP)
+  et contient un message court sinon (`détection du partage indisponible`,
+  `compteurs réseau indisponibles` ou `compteurs par interface
+  indisponibles` côté Android). Il est effacé dès que la source redevient
+  disponible.
+- Détection Android : `NetworkUtil.interfaceNames()` (`NetworkInterface`),
+  compteurs API 31+ `TrafficStats.getRxBytes/getTxBytes(String)` (repli
+  `/proc/net/dev`) et `TetheringManager` API 36+ (`TetheringEventCallback`).
+  Sont AP les noms `ap*`, `uap*`, `swlan*`, `softap*`, `wifi_ap*`, les
+  interfaces Wi-Fi distinctes du Wi-Fi connecté et du réseau actif avec une
+  adresse locale, ou les interfaces signalées par `TetheringManager` ;
+  `p2p*` et `lo` sont exclus. Bureau : `iw dev` (type `AP`) puis, si `iw` est
+  absent, échoue ou renvoie une liste vide, repli sur les mêmes préfixes dans
+  `/sys/class/net` ; l'erreur `détection du partage indisponible` n'est
+  produite que si `iw` et `/sys/class/net` sont tous deux inutilisables.
 - Un volume d'un autre jour est affiché à zéro par l'interface Rust jusqu'au
   prochain relevé ; ce n'est jamais une erreur.
 

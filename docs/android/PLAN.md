@@ -3,10 +3,11 @@
 > État : **implémenté, validation APK en attente de la CI**. Le module Kotlin
 > (`android/`), le pont Rust (`network-monitor-ui/src/android.rs`),
 > `Dioxus.toml` et le job CI `android` sont en place. Le Kotlin compile contre
-> `android-34` (Kotlin 2.0.20) et le pont Rust Android passe `cargo check` et
-> `cargo clippy` ciblés ; l'assemblage APK via Gradle/NDK r28 reste exécuté
-> dans le job CI. Aucun SDK, NDK ou Gradle Android n'est installé sur la
-> machine de développement.
+> `android-36` (`compileSdk = 36`, `buildToolsVersion = "36.0.0"`,
+> `targetSdk = 34`, Kotlin 2.0.20) et le pont Rust Android passe `cargo check`
+> et `cargo clippy` ciblés ; les tests JVM passent avec
+> `./gradlew :android:testDebugUnitTest`. L'assemblage APK via Gradle/NDK r28
+> reste exécuté dans le job CI.
 
 ## 1. Objectif
 
@@ -235,7 +236,7 @@ déduction des octets déjà attribués à cette interface.
 - [x] `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`
   et build desktop inchangés.
 - [x] Tests Python inchangés.
-- [x] Compilation de contrôle du Kotlin (kotlinc contre `android-34`) et du
+- [x] Compilation de contrôle du Kotlin (kotlinc contre `android-36`) et du
   pont Rust Android (`cargo check`/`cargo clippy --target x86_64-linux-android`).
 - [ ] Build APK dans la CI et téléchargement de l'artefact.
 - [x] Mise à jour du README (section Android, limites, artefact CI).

@@ -28,11 +28,13 @@ courant est dans [`android/PLAN.md`](android/PLAN.md).
 
 Le portage est **implémenté** : le module Kotlin `android/`, le pont JNI
 Rust (`network-monitor-ui/src/android.rs`), la configuration `Dioxus.toml`
-et le job CI `android` sont en place. Le code Kotlin compile contre
-`android-34` (Kotlin 2.0.20) et le pont Rust Android passe `cargo check` et
-`cargo clippy` ciblés. L'assemblage de l'APK via Gradle et le NDK r28 reste
-validé par le job CI `android` ; aucun SDK, NDK ou Gradle Android n'est
-installé sur la machine de développement.
+et le job CI `android` sont en place. Le module compile avec
+`compileSdk = 36`, `buildToolsVersion = "36.0.0"`, `minSdk = 24` et
+`targetSdk = 34` (Kotlin 2.0.20, AGP 8.5.2, Gradle 8.7 ; voir
+`android/build.gradle.kts`, `gradle.properties` et `docs/android/CI.md`).
+Les tests JVM passent avec `./gradlew :android:testDebugUnitTest` ; le pont
+Rust Android passe `cargo check` et `cargo clippy` ciblés. L'assemblage de
+l'APK via Gradle et le NDK r28 reste validé par le job CI `android`.
 
 ## Commandes
 
@@ -71,7 +73,33 @@ jaune/rouge via `setColor`.
 
 Le trafic des appareils connectés au point d'accès (partage Wi-Fi) est suivi
 dans `sharing.json` et affiché dans la cellule « Partage Wi-Fi » de l'Aperçu et
-dans le résumé de notification ; il reste hors quota.
+dans le résumé de notification ; il reste hors quota. Le contrat distingue
+inactif, actif sans trafic (0 légitime), actif mesuré et indisponible
+(`error` non vide → `Partage Wi-Fi : indisponible`). La mesure vient de
+`TrafficStats.getRxBytes(String)` / `getTxBytes(String)` sur API 31+, avec
+repli `/proc/net/dev` ; si aucune source n'est lisible, l'erreur est propagée
+dans `sharing.json`. La détection croise les noms d'interface, les préfixes AP
+et `TetheringManager` sur API 36+ (aucune permission supplémentaire).
+
+## Notifications et alertes de pic
+
+Le résumé « Données utilisées aujourd'hui » est multiligne : une ligne par
+métrique (`Mobile`, `Wi-Fi`, `Partage Wi-Fi`, `Quota`, `Dernier relevé`).
+Android place la première ligne dans `setContentText` et tout le corps dans
+`BigTextStyle` ; la marque des canaux et des notifications est
+« Network Monitor » (`ic_stat_monitor`). Un partage indisponible affiche
+`Partage Wi-Fi : indisponible` au lieu de `0 o`.
+
+Un pic de trafic (débit hors `alerts.ignore_interfaces` et hors partage Wi-Fi
+actif) crée un événement `spike` avec `app`/`attribution` en meilleur effort :
+`UsageStatsManager` (`PACKAGE_USAGE_STATS` accordé) fournit l'application
+reprise dans les 15 dernières secondes, affichée
+`Application au premier plan : <app> (indicatif)` ; sinon
+`Attribution : non attribuée`. `NetworkStatsManager` (buckets de plusieurs
+heures) et `TrafficStats` par UID ne permettent pas une attribution exacte :
+elle nécessiterait un `VpnService`, hors périmètre. L'action « Arrêter… »
+ouvre `Settings.ACTION_APPLICATION_DETAILS_SETTINGS` pour le package ciblé ;
+Android n'autorise aucun force-stop par une application tierce.
 
 ## Suivi continu
 

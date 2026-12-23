@@ -16,7 +16,7 @@ Le job est ajouté dans `.github/workflows/ci.yml`, sur `ubuntu-24.04`.
 | --- | --- |
 | JDK | Temurin 17 (`actions/setup-java@v4`) |
 | SDK Android | `android-actions/setup-android@v3` |
-| Plateforme | `platforms;android-34`, `build-tools;34.0.0`, `platform-tools` |
+| Plateforme | `platforms;android-36`, `build-tools;36.0.0`, `platform-tools` |
 | NDK | `ndk;28.2.13676358` (exporté via `ANDROID_NDK_HOME`) |
 | Gradle | wrapper versionné `./gradlew` (8.7) |
 | Rust | stable (`rustup toolchain install stable`, `rustup default stable`) |
@@ -40,7 +40,7 @@ GRADLE_OPTS=-Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal
 2. Installation de Java 17.
 3. `actions/setup-android@v3` avec `packages: platform-tools` (le paquet
    `tools` de la valeur par défaut n'existe plus dans le dépôt SDK), puis
-   `sdkmanager` pour platform-tools, build-tools, platform 34 et NDK r28.
+   `sdkmanager` pour platform-tools, build-tools 36.0.0, platform 36 et NDK r28.
 4. Installation de Rust stable avec les quatre cibles Android.
 5. Cache Cargo via `Swatinem/rust-cache@v2` (workspace
    `network-monitor-ui`).
@@ -112,7 +112,11 @@ refuse ensuite de s'installer sur un téléphone ARM. L'APK est écrit dans
 - `settings.gradle.kts`, `gradlew`, `gradlew.bat` et `gradle/wrapper/` sont
   versionnés pour lancer `./gradlew :android:test` depuis la racine.
 - Le module Kotlin ne déclare aucune dépendance AndroidX supplémentaire et
-  compile avec `compileSdk = 34`, `minSdk = 24`, `targetSdk = 34` et Java 17.
+  compile avec `compileSdk = 36`, `buildToolsVersion = "36.0.0"`,
+  `minSdk = 24`, `targetSdk = 34` et Java 17. `gradle.properties` contient
+  `android.suppressUnsupportedCompileSdk=36` (AGP 8.5.2 est antérieur au SDK
+  36 mais compile et teste le module ; les API 36 sont gardées par
+  `Build.VERSION.SDK_INT`).
 
 ## Vérifications locales sans SDK Android
 
@@ -140,7 +144,8 @@ cd glasswire-companion && python3 -m unittest discover -s tests
 ```
 
 Le module Kotlin peut aussi être compilé de contrôle avec `kotlinc` 2.0.20
-contre `android-34` (sans Gradle). Avec le SDK Android et un JDK 17, les tests
-JVM du module s'exécutent directement avec `./gradlew :android:test` ;
-l'assemblage de l'APK avec Gradle et le NDK r28 reste fait dans la CI, ce qui
-est l'objectif du job `android`.
+contre `android-36` (sans Gradle). Avec le SDK Android (plateforme 36 et
+build-tools 36.0.0) et un JDK 17, les tests JVM du module s'exécutent avec
+`./gradlew :android:testDebugUnitTest` (sans `--offline` pour télécharger une
+première fois `org.json:json:20240303`) ; l'assemblage de l'APK avec Gradle et
+le NDK r28 reste fait dans la CI, ce qui est l'objectif du job `android`.

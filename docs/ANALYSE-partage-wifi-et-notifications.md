@@ -1,6 +1,6 @@
 # Partage Wi-Fi et notifications — analyse, axes, TODO et followup
 
-> Statut : **investigation seule, aucun code modifié**. Base : `master` @ `04302f1` (à jour au 23/12/2026).
+> Statut : **mis en œuvre** (P0/P1/P2, cases cochées ci-dessous ; validation sur appareil Android réel restant à faire). Base initiale : `master` @ `04302f1` (à jour au 23/12/2026).
 > Limites de la session : aucun appareil Android connecté en ADB ; recherche web
 > indisponible (HTTP 402), vérifications faites sur les SDK locaux (`android-35`,
 > `android-36`), le dépôt AOSP `system/sepolicy` et la documentation Android.
@@ -494,12 +494,16 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
 
 ### P2 — documentation
 
-- [ ] **DOC-1** : mettre à jour `README.md` (description du résumé et limites
+- [x] **DOC-1** : mettre à jour `README.md` (description du résumé et limites
   Android), `docs/ANDROID.md`, `docs/android/CONTRATS.md` et
   `docs/android/COLLECTE.md` (sources de compteurs API 31+/36, format du résumé,
-  marque, champ `error`).
+  marque, champ `error`). `CI.md`, `ARCHITECTURE.md`, `VALIDATION.md` et
+  `PLAN.md` sont alignés sur `compileSdk = 36` et les nouveaux modules.
 - [ ] **DOC-2** : ajouter les nouvelles captures Android/Linux après
   implémentation (les captures actuelles sont dans `screenshots/`, non suivies).
+  En attente : aucun appareil Android connecté, et la capture d'écran KWin
+  (`org.kde.KWin.ScreenShot2`) exige une autorisation interactive. Les fichiers
+  de `screenshots/` montrent l'ancien résumé et restent non suivis.
 
 ## 7. Followup (après implémentation ou à planifier)
 

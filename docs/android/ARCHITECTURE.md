@@ -106,9 +106,13 @@ lever une exception Java.
 | `TrafficStore` | document `traffic-store`, nettoyage et agrégats par jour/heure |
 | `SsidTraffic` | document `ssid-traffic`, périodes et libellés Wi-Fi |
 | `Quota` | validation, bornes de période, calcul et sauvegarde du quota |
-| `Sharing` | partage Wi-Fi (point d'accès) : détection, volume du jour et document `sharing.json` |
+| `Sharing` | partage Wi-Fi (point d'accès) : détection, volume du jour, erreur et document `sharing.json` |
+| `TetheringState` | interfaces de partage fournies par `TetheringManager` (API 36+), sans permission supplémentaire |
+| `CounterBaseline` | recalage des deltas de compteurs (interfaces apparues/disparues, remises à zéro) |
+| `Attribution` | application au premier plan indicative d'un pic via `UsageStatsManager` |
+| `Permissions` | vérification/demande `POST_NOTIFICATIONS` et `PACKAGE_USAGE_STATS` |
 | `Tracking` | document `tracking`, exclusions et sauvegarde |
-| `Alerts` | réglages, validation, sauvegarde, notifications (quota et résumé, icône `ic_stat_monitor`, couleur jaune/rouge pour le quota), test, vidage des événements |
+| `Alerts` | réglages, validation, sauvegarde, notifications (quota, pic avec attribution et action « Arrêter… », résumé multiligne, icône `ic_stat_monitor`, couleur jaune/rouge pour le quota), test, vidage des événements |
 | `MonitorRuntime` | singleton du processus : `ContractStore` et `AndroidCollector` partagés, état du service |
 | `MonitorService` | service de premier plan opt-in `specialUse` (`START_STICKY`, tick 60 s, résumé `ongoing`) |
 | `BootReceiver` | relance `MonitorService` au boot ou après mise à jour si `alerts.continuous` |
@@ -132,7 +136,8 @@ Alertes, désactivé par défaut) active un service de premier plan :
   forceSummary = true)` toutes les 60 s : écriture des contrats, évaluation
   des seuils de quota et mise à jour du résumé.
 - La notification du résumé (ID `1000`) devient `ongoing` tant que le service
-  tourne ; elle indique Mobile, Wi-Fi et Partage Wi-Fi du jour. À l'arrêt,
+  tourne ; elle affiche une ligne par métrique (Mobile, Wi-Fi, Partage Wi-Fi,
+  Quota, Dernier relevé) et la première ligne seule en vue repliée. À l'arrêt,
   `stopForeground` et `cancelSummary` la retirent.
 - `BootReceiver` relaie `BOOT_COMPLETED` et `MY_PACKAGE_REPLACED` vers
   `MonitorService.start` si `alerts.continuous` est vrai. C'est un meilleur
@@ -183,6 +188,7 @@ context.filesDir/
     ├── config.json
     ├── known_apps.json
     ├── events.jsonl
+    ├── events.old.jsonl
     ├── app-totals.json
     ├── app-days.json
     ├── app-hours.json

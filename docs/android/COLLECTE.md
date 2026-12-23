@@ -21,8 +21,13 @@ continu opt-in toutes les 60 s.
   buckets `NetworkStats` rattrapent au réveil. En arrière-plan, la lecture du
   SSID peut être refusée et retomber sur `SSID masqué`.
 - Les API `TrafficStats` donnent des compteurs cumulés depuis le démarrage
-  pour l'appareil ou par UID ; seuls les deltas entre deux appels sont
-  enregistrés.
+  pour l'appareil, par interface (API 31+) ou par UID ; seuls les deltas entre
+  deux appels sont enregistrés.
+- Sur Android récent, `/proc/net/dev` et `/sys/class/net` peuvent être
+  interdits aux applications non privilégiées par SELinux. La mesure par
+  interface utilise donc d'abord `TrafficStats.getRxBytes(String)` /
+  `getTxBytes(String)` (API 31+), puis `/proc/net/dev` en repli ; une erreur
+  explicite est propagée quand aucune source fiable n'est lisible.
 - `NetworkStatsManager` fournit les octets par application via
   `queryDetails` (Wi-Fi et mobile) quand l'accès « Utilisation des données »
   est accordé. La permission spéciale `PACKAGE_USAGE_STATS` est déclarée
@@ -40,20 +45,34 @@ continu opt-in toutes les 60 s.
 
 ### Compteurs d'interface
 
-1. Lecture de `/proc/net/dev` si le fichier est accessible et lisible.
-2. Sinon repli sur `TrafficStats.getTotalRxBytes()` et
-   `TrafficStats.getTotalTxBytes()` attribués à l'interface active.
-3. Les valeurs `UNSUPPORTED` (`-1`) sont ignorées.
+Source selon la version d'Android (`NetworkUtil.readCountersWithError`) :
 
-Les interfaces loopback (`lo`) sont exclues. Les interfaces sont triées par
-nom. La base du jour (`base_rx`/`base_tx`) est recalée par `CounterBaseline` :
-un changement d'ensemble d'interfaces (VPN coupé, tethering débranché, repli
-`TrafficStats`) retire la contribution des interfaces disparues et ajoute celle
-des interfaces apparues, sans vider les totaux par application ; seul un
-compteur qui recule sur un ensemble inchangé est traité comme un vrai
-redémarrage (archivage de la journée puis base à zéro). L'interface active est lue via `ConnectivityManager.getActiveNetwork()`
-et `LinkProperties.getInterfaceName()` (API 21+), puis `NetworkCapabilities`
-pour distinguer Wi-Fi, cellulaire, VPN et autre.
+1. API 31+ (Android 12+) : pour chaque nom issu de
+   `NetworkInterface.getNetworkInterfaces()` et des clés de `/proc/net/dev`,
+   lecture de `TrafficStats.getRxBytes(name)` et `getTxBytes(name)`. Les
+   valeurs absentes ou `UNSUPPORTED` (`-1`) sont ignorées.
+2. `/proc/net/dev` est lu en complément (interfaces non couvertes par l'API) et
+   sert de repli si l'API 31+ échoue ou renvoie une map vide.
+3. Si aucune de ces sources ne donne de compteur, l'erreur
+   `compteurs réseau indisponibles` est renvoyée. Si les compteurs par
+   interface manquent mais qu'un repli global `TrafficStats.getTotalRxBytes()` /
+   `getTotalTxBytes()` existe, il est attribué à l'interface active
+   (`fallbackCounters`) et `sharing.json` porte
+   `compteurs par interface indisponibles`.
+4. Les valeurs `UNSUPPORTED` (`-1`) sont ignorées.
+
+Les interfaces loopback (`lo`) et `alerts.ignore_interfaces` sont exclues. Les
+interfaces sont triées par nom. La base du jour (`base_rx`/`base_tx`) est
+recalée par `CounterBaseline` : un changement d'ensemble d'interfaces (VPN
+coupé, tethering débranché, repli `TrafficStats`) retire la contribution des
+interfaces disparues et ajoute celle des interfaces apparues, sans vider les
+totaux par application ; seul un compteur qui recule sur un ensemble inchangé
+est traité comme un vrai redémarrage (archivage de la journée puis base à
+zéro). Un delta de compteur qui recule sans changement d'ensemble (recréation
+d'interface) compte les octets écoulés depuis la remise à zéro, pas `0`.
+L'interface active est lue via `ConnectivityManager.getActiveNetwork()` et
+`LinkProperties.getInterfaceName()` (API 21+), puis `NetworkCapabilities` pour
+distinguer Wi-Fi, cellulaire, VPN et autre.
 
 ### Débits en direct
 
@@ -195,12 +214,35 @@ Les événements sont écrits dans `events.jsonl` en JSON compact, une ligne par
 
 Le seuil de pic et l'attribution utilisent le même périmètre : interfaces hors
 `alerts.ignore_interfaces` et hors interfaces de partage Wi-Fi actives. La
-notification de pic affiche les débits et le seuil sur une première ligne,
-puis l'attribution (`Application au premier plan : <app> (indicatif)` ou
-`Attribution : non attribuée`). Quand une application au premier plan est
-identifiée, l'action « Arrêter… » ouvre l'écran système des informations de
-l'application (`Settings.ACTION_APPLICATION_DETAILS_SETTINGS`) ; Android
-n'autorise aucun force-stop par une application tierce.
+notification « Pic de trafic réseau » affiche les débits et le seuil sur une
+première ligne, puis l'attribution (`Application au premier plan : <app>
+(indicatif)` ou `Attribution : non attribuée`) ; le corps complet est dans
+`BigTextStyle` et la première ligne seule reste visible en vue repliée. Quand
+une application au premier plan est identifiée, l'action « Arrêter… » ouvre
+l'écran système des informations de l'application
+(`Settings.ACTION_APPLICATION_DETAILS_SETTINGS`, URI `package:<pkg>`) ; Android
+n'autorise aucun force-stop par une application tierce et l'action ne le
+promet pas. Sans attribution, aucune action n'est ajoutée.
+
+Le résumé « Données utilisées aujourd'hui » comporte une ligne par métrique
+(`Mobile`, `Wi-Fi`, `Partage Wi-Fi`, `Quota`, `Dernier relevé`) ; Android met
+la première ligne dans `setContentText` et les cinq dans `BigTextStyle`. Tous
+les canaux et libellés d'application portent la marque « Network Monitor »
+(`ic_stat_monitor`). Sur bureau, la marque `--app-name=Network Monitor` et le
+même format de résumé sont utilisés.
+
+Limites d'attribution à connaître :
+
+- Linux : seuls les sockets TCP observés par `ss` sont attribués (pas
+  d'UDP/QUIC) ; les connexions plus courtes qu'un relevé et les processus
+  d'un autre UID/root sont ignorés ; un processus multi-sockets ou un
+  propriétaire unique n'est pas exhaustif. `SIGTERM` est envoyé une seule
+  fois, sans `SIGKILL` automatique.
+- Android : `UsageStatsManager` ne voit que les activités reprises
+  (téléchargements en arrière-plan et services non couverts) ; l'attribution
+  est indicative et n'est ni une preuve de causalité ni une mesure par UID.
+  Une attribution exacte nécessiterait un `VpnService` (consentement
+  utilisateur, conflit VPN, batterie), hors périmètre.
 
 Le fichier est vidé par l'action `alerts --clear`. Au-delà de 1 000 000
 d'octets, il est remplacé par `events.old.jsonl` avant la prochaine
@@ -221,12 +263,25 @@ rattaché au SSID courant ou à `SSID masqué`.
 ### Partage Wi-Fi (point d'accès)
 
 Le trafic des appareils connectés au point d'accès est accumulé depuis les
-deltas de `/proc/net/dev` des interfaces AP détectées (noms `ap*`, `uap*`,
-`swlan*`, `softap*`, ou interface Wi-Fi avec adresse locale distincte du Wi-Fi
-connecté ; `p2p*` et `lo` exclus). Il est écrit dans `sharing.json` (contrat
-`wifi-sharing`, sauvegarde toutes les 30 s, rétention 90 jours) et exposé dans
-le snapshot (`sharing`). Il est exclu de `traffic.json`, de `ssid.json` et du
-quota ; le résumé de notification affiche le volume partagé du jour.
+deltas par interface des interfaces AP détectées. La détection croise
+`NetworkUtil.interfaceNames()`, les clés des compteurs (`TrafficStats` API 31+
+et `/proc/net/dev`) et, sur API 36+, `TetheringManager`
+(`TetheringEventCallback`, aucune permission supplémentaire) ; sont retenus
+les noms `ap*`, `uap*`, `swlan*`, `softap*`, `wifi_ap*`, les interfaces Wi-Fi
+avec adresse locale distinctes du Wi-Fi connecté et du réseau actif, et les
+interfaces signalées par `TetheringManager` (`p2p*` et `lo` exclus). La liste
+est réévaluée toutes les 30 s ; les interfaces déjà vues restent dans
+`known_interfaces` pour la traçabilité seulement.
+
+Le résultat est écrit dans `sharing.json` (contrat `wifi-sharing`, sauvegarde
+toutes les 30 s, rétention 90 jours) et exposé dans le snapshot (`sharing`).
+`error` reprend `compteurs par interface indisponibles` ou
+`compteurs réseau indisponibles` quand la mesure n'a pas pu se faire ; il est
+vide pour un partage inactif ou actif sans trafic (`today_total = 0` légitime).
+Le résumé de notification affiche `Partage Wi-Fi : indisponible` dès que
+`error` est non vide, sinon le volume du jour ; la cellule de l'Aperçu affiche
+`—` en erreur et une infobulle explique l'état inactif/actif/indisponible. Le
+partage est exclu de `traffic.json`, de `ssid.json` et du quota.
 
 ### Volume de données
 
@@ -276,4 +331,8 @@ L'interface doit rester honnête sur Android :
 - le trafic sans application identifiable va dans `Non attribué` ;
 - l'historique antérieur à l'installation n'existe pas ;
 - un appareil silencieux du réseau local n'apparaît qu'après avoir été vu
-  par le noyau ou par un balayage.
+  par le noyau ou par un balayage ;
+- l'attribution d'un pic est indicative (application au premier plan) et
+  l'action « Arrêter… » ouvre les réglages Android, sans force-stop tiers ;
+- le partage Wi-Fi peut être `indisponible` si ni `TrafficStats` par interface
+  ni les compteurs système ne sont lisibles ; ce n'est pas un volume nul.
