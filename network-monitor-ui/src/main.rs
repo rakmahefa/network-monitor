@@ -423,6 +423,10 @@ fn App() -> Element {
     let mut quota_msg = use_signal(String::new);
     let mut quota_busy = use_signal(|| false);
     let mut quota_ok = use_signal(|| true);
+    // Autorisations Android : état occupé et compte rendu de l'action.
+    let mut perm_busy = use_signal(|| false);
+    let mut perm_msg = use_signal(String::new);
+    let mut perm_ok = use_signal(|| true);
     // Page « Trafic par Wi-Fi » : période affichée (day, week, month).
     let mut ssid_open = use_signal(|| false);
     let mut ssid_period = use_signal(|| "day".to_string());
@@ -521,6 +525,7 @@ fn App() -> Element {
                     alert_busy.set(running.tag == "alerts");
                     tracked_busy.set(running.tag == "tracking");
                     quota_busy.set(running.tag == "quota");
+                    perm_busy.set(running.tag == "permissions" || running.tag == "usage");
                     if running.tag == "devices" {
                         devices_msg.set(running.label);
                     } else if running.tag == "alerts" {
@@ -529,6 +534,8 @@ fn App() -> Element {
                         tracked_msg.set(running.label);
                     } else if running.tag == "quota" {
                         quota_msg.set(running.label);
+                    } else if running.tag == "permissions" || running.tag == "usage" {
+                        perm_msg.set(running.label);
                     }
                 }
                 None => {
@@ -536,6 +543,7 @@ fn App() -> Element {
                     alert_busy.set(false);
                     tracked_busy.set(false);
                     quota_busy.set(false);
+                    perm_busy.set(false);
                 }
             }
             if let Some(report) = companion::take_report() {
@@ -552,6 +560,12 @@ fn App() -> Element {
                 } else if report.tag == "quota" {
                     quota_ok.set(report.ok);
                     quota_msg.set(report.message);
+                    data::refresh_now();
+                } else if report.tag == "permissions" || report.tag == "usage" {
+                    // Les booléens du compte rendu reflètent l'état avant le
+                    // dialogue système : seul le snapshot suivant fait foi.
+                    perm_ok.set(report.ok);
+                    perm_msg.set(report.message);
                     data::refresh_now();
                 }
             }
@@ -1672,33 +1686,6 @@ fn App() -> Element {
                 }
             }
 
-            if !snapshot.wifi_permission_granted {
-                div { class: "datanote error",
-                    "Permission Wi-Fi/localisation non accordée : le SSID peut être masqué."
-                    button { class: "clear", onclick: move |_| {
-                        let _ = companion::start_action(
-                            "permissions",
-                            "Demande de permission…",
-                            vec!["permissions".to_string(), "--request".to_string()],
-                            Duration::from_secs(10),
-                        );
-                    }, "Demander" }
-                }
-            }
-            if !snapshot.usage_access_granted {
-                div { class: "datanote error",
-                    "Accès aux données d'utilisation non accordé : seule Network Monitor est mesurable. Accordez l'accès pour voir les autres applications."
-                    button { class: "clear", onclick: move |_| {
-                        let _ = companion::start_action(
-                            "usage",
-                            "Ouverture des réglages…",
-                            vec!["usage".to_string(), "--open".to_string()],
-                            Duration::from_secs(10),
-                        );
-                    }, "Ouvrir les réglages" }
-                }
-            }
-
             if current_tab == "apercu" {
             div { class: "tabpage overviewpage",
             // Sélecteurs
@@ -2280,13 +2267,169 @@ fn App() -> Element {
                 }
             }
 
-            // Réglages : point d'entrée vers Diagnostics et chemins de données.
+            // Réglages : autorisations, suivi continu, Diagnostics et chemins.
             if current_tab == "reglages" {
                 div { class: "tabpage",
                     div { class: "pagehead",
                         span { class: "pagetitle", "Réglages" }
                         span { class: "pagesub", "Network Monitor" }
-                        Info { tip: "Le compagnon Python valide et écrit la configuration, les appareils, les débits et les mesures horaires. L'interface ne fait que les lire. Les réglages d'alertes se modifient dans l'onglet Alertes.".to_string() }
+                        Info { tip: "Le compagnon Python valide et écrit la configuration, les appareils, les débits et les mesures horaires. L'interface ne fait que les lire. Les autorisations système et l'état du suivi continu sont affichés ici ; les réglages d'alertes et le suivi continu se modifient dans l'onglet Alertes.".to_string() }
+                    }
+                    div { class: "secthead", "Autorisations" }
+                    if cfg!(target_os = "android") {
+                        if !snapshot.loaded {
+                            div { class: "datanote", "État des autorisations en attente du collecteur Android…" }
+                        } else {
+                            div { class: "kvgrid",
+                                div { class: "kvrow",
+                                    div { class: "kvcol",
+                                        span { class: "kvname", "Wi-Fi et localisation" }
+                                        span { class: "kvhelp", "Sans elle, le SSID Wi-Fi peut être masqué." }
+                                    }
+                                    div { class: "kvright",
+                                        span { class: if snapshot.wifi_permission_granted { "chip on" } else { "chip" },
+                                            if snapshot.wifi_permission_granted { "Accordée" } else { "À accorder" }
+                                        }
+                                        if !snapshot.wifi_permission_granted {
+                                            button { class: "chip btn", disabled: perm_busy(),
+                                                "title": "Demander la permission Wi-Fi et localisation",
+                                                onclick: move |_| {
+                                                    if companion::start_action(
+                                                        "permissions",
+                                                        "Demande de permission…",
+                                                        vec!["permissions".to_string(), "--request".to_string()],
+                                                        Duration::from_secs(10),
+                                                    ) {
+                                                        perm_ok.set(true);
+                                                        perm_msg.set("Demande de permission Wi-Fi/localisation…".to_string());
+                                                    } else {
+                                                        perm_ok.set(false);
+                                                        perm_msg.set("Une action est déjà en cours.".to_string());
+                                                    }
+                                                },
+                                                "Demander"
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "kvrow",
+                                    div { class: "kvcol",
+                                        span { class: "kvname", "Accès aux données d'utilisation" }
+                                        span { class: "kvhelp", "Sans lui, seule Network Monitor est mesurable." }
+                                    }
+                                    div { class: "kvright",
+                                        span { class: if snapshot.usage_access_granted { "chip on" } else { "chip" },
+                                            if snapshot.usage_access_granted { "Accordé" } else { "À accorder" }
+                                        }
+                                        if !snapshot.usage_access_granted {
+                                            button { class: "chip btn", disabled: perm_busy(),
+                                                "title": "Ouvrir les réglages d'accès aux données d'utilisation",
+                                                onclick: move |_| {
+                                                    if companion::start_action(
+                                                        "usage",
+                                                        "Ouverture des réglages…",
+                                                        vec!["usage".to_string(), "--open".to_string()],
+                                                        Duration::from_secs(10),
+                                                    ) {
+                                                        perm_ok.set(true);
+                                                        perm_msg.set("Ouverture des réglages d'utilisation…".to_string());
+                                                    } else {
+                                                        perm_ok.set(false);
+                                                        perm_msg.set("Une action est déjà en cours.".to_string());
+                                                    }
+                                                },
+                                                "Ouvrir les réglages"
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "kvrow",
+                                    div { class: "kvcol",
+                                        span { class: "kvname", "Notifications" }
+                                        span { class: "kvhelp", "Autorisation runtime demandée à partir d'Android 13 ; alertes, résumé et suivi continu en dépendent." }
+                                    }
+                                    div { class: "kvright",
+                                        span { class: if snapshot.notification_permission_granted { "chip on" } else { "chip" },
+                                            if snapshot.notification_permission_granted { "Accordée" } else { "À accorder" }
+                                        }
+                                        if !snapshot.notification_permission_granted {
+                                            button { class: "chip btn", disabled: perm_busy(),
+                                                "title": "Demander la permission de notification",
+                                                onclick: move |_| {
+                                                    if companion::start_action(
+                                                        "permissions",
+                                                        "Demande de permission…",
+                                                        vec!["permissions".to_string(), "--request-notifications".to_string()],
+                                                        Duration::from_secs(10),
+                                                    ) {
+                                                        perm_ok.set(true);
+                                                        perm_msg.set("Demande de permission de notification…".to_string());
+                                                    } else {
+                                                        perm_ok.set(false);
+                                                        perm_msg.set("Une action est déjà en cours.".to_string());
+                                                    }
+                                                },
+                                                "Demander"
+                                            }
+                                        }
+                                        button { class: "chip btn", disabled: perm_busy(),
+                                            "title": "Ouvrir les réglages de notification de Network Monitor",
+                                            onclick: move |_| {
+                                                if companion::start_action(
+                                                    "permissions",
+                                                    "Ouverture des réglages…",
+                                                    vec!["permissions".to_string(), "--open-notifications".to_string()],
+                                                    Duration::from_secs(10),
+                                                ) {
+                                                    perm_ok.set(true);
+                                                    perm_msg.set("Ouverture des réglages de notification…".to_string());
+                                                } else {
+                                                    perm_ok.set(false);
+                                                    perm_msg.set("Une action est déjà en cours.".to_string());
+                                                }
+                                            },
+                                            "Réglages"
+                                        }
+                                    }
+                                }
+                            }
+                            if !perm_msg().is_empty() {
+                                div { class: if perm_busy() { "datanote" } else if perm_ok() { "datanote info" } else { "datanote error" },
+                                    "{perm_msg()}"
+                                }
+                            }
+                            div { class: "kvhelp", "L'état est relu après le dialogue système ; une action est possible à la fois." }
+                        }
+                    } else {
+                        div { class: "datanote", "Aucune autorisation système requise sur ordinateur." }
+                    }
+                    if cfg!(target_os = "android") {
+                        div { class: "secthead", "Suivi continu et arrière-plan" }
+                        if !snapshot.loaded {
+                            div { class: "datanote", "État du suivi en attente du collecteur Android…" }
+                        } else {
+                            div { class: "kvgrid",
+                                div { class: "kvrow",
+                                    span { class: "kk", "Service de suivi" }
+                                    span { class: if snapshot.service.active == "active" || snapshot.service.active == "actif" { "chip on" } else { "chip" },
+                                        "{snapshot.service.active}"
+                                    }
+                                }
+                                div { class: "kvrow",
+                                    span { class: "kk", "Option suivi continu" }
+                                    span { "{snapshot.service.enabled}" }
+                                }
+                            }
+                            div { class: "notice",
+                                "Le suivi continu démarre un service de premier plan (notification « Données utilisées aujourd'hui ») et se relance au redémarrage si le constructeur le permet. Pour fiabiliser l'arrière-plan, autorisez le démarrage automatique et désactivez l'optimisation de batterie pour Network Monitor."
+                            }
+                            div { class: "buttonrow",
+                                button { class: "btn", "title": "Ouvrir l'onglet Alertes pour modifier le suivi continu",
+                                    onclick: move |_| tab.set("alertes".to_string()),
+                                    "Régler dans Alertes"
+                                }
+                            }
+                        }
                     }
                     button { class: "diaglink",
                         "title": "Pare-feu en lecture seule, interfaces et système",
@@ -2461,18 +2604,18 @@ fn App() -> Element {
                 div { class: "tabpage",
                     div { class: "pagehead",
                         span { class: "pagetitle", "Alertes" }
-                        span { class: if snapshot.service.active == "active" { "chip on" } else { "chip" },
+                        span { class: if snapshot.service.active == "active" || snapshot.service.active == "actif" { "chip on" } else { "chip" },
                             "service : {snapshot.service.active}" }
                         Info { tip: format!("Fichier lu : ~/.local/state/glasswire-companion/events.jsonl (80 derniers événements). {alert_title}.") }
                     }
                     div { class: "secthead", "Service" }
                     div { class: "kvgrid",
                         div { class: "kvrow",
-                            span { class: "kk", "glasswire-alertd" }
-                            span { class: if snapshot.service.active == "active" { "chip on" } else { "chip" }, "{snapshot.service.active}" }
+                            span { class: "kk", if cfg!(target_os = "android") { "Suivi continu" } else { "glasswire-alertd" } }
+                            span { class: if snapshot.service.active == "active" || snapshot.service.active == "actif" { "chip on" } else { "chip" }, "{snapshot.service.active}" }
                         }
                         div { class: "kvrow",
-                            span { class: "kk", "Démarrage automatique" }
+                            span { class: "kk", if cfg!(target_os = "android") { "Option suivi continu" } else { "Démarrage automatique" } }
                             span { "{snapshot.service.enabled}" }
                         }
                         if !snapshot.service.error.is_empty() {
@@ -2581,7 +2724,7 @@ fn App() -> Element {
                     }
                     if cfg!(target_os = "android") {
                         div { class: "notice",
-                            "Le suivi continu démarre un service de premier plan (notification « Données utilisées aujourd'hui ») et se relance au redémarrage si le constructeur le permet. Pour fiabiliser l'arrière-plan, autorisez le démarrage automatique et désactivez l'optimisation de batterie pour Network Monitor."
+                            "Les autorisations, l'état du suivi continu et les consignes batterie/démarrage automatique sont regroupés dans l'onglet Réglages."
                         }
                     } else {
                         div { class: "notice",
@@ -2868,6 +3011,11 @@ body { background: #fff; color: var(--ink);
 .kvrow { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
   font-size: 14px; color: var(--ink); border-bottom: 1px solid #f2f7fa; }
 .kvrow:last-child { border-bottom: 0; }
+.kvcol { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.kvname { font-size: 14px; color: var(--ink); }
+.kvhelp { font-size: 11px; color: var(--muted); line-height: 1.4; }
+.tabpage > .kvhelp { margin: 2px 16px 6px; }
+.kvright { display: flex; align-items: center; gap: 8px; flex: none; }
 .kk { color: var(--muted); font-size: 13px; }
 .chip { font-size: 12px; padding: 3px 9px; border-radius: 10px; background: #f0f4f7;
   color: #78909c; border: 0; font-family: inherit; }
