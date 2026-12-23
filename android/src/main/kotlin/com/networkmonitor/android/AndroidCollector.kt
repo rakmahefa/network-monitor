@@ -1701,32 +1701,42 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         var covered = 0
         for (day in CalendarUtil.periodWindow(today, period)) {
             if (day == today) {
+                var keptRx = 0L
+                var keptTx = 0L
                 for (app in todayApps) {
+                    if (app.name in excluded) continue
+                    keptRx += app.rx
+                    keptTx += app.tx
                     val previous = merged[app.name] ?: Pair(0L, 0L)
                     merged[app.name] = Pair(previous.first + app.rx, previous.second + app.tx)
                 }
-                attr += todayAttr.first + todayAttr.second
-                otherRx += todayOther.first
-                otherTx += todayOther.second
+                // Les octets d'une application masquée rejoignent « Autre » :
+                // somme(applications) + Autre reste égal au total de la période.
+                attr += keptRx + keptTx
+                otherRx += todayOther.first + max(todayAttr.first - keptRx, 0L)
+                otherTx += todayOther.second + max(todayAttr.second - keptTx, 0L)
                 if (todayCovered) covered += 1
                 continue
             }
             val dayApps = archive[day]
             if (dayApps == null || dayApps.isEmpty()) continue
             covered += 1
-            var dayRx = 0L
-            var dayTx = 0L
+            var keptRx = 0L
+            var keptTx = 0L
             for ((name, value) in dayApps) {
-                dayRx += value.first
-                dayTx += value.second
+                if (name in excluded) continue
+                keptRx += value.first
+                keptTx += value.second
                 val previous = merged[name] ?: Pair(0L, 0L)
                 merged[name] = Pair(previous.first + value.first, previous.second + value.second)
             }
-            attr += dayRx + dayTx
+            // `attr` ne compte plus que les applications listées ; le reste du
+            // total du jour (masquées comprises) va dans « Autre ».
+            attr += keptRx + keptTx
             val dayUse = dayTotals[day]
             if (dayUse != null) {
-                otherRx += max(dayUse.first - dayRx, 0L)
-                otherTx += max(dayUse.second - dayTx, 0L)
+                otherRx += max(dayUse.first - keptRx, 0L)
+                otherTx += max(dayUse.second - keptTx, 0L)
             }
         }
         val apps = merged.entries
