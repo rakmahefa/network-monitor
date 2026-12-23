@@ -374,6 +374,37 @@ class DeferredWriteTests(unittest.TestCase):
         # app-totals.json ne compte pas les octets des interfaces exclues.
         self.assertEqual(fake.added, [("firefox", 100, 10), ("code", 20, 2)])
 
+    def test_on_window_skips_unresolved_interface_bytes_like_traffic_json(self):
+        fake = _RecordingStore()
+        with (
+            mock.patch.object(alertd, "Store", return_value=fake),
+            mock.patch.object(alertd.prefs, "publish_tracking"),
+            mock.patch.object(alertd.prefs, "publish_quota"),
+            mock.patch.object(alertd.lan, "current_ssid", return_value=("Maison 5G", "wlan0")),
+            mock.patch.object(alertd.lan, "wireless_interfaces", return_value=["wlan0"]),
+            mock.patch.object(alertd.lan, "interface_addresses", return_value={}),
+        ):
+            daemon = alertd.AlertDaemon(dry_run=True)
+            try:
+                daemon.on_window(
+                    {"firefox": (600, 60), "java": (300, 30)},
+                    {},
+                    {
+                        ("firefox", "wlan0"): (100, 10),
+                        ("firefox", ""): (500, 50),
+                        ("java", ""): (300, 30),
+                    },
+                    1.0,
+                )
+                self.assertEqual(
+                    daemon._app_pending,
+                    {("firefox", "Maison 5G", "wlan0"): [100, 10]},
+                )
+            finally:
+                daemon._writer.close()
+        # Les octets sans interface restent dans « Non attribué » de traffic.json.
+        self.assertEqual(fake.added, [("firefox", 100, 10)])
+
     def test_store_save_writer_runs_off_caller_thread(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
@@ -423,6 +454,53 @@ class DeferredWriteTests(unittest.TestCase):
             self.assertTrue(path.exists())
             self.assertEqual(traffic_store.read(path), doc)
             self.assertEqual(threads, ["state-writer"])
+
+    def test_interface_for_local_refreshes_unknown_address_at_most_every_5s(self):
+        with (
+            mock.patch.object(alertd, "Store", return_value=_RecordingStore()),
+            mock.patch.object(alertd.prefs, "publish_tracking"),
+            mock.patch.object(alertd.prefs, "publish_quota"),
+            mock.patch.object(alertd.lan, "current_ssid", return_value=("Maison 5G", "wlan0")),
+            mock.patch.object(alertd.lan, "wireless_interfaces", return_value=["wlan0"]),
+            mock.patch.object(alertd.lan, "interface_addresses", return_value={}),
+        ):
+            daemon = alertd.AlertDaemon(dry_run=True)
+            try:
+                daemon._address_retry_at = 900.0
+                refreshed = {"192.168.0.26": "wlp0s20f3"}
+                with (
+                    mock.patch.object(
+                        alertd.lan, "interface_addresses", return_value=refreshed
+                    ) as addresses,
+                    mock.patch.object(alertd.time, "monotonic", return_value=1000.0),
+                ):
+                    self.assertEqual(
+                        daemon._interface_for_local("::ffff:192.168.0.26"), "wlp0s20f3"
+                    )
+                    addresses.assert_called_once()
+                    # Même inconnue, dans la fenêtre de 5 s : pas de nouvelle lecture.
+                    self.assertEqual(daemon._interface_for_local("10.9.8.7"), "")
+                    addresses.assert_called_once()
+                # Après 5 s, une nouvelle adresse inconnue déclenche une relecture.
+                with (
+                    mock.patch.object(
+                        alertd.lan, "interface_addresses", return_value=refreshed
+                    ) as addresses,
+                    mock.patch.object(alertd.time, "monotonic", return_value=1005.0),
+                ):
+                    self.assertEqual(daemon._interface_for_local("10.9.8.7"), "")
+                    addresses.assert_called_once()
+                # Les wildcards et adresses vides ne déclenchent aucune lecture.
+                with (
+                    mock.patch.object(alertd.lan, "interface_addresses") as addresses,
+                    mock.patch.object(alertd.time, "monotonic", return_value=2000.0),
+                ):
+                    self.assertEqual(daemon._interface_for_local(""), "")
+                    self.assertEqual(daemon._interface_for_local("0.0.0.0"), "")
+                    self.assertEqual(daemon._interface_for_local("::"), "")
+                    addresses.assert_not_called()
+            finally:
+                daemon._writer.close()
 
     def test_current_ssid_refreshes_addresses_at_most_every_minute(self):
         with (

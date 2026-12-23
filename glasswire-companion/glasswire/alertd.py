@@ -19,6 +19,7 @@ SAMPLE_SECONDS = 1.0
 SEED_GRACE_SECONDS = 25.0
 SSID_SECONDS = 10.0
 ADDRESS_SECONDS = 60.0
+ADDRESS_RETRY_SECONDS = 5.0
 
 
 def app_cells_by_interface(
@@ -379,6 +380,7 @@ class AlertDaemon:
         self._wireless = lan.wireless_interfaces()
         self._address_interfaces = lan.interface_addresses()
         self._address_at = time.monotonic()
+        self._address_retry_at = 0.0
         self._ssid_recorder = live.SsidRecorder()
         self._ssid_tracker = ssid_traffic.SsidTracker()
         # Octets par application en attente de la prochaine fenêtre du démon.
@@ -565,6 +567,22 @@ class AlertDaemon:
 
     # --- collecte -----------------------------------------------------
     def _interface_for_local(self, address):
+        if not address:
+            return ""
+        canonical = lan.canonical_address(address)
+        if not canonical or canonical in ("0.0.0.0", "::"):
+            return ""
+        interface = lan.interface_for_address(address, self._address_interfaces)
+        if interface:
+            return interface
+        # Une adresse locale réelle inconnue peut venir d'un bail ou d'une
+        # interface qui vient de changer : relire la table sans attendre les 60 s.
+        now = time.monotonic()
+        if now - self._address_retry_at < ADDRESS_RETRY_SECONDS:
+            return ""
+        self._address_retry_at = now
+        self._address_interfaces = lan.interface_addresses()
+        self._address_at = now
         return lan.interface_for_address(address, self._address_interfaces)
 
     def _ignored_interfaces(self):
@@ -631,12 +649,28 @@ class AlertDaemon:
                 slot[1] += outbound
 
         dropped = ignored_app_bytes(app_by_interface, ignored)
+        # Une socket sans interface résolue n'entre pas dans les cellules de
+        # traffic.json (include_unknown=False) : elle ne doit pas non plus
+        # compter dans app-totals.json, sinon les deux magasins divergent.
+        unresolved = {}
+        for key, pair in (app_by_interface or {}).items():
+            try:
+                name, interface = key
+                rx, tx = int(pair[0]), int(pair[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if interface or not name or name in self._excluded:
+                continue
+            slot = unresolved.setdefault(name, [0, 0])
+            slot[0] += max(rx, 0)
+            slot[1] += max(tx, 0)
         for name, (inbound, outbound) in window.items():
             if name in self._excluded:
                 continue
             drop_rx, drop_tx = dropped.get(name, (0, 0))
-            inbound = max(inbound - drop_rx, 0)
-            outbound = max(outbound - drop_tx, 0)
+            unknown_rx, unknown_tx = unresolved.get(name, (0, 0))
+            inbound = max(inbound - drop_rx - unknown_rx, 0)
+            outbound = max(outbound - drop_tx - unknown_tx, 0)
             if inbound + outbound:
                 self._store.add(name, inbound, outbound)
         for address, (inbound, outbound) in (by_address or {}).items():
