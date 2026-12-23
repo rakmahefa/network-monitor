@@ -70,6 +70,43 @@ object Permissions {
         return true
     }
 
+    fun notificationRequestMessage(api: Int, granted: Boolean, requested: Boolean): String {
+        return when {
+            api < Build.VERSION_CODES.TIRAMISU ->
+                "permission de notification non requise avant Android 13"
+            granted -> "permission de notification déjà accordée"
+            requested -> "demande de permission de notification envoyée"
+            else -> "activité indisponible"
+        }
+    }
+
+    fun openNotificationSettings(context: Context): Boolean {
+        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            fallback
+        }
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            if (intent === fallback) return false
+            try {
+                context.startActivity(fallback)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
     fun usageGranted(context: Context): Boolean {
         return try {
             val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false

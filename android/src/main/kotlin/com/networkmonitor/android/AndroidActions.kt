@@ -1,6 +1,7 @@
 package com.networkmonitor.android
 
 import android.content.Context
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -148,13 +149,39 @@ object AndroidActions {
                 .put("errors", JSONArray())
                 .put("wifi_permission_granted", Permissions.wifiGranted(context))
                 .put("usage_access_granted", Permissions.usageGranted(context))
+                .put("notification_permission_granted", Permissions.notificationGranted(context))
                 .put("message", if (requested) "demande de permission envoyée" else "activité indisponible")
+        }
+        if (hasFlag(args, "--request-notifications")) {
+            val granted = Permissions.notificationGranted(context)
+            val requested = Permissions.requestNotificationPermission()
+            val api = Build.VERSION.SDK_INT
+            return JSONObject()
+                .put("ok", api >= Build.VERSION_CODES.TIRAMISU && requested)
+                .put("errors", JSONArray())
+                .put("notification_permission_granted", granted)
+                .put(
+                    "message",
+                    Permissions.notificationRequestMessage(api, granted, requested),
+                )
+        }
+        if (hasFlag(args, "--open-notifications")) {
+            val opened = Permissions.openNotificationSettings(context)
+            return JSONObject()
+                .put("ok", opened)
+                .put("errors", JSONArray())
+                .put("notification_permission_granted", Permissions.notificationGranted(context))
+                .put(
+                    "message",
+                    if (opened) "réglages de notification ouverts" else "impossible d'ouvrir les réglages",
+                )
         }
         return JSONObject()
             .put("ok", true)
             .put("errors", JSONArray())
             .put("wifi_permission_granted", Permissions.wifiGranted(context))
             .put("usage_access_granted", Permissions.usageGranted(context))
+            .put("notification_permission_granted", Permissions.notificationGranted(context))
     }
 
     private fun usage(context: Context, args: List<String>): JSONObject {
