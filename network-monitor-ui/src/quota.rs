@@ -2,7 +2,7 @@
 //!
 //! `quota.json` porte à la fois la configuration enregistrée (volume, période,
 //! interface) et la consommation calculée depuis vnstat. La page Volume
-//! enregistre ses réglages via `glasswire-companion quota --save`.
+//! enregistre ses réglages via `network-monitor-companion quota --save`.
 
 use crate::companion;
 use serde::Deserialize;

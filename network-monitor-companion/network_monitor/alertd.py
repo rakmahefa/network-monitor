@@ -925,7 +925,7 @@ class AlertDaemon:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="glasswire-companion alertd", description="Alertes réseau GlassWire")
+    parser = argparse.ArgumentParser(prog="network-monitor-companion alertd", description="Alertes réseau Network Monitor")
     parser.add_argument("--no-notify", action="store_true", help="journalise au lieu d'envoyer des notifications")
     parser.add_argument("--debug", action="store_true", help="affiche les événements sur la sortie standard")
     parser.add_argument("--duration", type=float, default=None, help="s'arrête après N secondes")

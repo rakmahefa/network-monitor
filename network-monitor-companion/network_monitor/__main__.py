@@ -1,4 +1,4 @@
-"""Point d'entrée : `python3 -m glasswire <commande>`.
+"""Point d'entrée : `python3 -m network_monitor <commande>`.
 
 La fenêtre PySide a été retirée : Network Monitor (Dioxus) est l'interface
 principale. Le compagnon garde la collecte, le démon d'alertes et les commandes
@@ -18,7 +18,7 @@ def open_ui(rest=None):
     print(
         "La fenêtre Graphique du compagnon (PySide) n'est plus fournie.\n"
         "Lancez l'interface principale : network-monitor\n"
-        "Autres commandes : glasswire-companion alertd | history | devices | alerts | tracking | quota | ssid",
+        "Autres commandes : network-monitor-companion alertd | history | devices | alerts | tracking | quota | ssid",
         file=sys.stderr,
     )
     return 1

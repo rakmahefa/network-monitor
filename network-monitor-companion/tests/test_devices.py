@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from glasswire import contract, devices
+from network_monitor import contract, devices
 
 
 class DevicesContractTests(unittest.TestCase):
@@ -65,7 +65,7 @@ class DevicesContractTests(unittest.TestCase):
             devices.read(self.path)
 
     def test_cli_json_writes_the_same_document(self):
-        from glasswire import cli
+        from network_monitor import cli
 
         found = [{"name": "PC", "ip": "10.0.0.4", "mac": "", "interface": "eth0",
                   "state": "STALE", "role": ""}]

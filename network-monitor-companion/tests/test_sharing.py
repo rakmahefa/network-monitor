@@ -5,7 +5,7 @@ from datetime import date, datetime
 from pathlib import Path
 from unittest import mock
 
-from glasswire import contract, prefs, quota_notify, sharing, ssid_traffic, traffic_store
+from network_monitor import contract, prefs, quota_notify, sharing, ssid_traffic, traffic_store
 
 
 class SharingDetectionTests(unittest.TestCase):

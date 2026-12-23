@@ -45,7 +45,7 @@ fn config_path() -> PathBuf {
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"));
-    base.join("glasswire-companion/config.json")
+    base.join("network-monitor/config.json")
 }
 
 /// Réglages courants, lus dans `config.json` (rapide, sans commande).

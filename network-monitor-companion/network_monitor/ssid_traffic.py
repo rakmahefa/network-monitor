@@ -255,7 +255,7 @@ def read_state(path=None, today=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="glasswire-companion ssid", description="Trafic par Wi-Fi")
+    parser = argparse.ArgumentParser(prog="network-monitor-companion ssid", description="Trafic par Wi-Fi")
     parser.add_argument("--state", action="store_true", help="état courant")
     parser.parse_args(argv)
     result = read_state()

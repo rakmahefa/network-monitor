@@ -22,11 +22,11 @@ pub const CONTRACT_VERSION: u64 = 1;
 pub fn state_dir() -> PathBuf {
     if let Ok(value) = std::env::var("XDG_STATE_HOME") {
         if !value.is_empty() {
-            return PathBuf::from(value).join("glasswire-companion");
+            return PathBuf::from(value).join("network-monitor");
         }
     }
     let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".local/state/glasswire-companion")
+    PathBuf::from(home).join(".local/state/network-monitor")
 }
 
 /// Lit un document versionné et vérifie sa version et son type.
@@ -163,7 +163,7 @@ static ACTION: Mutex<ActionState> = Mutex::new(ActionState {
 /// Programme du compagnon : variable d'environnement, installation, puis dépôt.
 #[cfg(not(target_os = "android"))]
 pub fn companion_program() -> String {
-    if let Ok(value) = std::env::var("GLASSWIRE_COMPANION") {
+    if let Ok(value) = std::env::var("NETWORK_MONITOR_COMPANION") {
         if !value.is_empty() {
             return value;
         }
@@ -171,9 +171,9 @@ pub fn companion_program() -> String {
     // Le dépôt d'abord : un binaire de développement doit utiliser le code
     // courant, même si une ancienne version est installée sous /usr/lib.
     let candidates = [
-        "glasswire-companion/run",
-        "../glasswire-companion/run",
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../glasswire-companion/run"),
+        "network-monitor-companion/run",
+        "../network-monitor-companion/run",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../network-monitor-companion/run"),
         "/usr/lib/network-monitor/run",
     ];
     for candidate in candidates {
@@ -181,7 +181,7 @@ pub fn companion_program() -> String {
             return candidate.to_string();
         }
     }
-    "glasswire-companion".to_string()
+    "network-monitor-companion".to_string()
 }
 
 /// Commande bornée, sortie capturée. Ne panique pas.

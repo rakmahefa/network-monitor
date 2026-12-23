@@ -7,7 +7,7 @@ android_manifest = "../android/AppManifest.xml"
 identifier = "com.networkmonitor.app"
 version = "0.1.0"
 publisher = "Network Monitor"
-short_description = "Moniteur réseau façon GlassWire"
+short_description = "Moniteur réseau"
 category = "Utility"
 
 [android]

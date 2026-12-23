@@ -1,10 +1,10 @@
 #!/bin/sh
-# Redémarre glasswire-alertd dans chaque session utilisateur ouverte.
+# Redémarre network-monitor-alertd dans chaque session utilisateur ouverte.
 # Le script pacman du paquet tourne en root : systemctl --user doit donc être
 # lancé pour chaque utilisateur connecté, avec son bus de session.
 set -u
 
-UNIT=glasswire-alertd.service
+UNIT=network-monitor-alertd.service
 restarted=0
 
 for entry in $(loginctl list-users --no-legend 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1 ":" $2}'); do
@@ -21,14 +21,14 @@ for entry in $(loginctl list-users --no-legend 2>/dev/null | awk '$1 ~ /^[0-9]+$
     # Le fichier d'unité vient d'être remplacé : systemd doit le relire.
     as_user daemon-reload
     if as_user restart "$UNIT"; then
-        echo "glasswire-alertd redémarré pour $user"
+        echo "network-monitor-alertd redémarré pour $user"
         restarted=1
     else
-        echo "échec du redémarrage de glasswire-alertd pour $user" >&2
+        echo "échec du redémarrage de network-monitor-alertd pour $user" >&2
     fi
 done
 
 if [ "$restarted" = 0 ]; then
-    echo "Aucune session utilisateur avec glasswire-alertd : rien à redémarrer."
+    echo "Aucune session utilisateur avec network-monitor-alertd : rien à redémarrer."
 fi
 exit 0

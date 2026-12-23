@@ -1,8 +1,8 @@
 //! Collecte des données : vnstat, applications, interfaces.
 //!
-//! L'interface ne mesure rien : le démon d'alertes (`glasswire-alertd`) est le
+//! L'interface ne mesure rien : le démon d'alertes (`network-monitor-alertd`) est le
 //! seul collecteur et écrit les totaux par application dans
-//! `$XDG_STATE_HOME/glasswire-companion/app-totals.json`. Ici on lit ce fichier
+//! `$XDG_STATE_HOME/network-monitor/app-totals.json`. Ici on lit ce fichier
 //! et l'archive des jours passés `app-days.json`, et on ajoute vnstat.
 use crate::{alerts, devices, icons, quota, ssid, tracking, traffic_store};
 use serde::Deserialize;
@@ -479,7 +479,7 @@ fn state_dir() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".local/state"));
-    base.join("glasswire-companion")
+    base.join("network-monitor")
 }
 
 fn totals_path() -> PathBuf {
@@ -675,7 +675,7 @@ fn read_events() -> Arc<Vec<Event>> {
     .unwrap_or_default()
 }
 
-/// Nombre d'alertes enregistrées par `glasswire-alertd` pour un jour donné.
+/// Nombre d'alertes enregistrées par `network-monitor-alertd` pour un jour donné.
 fn alert_count(events: &[Event], day: &str) -> usize {
     if day.len() != 10 {
         return 0;
@@ -1376,8 +1376,8 @@ fn read_live() -> LiveRate {
 
 /// État du service, lu par le fil de collecte (jamais par le fil UI).
 fn read_service() -> ServiceState {
-    let active = run("systemctl", &["--user", "is-active", "glasswire-alertd.service"], COMMAND_TIMEOUT);
-    let enabled = run("systemctl", &["--user", "is-enabled", "glasswire-alertd.service"], COMMAND_TIMEOUT);
+    let active = run("systemctl", &["--user", "is-active", "network-monitor-alertd.service"], COMMAND_TIMEOUT);
+    let enabled = run("systemctl", &["--user", "is-enabled", "network-monitor-alertd.service"], COMMAND_TIMEOUT);
     match (active, enabled) {
         (Some(active), Some(enabled)) => ServiceState {
             active: String::from_utf8_lossy(&active.stdout).trim().to_string(),

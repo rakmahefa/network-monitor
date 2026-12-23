@@ -1,6 +1,6 @@
 import unittest
 
-from glasswire import lan
+from network_monitor import lan
 
 
 class InterfaceAddressTests(unittest.TestCase):

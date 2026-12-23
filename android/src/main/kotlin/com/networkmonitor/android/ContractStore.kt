@@ -25,7 +25,7 @@ internal object ContractWriteGate {
 /** Chemins, lecture vérifiée et écriture atomique des contrats locaux. */
 class ContractStore(context: Context) {
     private val appContext = context.applicationContext
-    val dir: File = File(appContext.filesDir, "glasswire-companion")
+    val dir: File = File(appContext.filesDir, "network-monitor")
 
     val configFile = File(dir, "config.json")
     val knownAppsFile = File(dir, "known_apps.json")

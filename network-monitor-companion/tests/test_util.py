@@ -1,6 +1,6 @@
 import unittest
 
-from glasswire import util
+from network_monitor import util
 
 
 class FormatTests(unittest.TestCase):

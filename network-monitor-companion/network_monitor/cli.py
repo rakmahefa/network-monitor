@@ -9,7 +9,7 @@ from .util import fmt_bytes
 
 
 def history_cmd(argv=None):
-    parser = argparse.ArgumentParser(prog="glasswire-companion history")
+    parser = argparse.ArgumentParser(prog="network-monitor-companion history")
     parser.add_argument("--days", type=int, default=10, help="nombre de jours à afficher")
     parser.add_argument("--months", type=int, default=6, help="nombre de mois à afficher")
     args = parser.parse_args(argv)
@@ -37,7 +37,7 @@ def history_cmd(argv=None):
 
 
 def devices_cmd(argv=None):
-    parser = argparse.ArgumentParser(prog="glasswire-companion devices")
+    parser = argparse.ArgumentParser(prog="network-monitor-companion devices")
     parser.add_argument("--scan", action="store_true", help="lance un balayage nmap du réseau local")
     parser.add_argument("--json", action="store_true", help="écrit le document JSON sur la sortie")
     parser.add_argument(

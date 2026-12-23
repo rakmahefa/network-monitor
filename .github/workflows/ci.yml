@@ -73,7 +73,7 @@ jobs:
           tar -xzf dl/network-monitor-ci-x86_64.tar.gz -C dl
           mkdir -p "network-monitor-nightly-$VER"
           install -m755 dl/network-monitor "network-monitor-nightly-$VER/network-monitor"
-          cp -r glasswire-companion packaging LICENSE README.md "network-monitor-nightly-$VER/"
+          cp -r network-monitor-companion packaging LICENSE README.md "network-monitor-nightly-$VER/"
           find "network-monitor-nightly-$VER" -name '__pycache__' -type d \
             -prune -exec rm -rf {} +
           tar -czf "network-monitor-nightly-$VER-x86_64.tar.gz" "network-monitor-nightly-$VER"
@@ -117,24 +117,24 @@ jobs:
       - name: Syntaxe
         run: |
           set -euo pipefail
-          python -m compileall -q -f glasswire-companion
+          python -m compileall -q -f network-monitor-companion
           echo "Syntaxe OK."
 
       - name: Tests Python
-        working-directory: glasswire-companion
+        working-directory: network-monitor-companion
         run: python -m unittest discover -s tests -v
 
       - name: Archive du compagnon
         run: |
           set -euo pipefail
-          find glasswire-companion -name '__pycache__' -type d -prune -exec rm -rf {} +
-          tar -czf glasswire-companion.tar.gz glasswire-companion
-          ls -l glasswire-companion.tar.gz
+          find network-monitor-companion -name '__pycache__' -type d -prune -exec rm -rf {} +
+          tar -czf network-monitor-companion.tar.gz network-monitor-companion
+          ls -l network-monitor-companion.tar.gz
 
       - uses: actions/upload-artifact@v4
         with:
-          name: glasswire-companion
-          path: glasswire-companion.tar.gz
+          name: network-monitor-companion
+          path: network-monitor-companion.tar.gz
           retention-days: 7
 
   android:

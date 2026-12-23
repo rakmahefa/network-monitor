@@ -4,7 +4,7 @@ import time
 import unittest
 from pathlib import Path
 
-from glasswire import contract, live
+from network_monitor import contract, live
 
 
 class LiveContractTests(unittest.TestCase):

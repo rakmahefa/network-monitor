@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from glasswire import actions, config as cfg
+from network_monitor import actions, config as cfg
 
 
 class AlertSettingsTests(unittest.TestCase):

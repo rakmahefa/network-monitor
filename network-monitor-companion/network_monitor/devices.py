@@ -2,7 +2,7 @@
 
 La découverte et la résolution DNS restent dans `lan.py`, hors du fil de
 l'interface. L'interface Rust lit uniquement ce fichier versionné. Un balayage
-est demandé en lançant `glasswire-companion devices --scan --json --write`, donc
+est demandé en lançant `network-monitor-companion devices --scan --json --write`, donc
 dans un fil séparé côté interface.
 """
 

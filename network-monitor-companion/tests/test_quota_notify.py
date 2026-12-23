@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from glasswire import actions, alertd, config as cfg, contract, quota_notify
+from network_monitor import actions, alertd, config as cfg, contract, quota_notify
 
 
 def quota_doc(consumed, limit=1000, period="month", start="2026-12-01", end="2026-12-31", **extra):

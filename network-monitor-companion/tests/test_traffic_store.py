@@ -4,7 +4,7 @@ import unittest
 from datetime import date, datetime
 from pathlib import Path
 
-from glasswire import contract, traffic_store
+from network_monitor import contract, traffic_store
 
 
 def epoch(year, month, day, hour=12, minute=0):

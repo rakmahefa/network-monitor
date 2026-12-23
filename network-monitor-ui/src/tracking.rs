@@ -2,7 +2,7 @@
 //!
 //! Le compagnon valide et écrit `config.json`, puis publie `tracking.json`.
 //! Cette page ne modifie jamais la configuration elle-même : elle envoie la
-//! liste des applis masquées à `glasswire-companion tracking --save`.
+//! liste des applis masquées à `network-monitor-companion tracking --save`.
 
 use crate::companion;
 use serde::Deserialize;

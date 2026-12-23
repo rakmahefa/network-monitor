@@ -4,7 +4,7 @@ import socket
 import unittest
 from unittest import mock
 
-from glasswire import sockets
+from network_monitor import sockets
 
 
 class SocketAddressTests(unittest.TestCase):

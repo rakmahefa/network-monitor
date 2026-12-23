@@ -1,4 +1,4 @@
-//! Interface façon GlassWire, en Dioxus + Rust.
+//! Interface réseau en Dioxus + Rust.
 
 // Sur Android, la collecte et les actions passent par le module Kotlin ; le
 // code de bureau reste compilé pour partager les types et l'interface, mais
@@ -752,7 +752,7 @@ fn App() -> Element {
                 snapshot.live.measured
             ),
             Some(age) => format!(
-                "Débit périmé : dernière mesure il y a {age} s (démon glasswire-alertd muet)"
+                "Débit périmé : dernière mesure il y a {age} s (démon network-monitor-alertd muet)"
             ),
             None => "Aucune heure de mesure dans live-rate.json".to_string(),
         }
@@ -804,7 +804,7 @@ fn App() -> Element {
         format!("Débits indisponibles : {}", snapshot.live.error)
     } else if live_stale {
         format!(
-            "Débit périmé : dernière mesure à {} il y a {} s (démon glasswire-alertd muet).",
+            "Débit périmé : dernière mesure à {} il y a {} s (démon network-monitor-alertd muet).",
             snapshot.live.measured,
             snapshot.live.age_s.unwrap_or(0)
         )
@@ -2166,7 +2166,7 @@ fn App() -> Element {
             }
             if snapshot.apps_stale && !ssid_on {
                 div { class: "note",
-                    "Aucun relevé récent des applications : le service glasswire-alertd est-il lancé ? (systemctl --user status glasswire-alertd)"
+                    "Aucun relevé récent des applications : le service network-monitor-alertd est-il lancé ? (systemctl --user status network-monitor-alertd)"
                 }
             }
             if snapshot.day_offset > 0 && !ssid_on {
@@ -2445,8 +2445,8 @@ fn App() -> Element {
                     }
                     div { class: "secthead", "Données" }
                     div { class: "kvgrid",
-                        div { class: "kvrow", span { class: "kk", "Configuration" } span { "~/.config/glasswire-companion/config.json" } }
-                        div { class: "kvrow", span { class: "kk", "État versionné" } span { "~/.local/state/glasswire-companion/" } }
+                        div { class: "kvrow", span { class: "kk", "Configuration" } span { "~/.config/network-monitor/config.json" } }
+                        div { class: "kvrow", span { class: "kk", "État versionné" } span { "~/.local/state/network-monitor/" } }
                     }
                 }
             }
@@ -2606,12 +2606,12 @@ fn App() -> Element {
                         span { class: "pagetitle", "Alertes" }
                         span { class: if snapshot.service.active == "active" || snapshot.service.active == "actif" { "chip on" } else { "chip" },
                             "service : {snapshot.service.active}" }
-                        Info { tip: format!("Fichier lu : ~/.local/state/glasswire-companion/events.jsonl (80 derniers événements). {alert_title}.") }
+                        Info { tip: format!("Fichier lu : ~/.local/state/network-monitor/events.jsonl (80 derniers événements). {alert_title}.") }
                     }
                     div { class: "secthead", "Service" }
                     div { class: "kvgrid",
                         div { class: "kvrow",
-                            span { class: "kk", if cfg!(target_os = "android") { "Suivi continu" } else { "glasswire-alertd" } }
+                            span { class: "kk", if cfg!(target_os = "android") { "Suivi continu" } else { "network-monitor-alertd" } }
                             span { class: if snapshot.service.active == "active" || snapshot.service.active == "actif" { "chip on" } else { "chip" }, "{snapshot.service.active}" }
                         }
                         div { class: "kvrow",

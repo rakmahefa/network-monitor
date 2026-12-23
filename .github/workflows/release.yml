@@ -38,7 +38,7 @@ jobs:
           STAGE="dist/network-monitor-$VER"
           mkdir -p "$STAGE"
           strip -s network-monitor-ui/target/release/network-monitor -o "$STAGE/network-monitor"
-          cp -r glasswire-companion "$STAGE/"
+          cp -r network-monitor-companion "$STAGE/"
           cp -r packaging "$STAGE/"
           cp LICENSE README.md "$STAGE/"
           find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} +

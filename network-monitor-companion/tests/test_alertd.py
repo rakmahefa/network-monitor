@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from glasswire import alertd, contract, lan, sockets, store as store_mod, traffic_store, writer
+from network_monitor import alertd, contract, lan, sockets, store as store_mod, traffic_store, writer
 
 
 class AppNetworkAttributionTests(unittest.TestCase):

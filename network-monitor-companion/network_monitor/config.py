@@ -1,11 +1,11 @@
-"""Configuration et chemins du compagnon GlassWire."""
+"""Configuration et chemins du compagnon Network Monitor."""
 
 import copy
 import json
 import os
 from pathlib import Path
 
-APP = "glasswire-companion"
+APP = "network-monitor"
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / APP
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / APP

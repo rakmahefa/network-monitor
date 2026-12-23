@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from glasswire import contract, store as store_mod
+from network_monitor import contract, store as store_mod
 
 
 class HourlyStoreTests(unittest.TestCase):

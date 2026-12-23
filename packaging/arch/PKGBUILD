@@ -5,7 +5,7 @@
 pkgname=network-monitor
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="Surveillance réseau façon GlassWire : interface Rust et compagnon Python"
+pkgdesc="Surveillance réseau : interface Rust et compagnon Python"
 arch=('x86_64')
 url="https://github.com/rakmahefa/network-monitor"
 license=('MIT')
@@ -16,7 +16,7 @@ optdepends=('nmap: balayage du réseau local'
 makedepends=('cargo' 'rust' 'pkg-config')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('b41332e844df77b47ea898fcc9bfec1c47410e086391f0b468e60394a9dfd543')
-# Redémarre le démon glasswire-alertd après installation ou mise à jour.
+# Redémarre le démon network-monitor-alertd après installation ou mise à jour.
 install=network-monitor.install
 
 build() {
@@ -31,27 +31,27 @@ package() {
         "$pkgdir/usr/bin/network-monitor"
 
     install -d "$pkgdir/usr/lib/network-monitor"
-    cp -r glasswire-companion/glasswire "$pkgdir/usr/lib/network-monitor/"
+    cp -r network-monitor-companion/network_monitor "$pkgdir/usr/lib/network-monitor/"
     find "$pkgdir/usr/lib/network-monitor" -name '__pycache__' -type d \
         -prune -exec rm -rf {} +
-    install -Dm755 glasswire-companion/run "$pkgdir/usr/lib/network-monitor/run"
-    install -Dm755 glasswire-companion/install.sh \
+    install -Dm755 network-monitor-companion/run "$pkgdir/usr/lib/network-monitor/run"
+    install -Dm755 network-monitor-companion/install.sh \
         "$pkgdir/usr/lib/network-monitor/install-local.sh"
     install -Dm755 packaging/arch/restart-user-service \
         "$pkgdir/usr/lib/network-monitor/restart-user-service"
 
     printf '#!/bin/sh\nexec /usr/lib/network-monitor/run "$@"\n' \
-        | install -Dm755 /dev/stdin "$pkgdir/usr/bin/glasswire-companion"
+        | install -Dm755 /dev/stdin "$pkgdir/usr/bin/network-monitor-companion"
 
     install -d "$pkgdir/usr/share/icons/hicolor"
-    cp -r glasswire-companion/icons/hicolor/. "$pkgdir/usr/share/icons/hicolor/"
-    install -Dm644 glasswire-companion/icons/network-monitor.svg \
+    cp -r network-monitor-companion/icons/hicolor/. "$pkgdir/usr/share/icons/hicolor/"
+    install -Dm644 network-monitor-companion/icons/network-monitor.svg \
         "$pkgdir/usr/share/icons/hicolor/scalable/apps/network-monitor.svg"
 
     install -Dm644 packaging/arch/network-monitor.desktop \
         "$pkgdir/usr/share/applications/network-monitor.desktop"
-    install -Dm644 packaging/arch/glasswire-alertd.service \
-        "$pkgdir/usr/lib/systemd/user/glasswire-alertd.service"
+    install -Dm644 packaging/arch/network-monitor-alertd.service \
+        "$pkgdir/usr/lib/systemd/user/network-monitor-alertd.service"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

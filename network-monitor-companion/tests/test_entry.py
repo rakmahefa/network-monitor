@@ -2,7 +2,7 @@ import sys
 import unittest
 from unittest import mock
 
-from glasswire import __main__ as entry
+from network_monitor import __main__ as entry
 
 
 class AppDeprecationTests(unittest.TestCase):
@@ -22,10 +22,10 @@ class AppDeprecationTests(unittest.TestCase):
         self.assertIn("n'est plus fournie", text)
 
     def test_alertd_and_cli_commands_still_exist(self):
-        with mock.patch("glasswire.alertd.main", return_value=0) as alertd, \
-                mock.patch("glasswire.cli.history_cmd", return_value=0) as history, \
-                mock.patch("glasswire.cli.devices_cmd", return_value=0) as devices, \
-                mock.patch("glasswire.actions.main", return_value=0) as actions:
+        with mock.patch("network_monitor.alertd.main", return_value=0) as alertd, \
+                mock.patch("network_monitor.cli.history_cmd", return_value=0) as history, \
+                mock.patch("network_monitor.cli.devices_cmd", return_value=0) as devices, \
+                mock.patch("network_monitor.actions.main", return_value=0) as actions:
             self.assertEqual(entry.main(["alertd"]), 0)
             self.assertEqual(entry.main(["history"]), 0)
             self.assertEqual(entry.main(["devices"]), 0)

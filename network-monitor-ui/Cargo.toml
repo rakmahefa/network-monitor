@@ -2,7 +2,7 @@
 name = "network-monitor-ui"
 version = "0.1.0"
 edition = "2021"
-description = "Interface réseau façon GlassWire (Dioxus + Rust)"
+description = "Moniteur réseau en Dioxus + Rust"
 license = "MIT"
 
 [[bin]]

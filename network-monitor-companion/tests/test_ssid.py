@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
 
-from glasswire import lan
+from network_monitor import lan
 
 
 class SsidTests(unittest.TestCase):

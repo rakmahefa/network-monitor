@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installe le compagnon GlassWire dans le HOME de l'utilisateur. Aucun paquet
+# Installe le compagnon Network Monitor dans le HOME de l'utilisateur. Aucun paquet
 # système n'est installé, rien n'est modifié hors du répertoire personnel.
 #
 #   ./install.sh              installe tout et active le démon d'alertes
@@ -8,7 +8,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${HOME}/.local"
-LIB="${PREFIX}/lib/glasswire-companion"
+LIB="${PREFIX}/lib/network-monitor-companion"
 BIN="${PREFIX}/bin"
 APPLICATIONS="${PREFIX}/share/applications"
 ICONS="${PREFIX}/share/icons"
@@ -18,18 +18,18 @@ say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 
 say "Installation du compagnon dans ${LIB}"
 mkdir -p "${LIB}" "${BIN}" "${APPLICATIONS}" "${UNITS}"
-rm -rf "${LIB}/glasswire"
-cp -r "${HERE}/glasswire" "${LIB}/glasswire"
-find "${LIB}/glasswire" -name '__pycache__' -type d -prune -exec rm -rf {} +
+rm -rf "${LIB}/network_monitor"
+cp -r "${HERE}/network_monitor" "${LIB}/network_monitor"
+find "${LIB}/network_monitor" -name '__pycache__' -type d -prune -exec rm -rf {} +
 cp "${HERE}/run" "${LIB}/run"
 chmod +x "${LIB}/run"
 
-say "Lanceur ${BIN}/glasswire-companion"
-cat > "${BIN}/glasswire-companion" <<EOF
+say "Lanceur ${BIN}/network-monitor-companion"
+cat > "${BIN}/network-monitor-companion" <<EOF
 #!/usr/bin/env bash
 exec "${LIB}/run" "\$@"
 EOF
-chmod +x "${BIN}/glasswire-companion"
+chmod +x "${BIN}/network-monitor-companion"
 
 say "Icône Network Monitor"
 for size in 16 22 24 32 48 64 128 256; do
@@ -43,7 +43,6 @@ if command -v gtk-update-icon-cache >/dev/null; then
 fi
 
 say "Entrée de menu Network Monitor"
-rm -f "${APPLICATIONS}/glasswire-companion.desktop"
 cat > "${APPLICATIONS}/network-monitor.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -54,7 +53,7 @@ Exec=network-monitor
 Icon=network-monitor
 Terminal=false
 Categories=System;Monitor;
-Keywords=network;trafic;glasswire;vnstat;alertes;
+Keywords=network;trafic;vnstat;alertes;
 StartupNotify=true
 EOF
 command -v desktop-file-validate >/dev/null && desktop-file-validate "${APPLICATIONS}/network-monitor.desktop"
@@ -62,10 +61,10 @@ if ! command -v network-monitor >/dev/null; then
     say "network-monitor introuvable : installez l'interface Rust avant d'utiliser le menu"
 fi
 
-say "Service utilisateur glasswire-alertd"
-cat > "${UNITS}/glasswire-alertd.service" <<EOF
+say "Service utilisateur network-monitor-alertd"
+cat > "${UNITS}/network-monitor-alertd.service" <<EOF
 [Unit]
-Description=GlassWire - alertes réseau (pic de trafic, nouvelles applications)
+Description=Network Monitor - alertes réseau (pic de trafic, nouvelles applications)
 PartOf=graphical-session.target
 After=graphical-session.target
 
@@ -82,12 +81,12 @@ EOF
 
 if [[ "${SKIP_SERVICE:-0}" != "1" ]] && command -v systemctl >/dev/null; then
     systemctl --user daemon-reload
-    systemctl --user enable glasswire-alertd.service
+    systemctl --user enable network-monitor-alertd.service
     # restart : démarre le démon, ou remplace celui qui tourne avec l'ancien code.
-    systemctl --user restart glasswire-alertd.service
-    say "Démon actif : systemctl --user status glasswire-alertd"
+    systemctl --user restart network-monitor-alertd.service
+    say "Démon actif : systemctl --user status network-monitor-alertd"
 else
-    say "Service non activé (SKIP_SERVICE=1) : systemctl --user enable --now glasswire-alertd"
+    say "Service non activé (SKIP_SERVICE=1) : systemctl --user enable --now network-monitor-alertd"
 fi
 
-say "Terminé. Interface : network-monitor · démon : systemctl --user status glasswire-alertd"
+say "Terminé. Interface : network-monitor · démon : systemctl --user status network-monitor-alertd"

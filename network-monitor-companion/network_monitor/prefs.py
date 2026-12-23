@@ -5,8 +5,8 @@
 compagnon calcule la consommation depuis les jours vnstat, l'interface ne fait
 que lire et afficher. Les deux commandes sont appelées par l'interface :
 
-    glasswire-companion tracking --state | --save JSON
-    glasswire-companion quota    --state | --save JSON
+    network-monitor-companion tracking --state | --save JSON
+    network-monitor-companion quota    --state | --save JSON
 """
 
 import argparse
@@ -343,7 +343,7 @@ def _safe_days():
 
 def main(command, argv=None):
     label = "tracking" if command == "tracking" else "quota"
-    parser = argparse.ArgumentParser(prog=f"glasswire-companion {label}")
+    parser = argparse.ArgumentParser(prog=f"network-monitor-companion {label}")
     parser.add_argument("--state", action="store_true", help="état courant")
     parser.add_argument("--save", metavar="JSON", help="valide et applique ces réglages")
     args = parser.parse_args(argv)

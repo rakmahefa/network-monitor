@@ -7,5 +7,5 @@ Exec=network-monitor
 Icon=network-monitor
 Terminal=false
 Categories=System;Monitor;
-Keywords=network;trafic;glasswire;vnstat;alertes;
+Keywords=network;trafic;vnstat;alertes;
 StartupNotify=true

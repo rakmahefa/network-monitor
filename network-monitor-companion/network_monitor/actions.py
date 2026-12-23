@@ -1,7 +1,7 @@
 """Actions ponctuelles de la page Alertes de Network Monitor.
 
 L'interface ne lance ni `systemctl` ni `notify-send` elle-même : elle appelle
-`glasswire-companion alerts ...` dans un fil séparé. Ce module valide les
+`network-monitor-companion alerts ...` dans un fil séparé. Ce module valide les
 réglages, écrit la configuration de façon atomique, puis rend un compte rendu
 JSON (succès, erreurs et sortie des commandes).
 """
@@ -15,7 +15,7 @@ from . import config as cfg
 from . import contract
 from .util import fmt_bytes
 
-SERVICE = "glasswire-alertd.service"
+SERVICE = "network-monitor-alertd.service"
 
 LIMITS = {
     "spike_mb_per_s": (0.1, 1000.0),
@@ -217,7 +217,7 @@ def clear_events():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="glasswire-companion alerts")
+    parser = argparse.ArgumentParser(prog="network-monitor-companion alerts")
     parser.add_argument("--state", action="store_true", help="réglages, service et événements")
     parser.add_argument("--save", metavar="JSON", help="valide et applique ces réglages")
     parser.add_argument("--test", action="store_true", help="envoie une notification de test")

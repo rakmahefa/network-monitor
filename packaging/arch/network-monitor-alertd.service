@@ -1,5 +1,5 @@
 [Unit]
-Description=GlassWire - alertes réseau (pic de trafic, nouvelles applications)
+Description=Network Monitor - alertes réseau (pic de trafic, nouvelles applications)
 Documentation=https://github.com/rakmahefa/network-monitor
 PartOf=graphical-session.target
 After=graphical-session.target

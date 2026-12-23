@@ -5,8 +5,8 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
-from glasswire import config as cfg
-from glasswire import prefs
+from network_monitor import config as cfg
+from network_monitor import prefs
 
 
 class QuotaTests(unittest.TestCase):

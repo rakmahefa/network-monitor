@@ -1,6 +1,6 @@
 """Contrats JSON partagés entre le compagnon et Network Monitor.
 
-Les contrats partagés vivent sous `XDG_STATE_HOME/glasswire-companion/` et
+Les contrats partagés vivent sous `XDG_STATE_HOME/network-monitor/` et
 portent un `version` (entier) et un `kind`. Le compagnon est le seul à écrire
 ces fichiers : il valide puis remplace le fichier d'un bloc (écriture dans un
 fichier temporaire du même répertoire, puis `os.replace`), donc un lecteur ne
