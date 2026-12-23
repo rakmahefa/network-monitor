@@ -182,6 +182,39 @@ class SharingTrackerTests(unittest.TestCase):
         self.assertEqual(doc["error"], "")
         self.assertEqual(doc["today_total"], 30)
 
+    def test_day_without_traffic_is_zero_without_error(self):
+        tracker = self.tracker(["ap0"])
+        doc = tracker.record({}, elapsed=1.0, moment=self.now, force=True)
+        self.assertTrue(doc["active"])
+        self.assertEqual(doc["interfaces"], ["ap0"])
+        self.assertEqual(doc["today_rx"], 0)
+        self.assertEqual(doc["today_tx"], 0)
+        self.assertEqual(doc["today_total"], 0)
+        self.assertEqual(doc["error"], "")
+        on_disk = contract.read_json(self.path, "wifi-sharing")
+        self.assertEqual(on_disk["today_total"], 0)
+        self.assertEqual(on_disk["error"], "")
+
+    def test_previous_day_document_is_zero_without_error(self):
+        tracker = self.tracker(["ap0"])
+        self.now = datetime(2026, 12, 21, 12, 0).astimezone().timestamp()
+        doc = tracker.record({"ap0": (10.0, 5.0)}, elapsed=2.0, moment=self.now, force=True)
+        self.assertEqual(doc["today_total"], 30)
+        reloaded = sharing.SharingTracker(
+            path=self.path,
+            save_seconds=0.0,
+            detect_seconds=0.0,
+            detect=lambda: [],
+        )
+        # Jour courant suivant : le volume affiché repart à zéro, sans erreur.
+        self.assertEqual(
+            reloaded.record({}, elapsed=1.0, moment=self.now + 86400, force=True)["today_total"],
+            0,
+        )
+        uploaded = contract.read_json(self.path, "wifi-sharing")
+        self.assertEqual(uploaded["error"], "")
+        self.assertEqual(uploaded["days"]["2026-12-21"], {"rx": 20, "tx": 10})
+
     def test_detector_exception_becomes_error(self):
         def boom():
             raise RuntimeError("boom")

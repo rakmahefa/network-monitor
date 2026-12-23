@@ -481,14 +481,14 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
 
 ### P1 — contrat et UI
 
-- [ ] **CT-1** : figer le modèle d'état (inactif / actif sans trafic / actif
+- [x] **CT-1** : figer le modèle d'état (inactif / actif sans trafic / actif
   mesuré / indisponible) dans `docs/android/CONTRATS.md` ; réutiliser
   `active` + `error` pour rester en version 1 (pas de nouveau champ sauf besoin
   avéré).
 - [x] **CT-2** : faire afficher `Partage Wi-Fi : indisponible` dans le résumé
   quand `error` est non vide, sur les deux plateformes ; vérifier que l'UI Rust
   conserve son infobulle active/inactive/erreur.
-- [ ] **CT-3** : vérifier que `sharing.json` d'un jour sans trafic reste à 0
+- [x] **CT-3** : vérifier que `sharing.json` d'un jour sans trafic reste à 0
   légitimement et qu'un jour précédent ne fait pas basculer l'affichage en
   erreur.
 

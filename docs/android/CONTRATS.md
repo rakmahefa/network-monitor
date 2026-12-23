@@ -398,7 +398,28 @@ est purement informatif et exclu du quota.
   Wi-Fi connecté et du réseau actif ; `p2p*` et `lo` exclus). Bureau : `iw dev`
   (type `AP`), repli sur les mêmes noms dans `/sys/class/net`.
 - Un volume d'un autre jour est affiché à zéro par l'interface Rust jusqu'au
-  prochain relevé.
+  prochain relevé ; ce n'est jamais une erreur.
+
+### Modèle d'état (version 1)
+
+L'état est entièrement décrit par `active`, `interfaces` et `error` (plus les
+volumes) ; aucun champ supplémentaire n'est nécessaire :
+
+| État | Champs | Affichage / notification |
+| --- | --- | --- |
+| indisponible | `error` non vide | « Partage Wi-Fi : indisponible » (résumé, infobulle « Partage Wi-Fi indisponible : <error> » ; la cellule affiche `—` côté Rust) |
+| inactif | `error == ""`, `active == false` (ou `interfaces == []`) | volume du jour à 0 légitime s'il n'y a pas eu de trafic ; infobulle « Partage Wi-Fi inactif — volume du jour ... » |
+| actif sans trafic | `error == ""`, `active == true`, `today_total == 0` | volume 0 légitime, sans erreur |
+| actif mesuré | `error == ""`, `active == true`, `today_total > 0` | volume du jour affiché, hors quota |
+
+Un jour sans trafic n'écrit pas d'entrée dans `days` (les entrées nulles sont
+ignorées), mais `today_rx`, `today_tx` et `today_total` restent à `0` avec
+`error == ""`. Au changement de jour, `today*` repart à zéro sans changer
+`active`, `interfaces`, `known_interfaces` ni `error` ; un `sharing.json` dont
+`today` est antérieur au jour courant est donc lu comme un volume nul
+légitime, jamais comme une erreur. Un `error` éventuel est un message de la
+dernière détection et doit être effacé dès que la détection redevient
+disponible (même sans interface AP).
 
 ## Trafic par Wi-Fi (`ssid.json`)
 

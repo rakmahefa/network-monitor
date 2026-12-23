@@ -108,6 +108,30 @@ mod tests {
         assert_eq!(view.today_rx, 0);
         assert_eq!(view.today_tx, 0);
         assert_eq!(view.today_total, 0);
+        assert_eq!(view.error, "");
+    }
+
+    #[test]
+    fn day_without_traffic_is_zero_without_error() {
+        let value = json!({
+            "version": 1, "kind": "wifi-sharing", "active": true,
+            "interface": "ap0", "interfaces": ["ap0"], "today": "2026-12-21",
+            "today_rx": 0, "today_tx": 0, "today_total": 0, "error": ""
+        });
+        let view = from_json(&value, "2026-12-21");
+        assert!(view.is_active());
+        assert_eq!(view.today_rx, 0);
+        assert_eq!(view.today_tx, 0);
+        assert_eq!(view.today_total, 0);
+        assert_eq!(view.error, "");
+    }
+
+    #[test]
+    fn inactive_default_has_no_error() {
+        let view = from_json(&json!({"version": 1, "kind": "wifi-sharing"}), "2026-12-21");
+        assert!(!view.is_active());
+        assert_eq!(view.today_total, 0);
+        assert_eq!(view.error, "");
     }
 
     #[test]
