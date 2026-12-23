@@ -34,8 +34,20 @@ continu opt-in toutes les 60 s.
   dans `Dioxus.toml` et s'accorde dans Réglages → Accès spéciaux → Accès aux
   données d'utilisation. Sans cet accès, le collecteur se replie sur les
   compteurs `TrafficStats` par UID, qui ne voient en pratique que l'UID
-  appelant (Network Monitor) ; l'état est alors signalé explicitement dans
-  l'interface.
+  appelant (Network Monitor) ; l'état est signalé dans la section
+  Autorisations de Réglages (bouton « Ouvrir les réglages ») et Applications
+  affiche un état vide explicite.
+- Les trois permissions Android sont exposées par le snapshot :
+  `wifi_permission_granted` (Wi-Fi/localisation), `usage_access_granted`
+  (AppOps `GET_USAGE_STATS`) et `notification_permission_granted` (permission
+  runtime `POST_NOTIFICATIONS` sur Android 13+, toujours `true` avant). Les
+  bandeaux globaux ont été retirés : Réglages affiche leur état, demander le
+  Wi-Fi/localisation (code 4242), ouvrir les réglages d'utilisation, demander
+  `POST_NOTIFICATIONS` (code 4243) ou ouvrir les réglages de notification.
+- Sans permission de notification, le système n'affiche pas les alertes,
+  résumés ni la notification du suivi continu ; les événements restent
+  journalisés et le suivi continu peut tourner sans notification visible
+  selon la version d'Android.
 - Le SSID nécessite la permission de localisation sur Android 8.1+ ; sans
   elle, le libellé est `SSID masqué`.
 - Les adresses MAC des voisins ne sont pas toujours visibles selon la version
@@ -130,7 +142,8 @@ Rust considère `apps_available = true`.
 - Repli sans accès à l'utilisation : delta
   `TrafficStats.getUidRxBytes(uid)` / `getUidTxBytes(uid)` par rapport à
   l'échantillon précédent. En pratique, seul Network Monitor est alors
-  mesurable ; l'interface l'indique par un bandeau et un état vide explicite.
+  mesurable ; l'interface l'indique dans la section Autorisations de Réglages
+  et par un état vide explicite dans Applications.
 - Le snapshot expose `apps_source` (`networkstats`, `stale` ou
   `trafficstats`), `apps_updated_at`, `apps_bucket_seconds`, `apps_problem`
   (`permission_denied`, `query_failed`, `no_buckets`,
@@ -146,6 +159,10 @@ Rust considère `apps_available = true`.
   jours), `app-hours.json` et `app-totals.json`.
 - Les applications masquées via `tracking.json` sont retirées des listes
   affichées, comme sur Linux.
+- La section « Suivi continu et arrière-plan » de Réglages affiche l'état du
+  service et de l'option (`service.active`, `service.enabled`) en lecture
+  seule, avec la notice batterie/démarrage automatique ; le réglage
+  `alerts.continuous` reste modifiable dans l'onglet Alertes.
 
 ### Attribution réseau
 

@@ -619,3 +619,38 @@ Périodes partagées (Aperçu, Applications et filtre SSID) :
   (seul le mode Aujourd'hui se navigue et sélectionne une tranche) ; en mode
   Aujourd'hui, `selected_bin` vaut `0` à `11` (tranches de 2 h, de 00 h à
   22 h).
+
+### Autorisations Android
+
+Le snapshot (normal et repli) expose trois booléens de permission :
+
+- `wifi_permission_granted` : permission Wi-Fi/localisation accordée ;
+- `usage_access_granted` : accès aux données d'utilisation accordé (AppOp
+  `GET_USAGE_STATS`) ;
+- `notification_permission_granted` : permission runtime
+  `POST_NOTIFICATIONS` accordée sur Android 13+, toujours `true` avant.
+  Ce champ reflète la permission runtime, pas les canaux ni le réglage
+  système « notifications autorisées » ; sur bureau et dans un ancien
+  snapshot sans ce champ il vaut `true` (comme les deux autres).
+
+Côté Rust, `notification_permission_granted` utilise
+`#[serde(default = "default_true")]` ; le champ interne `loaded` (non
+sérialisé) distingue un snapshot réellement reçu d'un état initial ou
+dégradé, pour ne pas afficher de faux « À accorder ».
+
+Actions liées aux autorisations :
+
+| Commande | Effet | Champs du compte rendu |
+| --- | --- | --- |
+| `permissions` | lit l'état des trois permissions | `ok`, `errors`, `wifi_permission_granted`, `usage_access_granted`, `notification_permission_granted` |
+| `permissions --request` | demande Wi-Fi/localisation (code 4242) | `ok`, `errors`, `wifi_permission_granted`, `usage_access_granted`, `notification_permission_granted`, `message` |
+| `permissions --request-notifications` | demande `POST_NOTIFICATIONS` (code 4243) sur Android 13+ ; sans effet avant | `ok`, `errors`, `notification_permission_granted`, `message` |
+| `permissions --open-notifications` | ouvre `ACTION_APP_NOTIFICATION_SETTINGS` (API 26+, repli `ACTION_APPLICATION_DETAILS_SETTINGS`) | `ok`, `errors`, `notification_permission_granted`, `message` |
+| `usage --open` | ouvre `ACTION_USAGE_ACCESS_SETTINGS` (inchangé) | `ok`, `errors`, `usage_access_granted`, `message` |
+
+Les codes 4242 et 4243 sont inchangés. `permissions --request-notifications`
+renvoie `ok: false` avant Android 13 (message « permission de notification non
+requise avant Android 13 ») ou si l'activité est indisponible. Les booléens
+d'un compte rendu décrivent l'état au moment de l'appel, avant la décision de
+l'utilisateur dans le dialogue système : l'interface ne les utilise pas comme
+état final et relit le snapshot après le compte rendu.

@@ -27,8 +27,8 @@ Cinq destinations :
   7 jours, 30 jours) ;
 - **Historique** — totaux du jour, d'hier, du mois et de 12 mois, jours et mois
   vnstat ;
-- **Alertes** — événements, état du service, réglages (dont le suivi continu
-  sur Android), test de notification et vidage du journal.
+- **Alertes** — événements, réglages (dont le suivi continu sur Android), test
+  de notification et vidage du journal ; l'état du service y est visible.
 
 La période est partagée entre l'Aperçu, Applications et le filtre SSID :
 **Aujourd'hui** couvre le jour courant, **Semaine** le lundi → aujourd'hui et
@@ -38,6 +38,11 @@ restent dans **Historique**.
 
 Le pare-feu, les interfaces et les informations système sont dans
 **Diagnostics**, ouvert depuis **Réglages** (roue dentée en haut à droite).
+Sur Android, **Réglages** regroupe aussi les autorisations système
+(Wi-Fi/localisation, accès aux données d'utilisation, notifications), l'état du
+suivi continu et les consignes batterie/démarrage automatique ; aucun bandeau
+global ne s'affiche sur les autres onglets. Sur ordinateur, la section
+Autorisations indique qu'aucune autorisation système n'est requise.
 
 Le bouton **Activité**, en haut à droite, bascule le graphique de l'Aperçu
 entre les tranches de 2 h et le trafic en direct des 5 dernières minutes
@@ -78,10 +83,14 @@ interface sont classés par réseau (SSID, « Données mobiles », « Hors Wi-Fi
 `rmnet*`, `pdp*`, `ppp*`, `ccmni*`, `seth*`) va dans « Données mobiles », comme
 sur Android. Pour les applications, l'adresse locale de chaque socket TCP
 détermine d'abord son interface ; le SSID n'est utilisé que si cette interface
-est le Wi-Fi correspondant. Une interface introuvable n'est pas devinée ni
-rangée sous le SSID. Le reste des octets de chaque interface va dans
-« Non attribué ». Archive : heures et jours, 90 jours, sauvegarde toutes les
-30 s et à l'arrêt. Dans l'Aperçu, « Aujourd'hui » regroupe les heures en
+est le Wi-Fi correspondant. Une adresse IPv4 encapsulée en IPv6
+(`::ffff:a.b.c.d`) est ramenée à son IPv4 avant résolution. Une interface
+introuvable n'est pas devinée ni rangée sous le SSID : les octets
+correspondants restent dans le reliquat « Non attribué » de l'interface et ne
+sont pas ajoutés à `app-totals.json`, pour rester cohérents avec
+`traffic.json`. Le reste des octets de chaque interface va dans « Non
+attribué ». Archive : heures et jours, 90 jours, sauvegarde toutes les 30 s et
+à l'arrêt. Dans l'Aperçu, « Aujourd'hui » regroupe les heures en
 tranches de 2 h ; les vues Semaine (lundi → aujourd'hui) et Mois (1er →
 aujourd'hui) affichent une barre par jour, avec le détail par application.
 
@@ -218,6 +227,26 @@ ensuite le service avec `systemctl --user restart`.
 Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,
 `--no-notify`, `--debug` et `--duration`.
 
+Sur Android, l'onglet **Réglages** rassemble les autorisations et l'état du
+suivi continu :
+
+- **Wi-Fi et localisation** (`wifi_permission_granted`) : bouton « Demander »
+  (`permissions --request`, requête 4242) ; sans elle, le SSID peut être masqué ;
+- **Accès aux données d'utilisation** (`usage_access_granted`) : bouton
+  « Ouvrir les réglages » (`usage --open`) ; sans lui, seule Network Monitor
+  est mesurable ;
+- **Notifications** (`notification_permission_granted`, permission runtime
+  `POST_NOTIFICATIONS`, toujours accordée avant Android 13) : boutons
+  « Demander » (`permissions --request-notifications`, requête 4243) et
+  « Réglages » (`permissions --open-notifications`) ;
+- **Suivi continu et arrière-plan** : état du service et de l'option, notice
+  batterie/démarrage automatique ; le réglage reste dans l'onglet Alertes.
+
+Le résultat d'une action n'est affiché qu'après le compte rendu ; l'état des
+permissions est relu dans le snapshot après le dialogue système (la réponse
+d'action décrit l'état avant la décision de l'utilisateur). Une seule action
+est possible à la fois.
+
 ### Alertes de quota
 
 Le démon d'alertes (bureau) et le collecteur Android appliquent les mêmes
@@ -292,8 +321,13 @@ l'écran système des informations de l'application
 ## Mesure et limites
 
 - **TCP seulement.** L'UDP n'a pas de compteur par connexion : le QUIC va dans
-  « Autre ». Les connexions très courtes peuvent échapper à la mesure.
+  « Non attribué ». Les connexions très courtes peuvent échapper à la mesure.
 - Les applications des autres utilisateurs et de root ne sont pas visibles.
+- Les applications masquées (`tracking.excluded_apps`) sont retirées des
+  cellules applicatives ; leurs octets d'interface restent dans « Non
+  attribué ». Les adresses locales non résolues (wildcards `*`, `0.0.0.0`,
+  `::`, adresse ambiguë ou bail nouveau non encore relu) restent aussi dans le
+  reliquat et ne sont pas comptées dans `app-totals.json`.
 - **Octets par IP = TCP observé.** Ce n'est pas tout le trafic de l'appareil.
   Les lignes « TCP observé » le disent explicitement.
 - La liste des appareils ne montre que les hôtes déjà vus par le noyau. Un
@@ -315,9 +349,14 @@ l'écran système des informations de l'application
   l'activation.
 - **App × SSID :** les octets par application viennent des sockets TCP et sont
   rangés selon l'interface de leur adresse locale, puis sous le SSID de cette
-  interface Wi-Fi. Ethernet reste « Hors Wi-Fi ». L'interface d'une socket
-  inconnue n'est pas attribuée à un SSID ; les octets d'interface non associés
-  à une application vont dans « Non attribué ».
+  interface Wi-Fi. Ethernet reste « Hors Wi-Fi ». Les adresses IPv4
+  encapsulées en IPv6 (`::ffff:a.b.c.d`, y compris forme hexadécimale) sont
+  normalisées vers leur IPv4 avant résolution, y compris pour les adresses
+  distantes de `ip-hours.json`. L'interface d'une socket inconnue n'est pas
+  attribuée à un SSID ; ses octets restent dans « Non attribué » et ne sont
+  pas ajoutés à `app-totals.json`. La table des adresses locales est relue
+  toutes les 60 s et à la demande (au plus toutes les 5 s) quand une adresse
+  réelle reste inconnue.
 - **Changement d'heure :** les heures sont locales. À l'automne, l'heure
   répétée est fusionnée ; au printemps, l'heure sautée est absente.
 - Le pare-feu est en lecture seule.

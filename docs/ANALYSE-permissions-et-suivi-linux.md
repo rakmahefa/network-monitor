@@ -1,6 +1,6 @@
 # Permissions regroupées dans Réglages et « Non attribué » Linux — analyse, axes, TODO et followup
 
-> Statut : **analyse seule — aucune implémentation ni décision de contrat arrêtée**. Base : `master` @ `a422516` (23/12/2026).
+> Statut : **mis en œuvre** (PERM-2 à PERM-6 et NA-1 à NA-4 ; validation réelle Android/Linux restant à faire). Analyse initiale sur `master` @ `a422516` (23/12/2026), implémentation sur `master` au 23/12/2026.
 > Limites de la session : aucun appareil Android connecté en ADB ; les boîtes de
 > dialogue système Android n'ont donc pas pu être observées en vrai. Les données
 > Linux citées proviennent de l'état réel `~/.local/state/glasswire-companion/`
@@ -572,78 +572,71 @@ correspond désormais à `Non attribué` ; vérifier la cohérence des libellés
 
 ### P0/P1 — permissions et page Réglages
 
-- [ ] **PERM-1 (spécification)** : valider le modèle visuel de la section
-  « Autorisations » de Réglages : lignes Wi-Fi/localisation, accès données
-  d'utilisation, notifications ; emplacement de l'état du suivi continu et de
-  la notice batterie/démarrage auto ; comportement desktop (ligne neutre ou
-  section masquée) ; suppression des bandeaux globaux
-  (`main.rs:1675-1700`) et éventuel indicateur discret sur l'icône Réglages.
-- [ ] **PERM-2 (contrat snapshot)** : exposer `notification_permission_granted`
-  dans `AndroidCollector.kt` (snapshot et repli) et `data.rs`
-  (`#[serde(default = "default_true")]`, repli bureau `true`) sans changer les
-  deux champs existants ni les codes 4242/4243. Trancher la sémantique :
-  permission runtime (`Permissions.notificationGranted`) ou état effectif
-  (permission + `areNotificationsEnabled` + canaux).
-- [ ] **PERM-3 (actions et retours)** : ajouter le suivi des tags
-  `permissions`/`usage` dans la boucle `main.rs:516-560` (état occupé,
-  message, `refresh_now()`), sans réutiliser les booléens immédiats du compte
-  rendu comme état final. Ajouter ou décider l'action dédiée de notification
-  (`permissions --request-notifications`, éventuellement
-  `--open-notifications` via `ACTION_APP_NOTIFICATION_SETTINGS`), ou réutiliser
-  explicitement `alerts --test` avec ses limites.
-- [ ] **PERM-4 (UI Réglages)** : implémenter la section dans
-  `main.rs:2283-2309` avec les états/actions ci-dessus, déplacer la notice
-  batterie/démarrage auto (`main.rs:2582-2585`) et afficher l'état du service
-  sans dupliquer le contrôle « Suivi continu » d'Alertes (ou le déplacer si la
-  décision va dans ce sens). Conserver les messages contextuels Applications
-  (`main.rs:1032-1033`) et SSID.
-- [ ] **PERM-5 (défaut/dégradé)** : décider quoi faire de
-  `Snapshot::default()` / `degraded_snapshot` (booléens à `false` par défaut)
-  pour éviter un faux « non accordé » à l'initialisation ou en panne de
-  collecte : n'afficher les permissions qu'avec un snapshot chargé, ou
-  utiliser un défaut cohérent. Ajouter les tests Rust de désérialisation
-  ancien/nouveau snapshot et de repli bureau.
-- [ ] **PERM-6 (tests Android et validation réelle)** : ajouter les tests JVM
-  possibles sans Robolectric ; préparer une checklist de validation sur
-  appareil (permission notification accordée/refusée/canal coupé, Wi-Fi code
-  4242, AppOps usage, absence de bandeaux globaux, rafraîchissement après
-  dialogue, refus définitif). Aucun appareil n'étant connecté pendant cette
-  session, validation restant à faire.
+- [x] **PERM-1 (spécification)** : validé et implémenté — section
+  « Autorisations » à trois lignes dans Réglages, état du suivi continu et
+  notice batterie/démarrage auto en lecture seule dans Réglages (le contrôle
+  reste dans Alertes), ligne neutre sur ordinateur, aucun indicateur sur
+  l'icône Réglages, bandeaux globaux supprimés.
+- [x] **PERM-2 (contrat snapshot)** : implémenté — `notification_permission_granted`
+  exposé dans `AndroidCollector.kt` (snapshot et repli) et `data.rs`
+  (`#[serde(default = "default_true")]`, repli bureau `true`), champs et codes
+  existants inchangés. Sémantique retenue : permission runtime
+  (`Permissions.notificationGranted`, `POST_NOTIFICATIONS` sur Android 13+,
+  toujours `true` avant), cohérente avec `canNotify`.
+- [x] **PERM-3 (actions et retours)** : implémenté — tags
+  `permissions`/`usage` suivis dans la boucle `main.rs` (occupé, message,
+  `refresh_now()`), les booléens du compte rendu ne servent pas d'état final.
+  Actions ajoutées : `permissions --request-notifications` (code 4243) et
+  `permissions --open-notifications` (`ACTION_APP_NOTIFICATION_SETTINGS`,
+  repli `ACTION_APPLICATION_DETAILS_SETTINGS`) ; `alerts --test` inchangé.
+- [x] **PERM-4 (UI Réglages)** : implémenté — section Autorisations (trois
+  lignes, états et actions), section Suivi continu et arrière-plan (état
+  service/option, notice batterie/démarrage auto, lien vers Alertes),
+  Diagnostics et Données ; bandeaux globaux supprimés ; messages contextuels
+  Applications et SSID conservés. L'état `service.active` reconnaît `active`
+  (bureau) et `actif` (Android), avec libellé adapté.
+- [x] **PERM-5 (défaut/dégradé)** : implémenté — champ interne `loaded`
+  (non sérialisé) mis à vrai à la lecture d'un snapshot Android réel et laissé
+  faux pour `Snapshot::default()` et `degraded_snapshot` ; Réglages affiche
+  alors une attente plutôt qu'un faux refus. Tests Rust de désérialisation
+  ancien/nouveau snapshot, repli bureau et snapshot dégradé ajoutés.
+- [ ] **PERM-6 (tests Android et validation réelle)** : tests JVM ajoutés
+  (`PermissionsTest`, 67 tests JUnit au total) et checklist de validation
+  ajoutée dans `docs/android/VALIDATION.md` (notification accordée/refusée/
+  coupée, Wi-Fi 4242, AppOps usage, absence de bandeaux globaux,
+  rafraîchissement après dialogue, refus définitif). Aucun appareil n'étant
+  connecté pendant cette session, validation réelle restant à faire.
 
 ### P0/P1 — suivi Linux
 
-- [ ] **NA-1 (correctif principal)** : normaliser les IPv4-mapped
-  (`address.ipv4_mapped`, `::ffff:a.b.c.d`/`::ffff:c0a8:1a`) dans `lan.py`
-  (`parse_interface_addresses` et `interface_for_address`) ; conserver la
-  gestion des zones IPv6 et les wildcards vides. Décider séparément si
-  `sockets.peer_address`/`by_ip` doivent aussi normaliser les clés
-  `ip-hours.json`.
-- [ ] **NA-2 (interface inconnue)** : trancher l'option A (statu quo),
-  B (ne plus compter dans `app-totals.json` sans interface) ou C
-  (diagnostic/observabilité) pour les sockets sans interface résolue ; écrire
-  le test correspondant. Ne pas ajouter de cellules `iface: ""` dans
-  `traffic.json` sans mécanisme de déduction (double comptage).
-- [ ] **NA-3 (fraîcheur des adresses)** : en cas d'adresse locale connue mais
-  non résolue, relire `lan.interface_addresses()` à fréquence limitée au lieu
-  d'attendre les 60 s de `ADDRESS_SECONDS`.
-- [ ] **NA-4 (tests Python)** : ajouter les tests de normalisation
-  (mapped hexadécimal/majuscules, IPv6, zone, wildcards, ambiguïté), le test
-  d'intégration socket mappée → cellule attribuée → déduction du reliquat, et
-  verrouiller le cas interface vide et applications masquées.
-- [ ] **NA-5 (validation réelle)** : relever avant/après sur une session avec
-  socket IPv4-mapped, comparer `app-totals.json`, `traffic.json` et vnstat sur
-  un téléchargement ; mesurer la baisse du « Non attribué » et consigner le
-  reliquat structurel restant.
+- [x] **NA-1 (correctif principal)** : implémenté — `lan.canonical_address`
+  normalise les IPv4-mapped (IPv4, hexadécimal, majuscules, IPv6 complète) et
+  est utilisé dans `parse_interface_addresses`/`interface_for_address` ;
+  zones IPv6, wildcards et adresses invalides conservés ; `sockets.peer_address`
+  et `by_ip` normalisent aussi les adresses distantes (`ip-hours.json`).
+- [x] **NA-2 (interface inconnue)** : option B retenue et implémentée — les
+  octets des sockets sans interface résolue ne sont plus ajoutés à
+  `app-totals.json` (aligné sur `traffic.json` avec `include_unknown=False`)
+  et restent dans le reliquat « Non attribué » de `traffic.json` ; test
+  ajouté, aucune cellule `iface: ""` dans `traffic.json`.
+- [x] **NA-3 (fraîcheur des adresses)** : implémenté — `AlertDaemon._interface_for_local`
+  relit `lan.interface_addresses()` au plus une fois toutes les 5 s
+  (`ADDRESS_RETRY_SECONDS`) pour une adresse locale réelle non résolue ; les
+  wildcards et adresses invalides ne déclenchent rien.
+- [x] **NA-4 (tests Python)** : implémenté — `tests/test_lan.py` (normalisation,
+  IPv6, zones, wildcards, ambiguïté), tests `sockets` (socket mappée, adresses
+  distantes) et `alertd` (interface vide/reliquat, rafraîchissement 5 s) ;
+  suite Python à 136 tests.
+- [ ] **NA-5 (validation réelle)** : à faire sur une session avec socket
+  IPv4-mapped après déploiement du code ; comparer `app-totals.json`,
+  `traffic.json` et vnstat sur un téléchargement, mesurer la baisse du
+  « Non attribué » et consigner le reliquat structurel restant.
 
 ### P2 — documentation et captures
 
-- [ ] **DOC-3 (documentation)** : mettre à jour `README.md` (section
-  Réglages, limites du « Non attribué », écart `app-totals`/`traffic`,
-  applications masquées), `docs/android/CONTRATS.md` (nouveau champ snapshot,
-  action notification si retenue, codes 4242/4243),
-  `docs/android/COLLECTE.md` et `docs/android/VALIDATION.md` (scénarios de
-  validation) après validation des axes et implémentation. Ne pas documenter
-  comme acquis les choix encore ouverts.
+- [x] **DOC-3 (documentation)** : fait — `README.md`, `docs/android/CONTRATS.md`
+  (champ snapshot, actions et codes 4242/4243), `docs/android/COLLECTE.md` et
+  `docs/android/VALIDATION.md` (scénarios et tests locaux) mis à jour.
 - [ ] **DOC-2 (captures, déjà ouvert)** : aucune nouvelle capture Android/Linux
   n'a pu être produite dans cette session (pas d'appareil Android connecté,
   capture KWin `org.kde.KWin.ScreenShot2` soumise à autorisation interactive) ;
@@ -668,19 +661,22 @@ correspond désormais à `Non attribué` ; vérifier la cohérence des libellés
    `traffic.json` et `app-totals.json`, puis comparer au total vnstat. Ne pas
    promettre un « Non attribué » nul : documenter la part UDP/QUIC, root/autre
    UID, connexions courtes et applications masquées.
-4. **Décisions restant à prendre avant de coder** :
-   - placement exact de la section permissions dans Réglages et sort de la
-     notice batterie/démarrage auto ;
-   - comportement desktop (ligne neutre ou section absente) et éventuel
-     indicateur sur l'icône Réglages ;
-   - sémantique de `notification_permission_granted` (permission runtime ou
-     état effectif) et niveau d'API < 33 ;
-   - action notification dédiée ou réutilisation de `alerts --test`/`--save` ;
-     ouverture des réglages de notification en cas de refus définitif ;
-   - traitement des sockets à interface inconnue (options A/B/C) et
-     normalisation éventuelle des adresses distantes dans `ip-hours.json` ;
-   - maintien de `kdeconnectd` et des autres applications masquées dans le
-     « Non attribué » (comportement actuel) ou affichage d'un libellé distinct.
+4. **Décisions arrêtées lors de la mise en œuvre** :
+   - section Autorisations à trois lignes dans Réglages, ligne neutre sur
+     ordinateur, aucun indicateur sur l'icône Réglages ; notice
+     batterie/démarrage auto et état du suivi en lecture seule dans Réglages,
+     contrôle dans Alertes ;
+   - `notification_permission_granted` = permission runtime
+     `POST_NOTIFICATIONS` (`true` avant Android 13, donc « Accordée » avec
+     explication) ;
+   - actions dédiées `permissions --request-notifications` (4243) et
+     `permissions --open-notifications` ; `permissions --request` (4242),
+     `usage --open`, `alerts --test` et `alerts --save` inchangés ;
+   - sockets à interface inconnue : option B (hors `app-totals.json`, dans le
+     reliquat de `traffic.json`) ; adresses distantes normalisées ; adresses
+     locales réelles non résolues relues au plus toutes les 5 s ;
+   - applications masquées (`kdeconnectd`, etc.) : comportement actuel
+     conservé, leurs octets d'interface restent dans « Non attribué ».
 
 ## 7. Références vérifiées
 
