@@ -17,7 +17,7 @@ Trois sujets distincts se recoupent dans les notifications :
    sur **une seule ligne**. La largeur d'une notification (surtout Android en vue
    repliée et `notify-send` selon le serveur) coupe la ligne n'importe où, d'où le
    « Partage Wi-Fi » orphelin et le « 0 o » rejeté à la ligne. S'y ajoute une
-   incohérence de marque côté bureau : `--app-name=GlassWire` alors que le reste
+   incohérence de marque côté bureau : l'ancien nom d'application était encore utilisé dans les notifications, alors que le reste
    de l'application et Android affichent « Network Monitor ».
 2. **« Partage Wi-Fi : 0 o » n'est pas un bug unique mais trois situations
    indiscernables dans l'affichage** : partage inactif, partage actif sans trafic,
@@ -51,15 +51,15 @@ fragilité sans privilège :
 Capture Android : le résumé commence par
 `Mobile : 207,9 Mo · Wi-Fi : 0 o · Partage Wi-Fi : 0 o` et se coupe avant le
 montant final. Capture Linux : même ligne, coupure après `Partage Wi-Fi :`,
-en-tête « GlassWire », largeur de notification d'environ 300 px.
+en-tête avec l'ancien nom de l'application, largeur de notification d'environ 300 px.
 
 ### Causes actuelles
 
 | Endroit | Code | Effet |
 | --- | --- | --- |
 | Android | `android/.../Alerts.kt:285-315` (`summaryBody`) | Trois volumes concaténés avec ` · ` sur une seule ligne ; `buildSummary` (`:529-555`) met toute la ligne dans `setContentText` et dans `BigTextStyle`. |
-| Bureau | `glasswire-companion/glasswire/quota_notify.py:135-153` (`summary_body`) | Même ligne unique pour Mobile / Wi-Fi / Partage Wi-Fi, même titre `SUMMARY_TITLE`. |
-| Bureau | `glasswire-companion/glasswire/alertd.py:166` et `:482` | `--app-name=GlassWire` pour toutes les notifications du daemon, alors que le canal Android s'appelle « Network Monitor » et que le README/documentation parlent de Network Monitor. |
+| Bureau | `network-monitor-companion/network_monitor/quota_notify.py:135-153` (`summary_body`) | Même ligne unique pour Mobile / Wi-Fi / Partage Wi-Fi, même titre `SUMMARY_TITLE`. |
+| Bureau | `network-monitor-companion/network_monitor/alertd.py:166` et `:482` | l'ancien nom d'application était utilisé pour toutes les notifications du daemon, alors que le canal Android s'appelle « Network Monitor » et que le README/documentation parlent de Network Monitor. |
 
 Aucun des deux formats n'a de règle de largeur : la coupure est déléguée au
 serveur de notifications. Le séparateur ` · ` ne protège ni le libellé ni la
@@ -80,7 +80,7 @@ Règles :
   renseigné) au lieu d'un `0 o` trompeur ;
 - marque : afficher **Network Monitor** partout (canal Android, nom d'application
   du résumé et des alertes bureau) ; les noms internes de paquets/CLI
-  (`glasswire-companion`, service `glasswire-alertd`) ne changent pas.
+  (`network-monitor-companion`, service `network-monitor-alertd`) sont harmonisés.
 
 Exemple cible :
 
@@ -141,7 +141,7 @@ Partage Wi-Fi : indisponible
   du détecteur en `[]`.
 - `build_doc` accepte `error`, mais le tracker ne le renseigne jamais.
 - La mesure du débit se fait via `RateSampler` / `/proc/net/dev`
-  (`glasswire-companion/glasswire/netstats.py`), qui liste les interfaces
+  (`network-monitor-companion/network_monitor/netstats.py`), qui liste les interfaces
   réellement présentes.
 
 **Affichage**
@@ -399,7 +399,7 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
   unique).
 - [x] **NV-3 (Marque)** : unifier `--app-name` dans `alertd.py`
   (`_send_notification` et `_send_summary`) vers « Network Monitor » ; vérifier
-  qu'aucun autre libellé utilisateur ne reste en « GlassWire ».
+  qu'aucun autre libellé utilisateur ne reste avec l'ancien nom.
 - [x] **NV-4 (Spécification)** : figer le format dans un test de contrat ou une
   fonction commune de formatage par plateforme (ordre des lignes, libellés,
   cas `indisponible`), pour éviter une nouvelle dérive Android/bureau.
@@ -508,7 +508,7 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
 ## 7. Followup (après implémentation ou à planifier)
 
 1. **Tests automatisés** :
-   - `cd glasswire-companion && python3 -m unittest discover -s tests` (mettre à
+   - `cd network-monitor-companion && python3 -m unittest discover -s tests` (mettre à
      jour les assertions de format du résumé et ajouter les cas d'erreur) ;
    - tests JVM Android via le job CI / `./gradlew` (vérifier `SharingTest` et
      les tests d'`Alerts` s'ils existent) ;
@@ -551,8 +551,7 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
    rétrocompatibilité `minSdk = 24`, comportement de `TetheringManager` sur
    Android 16 et absence de permission supplémentaire.
 6. **Décisions à prendre avant de coder** :
-   - confirmer la marque affichée : « Network Monitor » partout, y compris en
-     remplacement de « GlassWire » côté bureau ;
+   - confirmer la marque affichée : « Network Monitor » partout ;
    - valider le format une-ligne-par-métrique (5 lignes) ou une variante plus
      compacte ;
    - décider si le résumé doit afficher l'état actif/inactif en plus du volume
@@ -572,9 +571,9 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
 - Code : `android/src/main/kotlin/com/networkmonitor/android/Alerts.kt`,
   `Sharing.kt`, `NetworkUtil.kt`, `AndroidCollector.kt`,
   `android/src/test/kotlin/com/networkmonitor/android/SharingTest.kt`,
-  `glasswire-companion/glasswire/quota_notify.py`, `sharing.py`,
+  `network-monitor-companion/network_monitor/quota_notify.py`, `sharing.py`,
   `alertd.py`, `sockets.py`, `actions.py`, `netstats.py`,
-  `glasswire-companion/tests/test_sharing.py`, `test_quota_notify.py`,
+  `network-monitor-companion/tests/test_sharing.py`, `test_quota_notify.py`,
   `network-monitor-ui/src/main.rs`, `src/sharing.rs`, `src/data.rs`,
   `android/AppManifest.xml`,
   `docs/android/CONTRATS.md`, `docs/android/COLLECTE.md`, `README.md`.

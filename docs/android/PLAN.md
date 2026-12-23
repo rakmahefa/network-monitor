@@ -21,7 +21,7 @@ Faire tourner **Network Monitor** sur Android en conservant :
 Le compagnon Python n'existe pas sur Android. La couche Kotlin placée à la
 racine du dépôt (`android/`) joue donc à la fois le rôle de :
 
-- collecteur local (équivalent Android de `glasswire-alertd`) ;
+- collecteur local (équivalent Android de `network-monitor-alertd`) ;
 - lecteur/écrivain des contrats (`contract.py`, `config.py`) ;
 - validateur et exécuteur des actions (`alerts`, `tracking`, `quota`,
   `devices`) ;
@@ -57,7 +57,7 @@ racine du dépôt (`android/`) joue donc à la fois le rôle de :
 │   Formatters / Calendar                                      │
 └──────────────────────────────────────────────────────────────┘
                          │
-        context.filesDir/glasswire-companion/
+        context.filesDir/network-monitor/
           config.json, app-totals.json, app-days.json,
           app-hours.json, ip-hours.json, live-rate.json,
           devices.json, ssid.json, traffic.json, events.jsonl,
@@ -137,7 +137,7 @@ Python :
 Les chemins Android sont :
 
 ```text
-context.filesDir/glasswire-companion/
+context.filesDir/network-monitor/
 ```
 
 `config.json` est rangé dans ce même dossier sur Android. Les chemins Linux

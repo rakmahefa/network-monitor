@@ -12,7 +12,7 @@ courant est dans [`android/PLAN.md`](android/PLAN.md).
   (`android/`), compilé comme sous-projet Gradle `:plugins:networkmonitorplugin`.
 - **Échange Rust ↔ Kotlin** : JNI via `manganis::ffi`, avec un snapshot JSON
   complet et des actions JSON.
-- **Stockage** : `context.filesDir/glasswire-companion/` sur l'appareil.
+- **Stockage** : `context.filesDir/network-monitor/` sur l'appareil.
 
 ## Documents
 

@@ -1,12 +1,12 @@
 # Network Monitor
 
-Moniteur réseau pour Linux, inspiré de GlassWire. Il montre le trafic par
-application, sans droits root.
+Moniteur réseau pour Linux, centré sur le trafic par application, sans
+droits root.
 
 Il a deux parties :
 
 - **`network-monitor-ui/`** — l'interface principale, en Rust avec Dioxus.
-- **`glasswire-companion/`** — le collecteur Python : démon d'alertes et
+- **`network-monitor-companion/`** — le collecteur Python : démon d'alertes et
   commandes. Il n'a plus de fenêtre PySide.
 
 ## Ce que fait l'interface
@@ -57,7 +57,7 @@ chaque connexion TCP avec `ss`, le programme avec `/proc/<pid>/fd`, et les
 compteurs d'interface avec `/proc/net/dev`.
 
 Les fichiers d'échange sont dans
-`${XDG_STATE_HOME:-~/.local/state}/glasswire-companion/`. Les contrats partagés
+`${XDG_STATE_HOME:-~/.local/state}/network-monitor/`. Les contrats partagés
 (`devices`, `live-rate`, `app-hours`, `ip-hours`, `ssid-samples`, `ssid`,
 `traffic-store` et `wifi-sharing`) portent `version: 1` et un `kind`. Les fichiers internes au Store n'ont pas de `kind` :
 `app-days.json` est en version 1 et `app-totals.json` utilise son propre schéma
@@ -130,7 +130,7 @@ sudo pacman -U network-monitor-bin-0.1.0-1-x86_64.pkg.tar.zst
 ```
 
 Ce paquet installe l'interface, le collecteur et l'unité
-`glasswire-alertd.service`. Après chaque installation ou mise à jour, il
+`network-monitor-alertd.service`. Après chaque installation ou mise à jour, il
 redémarre le démon dans les sessions ouvertes, pour qu'il n'exécute pas
 l'ancien code.
 
@@ -144,7 +144,7 @@ cargo build --release
 Puis, pour le collecteur :
 
 ```bash
-cd glasswire-companion
+cd network-monitor-companion
 ./install.sh
 ```
 
@@ -155,7 +155,7 @@ cd glasswire-companion
 Le portage Android réutilise l'interface Rust/Dioxus (`network-monitor-ui/`)
 avec un module Kotlin à la racine du dépôt (`android/`) qui remplace le
 compagnon Python : collecte via `TrafficStats`, contrats JSON dans
-`context.filesDir/glasswire-companion/`, actions et notifications locales.
+`context.filesDir/network-monitor/`, actions et notifications locales.
 Le compagnon Python et `systemctl` ne sont pas utilisés sur Android.
 
 L'APK est construit uniquement dans le job CI `android`
@@ -179,20 +179,20 @@ Détails, schémas et limites : [`docs/ANDROID.md`](docs/ANDROID.md) et
 
 ```bash
 network-monitor                  # l'interface principale
-glasswire-companion alertd       # le démon d'alertes et de collecte
-glasswire-companion history      # historique vnstat dans le terminal
-glasswire-companion devices      # appareils du réseau local (--scan pour balayer)
-glasswire-companion devices --json --write   # met à jour devices.json
-glasswire-companion alerts --state           # réglages, service et événements
-glasswire-companion ssid         # trafic mesuré par Wi-Fi (SSID)
-glasswire-companion app          # alias : ouvre network-monitor, sinon message
+network-monitor-companion alertd       # le démon d'alertes et de collecte
+network-monitor-companion history      # historique vnstat dans le terminal
+network-monitor-companion devices      # appareils du réseau local (--scan pour balayer)
+network-monitor-companion devices --json --write   # met à jour devices.json
+network-monitor-companion alerts --state           # réglages, service et événements
+network-monitor-companion ssid         # trafic mesuré par Wi-Fi (SSID)
+network-monitor-companion app          # alias : ouvre network-monitor, sinon message
 ```
 
 Le service :
 
 ```bash
-systemctl --user status glasswire-alertd
-journalctl --user -u glasswire-alertd -f
+systemctl --user status network-monitor-alertd
+journalctl --user -u network-monitor-alertd -f
 ```
 
 Sous Wayland, si la fenêtre ne s'ouvre pas, lancez-la avec :
@@ -207,7 +207,7 @@ notifications de quota).
 
 ## Réglages
 
-Le fichier `~/.config/glasswire-companion/config.json` est créé au premier
+Le fichier `~/.config/network-monitor/config.json` est créé au premier
 lancement. L'onglet Alertes valide puis écrit ce fichier d'un bloc ; il redémarre
 ensuite le service avec `systemctl --user restart`.
 
@@ -396,7 +396,7 @@ l'écran système des informations de l'application
 ## Tests
 
 ```bash
-cd glasswire-companion && python3 -m unittest discover -s tests
+cd network-monitor-companion && python3 -m unittest discover -s tests
 cd network-monitor-ui && cargo test
 ```
 

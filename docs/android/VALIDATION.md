@@ -63,7 +63,7 @@ adb shell appops set com.networkmonitor.app GET_USAGE_STATS ignore
   `PermissionsTest` et les autres tests JUnit du module (67 tests) :
   exécutés avec `./gradlew :android:testDebugUnitTest`
   (SDK Android 36, `compileSdk = 36`, `targetSdk = 34`).
-- `glasswire-companion` : 136 tests Python OK (dont partage, résumé, pic,
+- `network-monitor-companion` : 136 tests Python OK (dont partage, résumé, pic,
   arrêt de processus, refus root/autre UID/PID recyclé, normalisation
   IPv4-mapped, sockets et rafraîchissement des adresses inconnues).
 - `network-monitor-ui` : `cargo test` OK (44 réussis, 2 ignorés ; dont

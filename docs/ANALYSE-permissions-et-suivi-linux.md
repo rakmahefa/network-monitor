@@ -3,7 +3,7 @@
 > Statut : **mis en œuvre** (PERM-2 à PERM-6 et NA-1 à NA-4 ; validation réelle Android/Linux restant à faire). Analyse initiale sur `master` @ `a422516` (23/12/2026), implémentation sur `master` au 23/12/2026.
 > Limites de la session : aucun appareil Android connecté en ADB ; les boîtes de
 > dialogue système Android n'ont donc pas pu être observées en vrai. Les données
-> Linux citées proviennent de l'état réel `~/.local/state/glasswire-companion/`
+> Linux citées proviennent de l'état réel `~/.local/state/network-monitor/`
 > relevé le 23/12/2026 vers 10:50 (heure locale, fichiers en cours d'écriture).
 > `screenshots/` reste non suivi et n'a été ni modifié ni ajouté au dépôt.
 
@@ -177,8 +177,8 @@ Diagnostics
   [lien vers Diagnostics]
 
 Données
-  Configuration : ~/.config/glasswire-companion/config.json
-  État versionné : ~/.local/state/glasswire-companion/
+  Configuration : ~/.config/network-monitor/config.json
+  État versionné : ~/.local/state/network-monitor/
 ```
 
 Règles proposées :
@@ -343,7 +343,7 @@ Ajout proposé, minimal et rétrocompatible :
 
 ### 3.2 Mécanique actuelle : où passent les octets
 
-1. `SocketTrafficReader.run` (`glasswire-companion/glasswire/alertd.py:252-345`)
+1. `SocketTrafficReader.run` (`network-monitor-companion/network_monitor/alertd.py:252-345`)
    lit toutes les secondes (`SAMPLE_SECONDS = 1.0`) les sockets TCP via
    `sockets.read()` (`ss -tinpH -e`). Pour chaque socket, il calcule l'écart de
    compteurs depuis le relevé précédent, retrouve le propriétaire par
@@ -565,7 +565,7 @@ correspond désormais à `Non attribué` ; vérifier la cohérence des libellés
 | --- | --- | --- | --- |
 | **PA. Contrat visuel Réglages et permissions** | Regrouper états/actions de permissions dans Réglages, supprimer les bandeaux globaux, gérer les retours d'action et l'asynchronisme. | `network-monitor-ui/src/main.rs`, `data.rs`, `android/.../Permissions.kt`, `AndroidActions.kt`, `AndroidCollector.kt`, `docs/android/CONTRATS.md` | P0 (spécification), P1 (implémentation) |
 | **PB. Observabilité notification** | Exposer `notification_permission_granted` (ou état effectif) sans casser les champs existants ; décider de l'action dédiée et de l'ouverture des réglages de notification. | `AndroidCollector.kt`, `Permissions.kt`, `AndroidActions.kt`, `data.rs`, `main.rs` | P1 |
-| **PC. Correctif adresses Linux** | Normaliser les IPv4-mapped dans `lan` et rattacher les sockets à leur interface ; décider du cas interface inconnue et du rafraîchissement des adresses. | `glasswire-companion/glasswire/lan.py`, `sockets.py`, `alertd.py`, `tests/test_lan.py`/`test_sockets.py`/`test_alertd.py` | P0 |
+| **PC. Correctif adresses Linux** | Normaliser les IPv4-mapped dans `lan` et rattacher les sockets à leur interface ; décider du cas interface inconnue et du rafraîchissement des adresses. | `network-monitor-companion/network_monitor/lan.py`, `sockets.py`, `alertd.py`, `tests/test_lan.py`/`test_sockets.py`/`test_alertd.py` | P0 |
 | **PD. Documentation et tests** | Expliquer le « Non attribué » restant, l'écart `app-totals`/`traffic`, les applications masquées, et tester les contrats anciens/nouveaux. | `README.md`, `docs/ANDROID.md`, `docs/android/{CONTRATS,COLLECTE,VALIDATION}.md`, tests | P1/P2 |
 
 ## 5. TODO
@@ -645,7 +645,7 @@ correspond désormais à `Non attribué` ; vérifier la cohérence des libellés
 ## 6. Followup (après validation et implémentation)
 
 1. **Commandes de contrôle** :
-   - `cd glasswire-companion && python3 -m unittest discover -s tests` (tests
+   - `cd network-monitor-companion && python3 -m unittest discover -s tests` (tests
      Python, 128 tests existants avant ajout) ;
    - `cd network-monitor-ui && cargo test` (tests Rust, 43–45 tests selon
      comptage des modules) ;
@@ -693,12 +693,12 @@ correspond désormais à `Non attribué` ; vérifier la cohérence des libellés
   `android/MainActivity.kt`, `android/AppManifest.xml`,
   `android/build.gradle.kts` (`compileSdk = 36`, `minSdk = 24`,
   `targetSdk = 34`, tests JVM sans Robolectric).
-- Code Python : `glasswire-companion/glasswire/lan.py` (`:43-79`),
+- Code Python : `network-monitor-companion/network_monitor/lan.py` (`:43-79`),
   `sockets.py` (`:28-42`, `:92-107`, `:254-291`), `alertd.py` (`:24-51`,
   `:252-345`, `:574-652`, `:654-669`), `store.py` (`:160-185`),
   `traffic_store.py` (`:308-367`).
-- Données réelles : `~/.local/state/glasswire-companion/traffic.json`,
-  `app-totals.json`, `~/.config/glasswire-companion/config.json` (exclusion
+- Données réelles : `~/.local/state/network-monitor/traffic.json`,
+  `app-totals.json`, `~/.config/network-monitor/config.json` (exclusion
   `kdeconnectd`), `ss -tinpH -e` (socket locale `::ffff:192.168.0.26`).
 - Documentation existante : `README.md` (Réglages, mesure et limites),
   `docs/ANDROID.md`, `docs/android/CONTRATS.md`,

@@ -184,7 +184,7 @@ dépendance `dioxus` ne doit donc pas activer `desktop` en dur dans
 
 ```text
 context.filesDir/
-└── glasswire-companion/
+└── network-monitor-companion/
     ├── config.json
     ├── known_apps.json
     ├── events.jsonl

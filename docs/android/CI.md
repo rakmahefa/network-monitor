@@ -140,7 +140,7 @@ cargo clippy --locked --target x86_64-linux-android \
   --no-default-features --features mobile --manifest-path network-monitor-ui/Cargo.toml -- -D warnings
 
 # Tests du compagnon Python
-cd glasswire-companion && python3 -m unittest discover -s tests
+cd network-monitor-companion && python3 -m unittest discover -s tests
 ```
 
 Le module Kotlin peut aussi être compilé de contrôle avec `kotlinc` 2.0.20

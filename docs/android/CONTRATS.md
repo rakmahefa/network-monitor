@@ -4,7 +4,7 @@ Les contrats gardent les noms, versions, types et erreurs du compagnon
 Python. Le dossier racine est :
 
 ```text
-context.filesDir/glasswire-companion/
+context.filesDir/network-monitor/
 ```
 
 ## Format d'écriture

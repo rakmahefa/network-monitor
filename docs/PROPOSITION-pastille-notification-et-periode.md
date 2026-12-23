@@ -110,7 +110,7 @@ est ajouté au snapshot), `README.md`, `docs/android/CONTRATS.md`, tests
 ## 4. Parité bureau
 
 - **Seuils 90/100 + rappel quotidien + dédoublonnage** : module Python pur
-  (`glasswire/quota_notify.py`), évalué par `alertd` après
+  (`network_monitor/quota_notify.py`), évalué par `alertd` après
   `prefs.publish_quota()` (toutes les 60 s et au rechargement de config), pas
   dans `prefs.save_quota()` pour éviter les doublons. État
   `notify-state.json` dans `XDG_STATE_DIR` (écriture atomique).
@@ -132,7 +132,7 @@ est ajouté au snapshot), `README.md`, `docs/android/CONTRATS.md`, tests
   notification remplaçable (`notify-send --print-id` / `--replace-id`,
   `--expire-time=0`, urgence basse) mise à jour ≤ 60 s ; le rendu dépend du
   serveur de notifications. **Validé** en meilleur effort.
-- Le daemon bureau (`glasswire-alertd.service`) tourne déjà en continu : pas
+- Le daemon bureau (`network-monitor-alertd.service`) tourne déjà en continu : pas
   de réglage « Suivi continu » nécessaire côté bureau.
 
 ## 5. Notifications Android (phase 1)
