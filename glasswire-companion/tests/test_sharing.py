@@ -29,6 +29,46 @@ phy#1
             with mock.patch.object(Path, "iterdir", return_value=[]):
                 self.assertEqual(sharing.detect_interfaces(), [])
 
+    def test_iw_empty_output_falls_back_to_sysfs_prefixes(self):
+        entries = []
+        for name in ("ap0", "wlan0"):
+            entry = mock.Mock()
+            entry.name = name
+            entries.append(entry)
+        with mock.patch.object(sharing, "_iw_ap_interfaces", return_value=[]):
+            with mock.patch.object(Path, "iterdir", return_value=entries):
+                self.assertEqual(sharing.detect_interfaces(), ["ap0"])
+                self.assertEqual(sharing.detect_interfaces_with_error(), (["ap0"], ""))
+
+    def test_iw_ap_interface_named_wlan0_is_detected(self):
+        output = """
+phy#0
+\tInterface wlan0
+\t\tifindex 3
+\t\ttype AP
+"""
+        completed = mock.Mock(returncode=0, stdout=output, stderr="")
+        with mock.patch.object(sharing.subprocess, "run", return_value=completed):
+            self.assertEqual(sharing.detect_interfaces_with_error(), (["wlan0"], ""))
+
+    def test_iw_error_and_readable_sysfs_has_no_error(self):
+        with mock.patch.object(sharing, "_iw_ap_interfaces", return_value=None):
+            with mock.patch.object(Path, "iterdir", return_value=[]):
+                self.assertEqual(sharing.detect_interfaces_with_error(), ([], ""))
+
+    def test_iw_none_and_sysfs_unreadable_reports_error(self):
+        with mock.patch.object(sharing, "_iw_ap_interfaces", return_value=None):
+            with mock.patch.object(Path, "iterdir", side_effect=OSError("refusé")):
+                detected, error = sharing.detect_interfaces_with_error()
+                self.assertEqual(detected, [])
+                self.assertTrue(error)
+                self.assertEqual(sharing.detect_interfaces(), [])
+
+    def test_iw_empty_and_sysfs_unreadable_is_not_an_error(self):
+        with mock.patch.object(sharing, "_iw_ap_interfaces", return_value=[]):
+            with mock.patch.object(Path, "iterdir", side_effect=OSError("refusé")):
+                self.assertEqual(sharing.detect_interfaces_with_error(), ([], ""))
+
     def test_name_cleaning_and_pruning(self):
         self.assertEqual(sharing.clean_interfaces(["ap0", " ap0 ", "", 3, "uap0"]), ["ap0", "uap0"])
         days = {"2026-09-01": {"rx": 1, "tx": 2}, "2026-12-21": {"rx": 3, "tx": 4}}
@@ -116,6 +156,45 @@ class SharingTrackerTests(unittest.TestCase):
         tracker.record({"ap0": (50.0, 25.0)}, elapsed=1.0, moment=day.timestamp())
         self.assertEqual(tracker.today_total(date(2026, 12, 21)), 75)
         self.assertEqual(tracker.today_total(date(2026, 12, 22)), 0)
+
+
+    def test_detection_error_is_written_and_cleared(self):
+        state = {"error": True}
+
+        def detect():
+            if state["error"]:
+                return [], "détection du partage indisponible"
+            return ["ap0"], ""
+
+        tracker = sharing.SharingTracker(
+            path=self.path,
+            save_seconds=0.0,
+            detect_seconds=0.0,
+            detect=detect,
+        )
+        doc = tracker.record({}, elapsed=1.0, moment=self.now, force=True)
+        self.assertFalse(doc["active"])
+        self.assertEqual(doc["error"], "détection du partage indisponible")
+        state["error"] = False
+        doc = tracker.record({"ap0": (10.0, 5.0)}, elapsed=2.0, moment=self.now, force=True)
+        self.assertTrue(doc["active"])
+        self.assertEqual(doc["interfaces"], ["ap0"])
+        self.assertEqual(doc["error"], "")
+        self.assertEqual(doc["today_total"], 30)
+
+    def test_detector_exception_becomes_error(self):
+        def boom():
+            raise RuntimeError("boom")
+
+        tracker = sharing.SharingTracker(
+            path=self.path,
+            save_seconds=0.0,
+            detect_seconds=0.0,
+            detect=boom,
+        )
+        doc = tracker.record({}, elapsed=1.0, moment=self.now, force=True)
+        self.assertEqual(doc["error"], "détection du partage indisponible")
+        self.assertFalse(doc["active"])
 
 
 class SharingIntegrationTests(unittest.TestCase):

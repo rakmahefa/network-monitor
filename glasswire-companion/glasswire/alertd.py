@@ -463,7 +463,14 @@ class AlertDaemon:
         today = now.date().isoformat()
         mobile, wifi = self._today_network_totals(today)
         shared = self._sharing_tracker.today_total(now.date())
-        body = quota_notify.summary_body(doc, mobile, wifi, now.strftime("%H:%M"), shared)
+        body = quota_notify.summary_body(
+            doc,
+            mobile,
+            wifi,
+            now.strftime("%H:%M"),
+            shared,
+            shared_error=self._sharing_tracker.error,
+        )
         if self.dry_run:
             print(f"[notification] {quota_notify.SUMMARY_TITLE} — {body}", flush=True)
             return

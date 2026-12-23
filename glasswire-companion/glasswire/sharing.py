@@ -60,11 +60,8 @@ def _iw_ap_interfaces():
     return sorted(set(found))
 
 
-def detect_interfaces():
-    """Interfaces de partage Wi-Fi actives (au mieux, sans privilège)."""
-    detected = _iw_ap_interfaces()
-    if detected is not None:
-        return detected
+def _sysfs_ap_interfaces():
+    """Interfaces à préfixe AP dans `/sys/class/net`, ou None si illisible."""
     base = Path("/sys/class/net")
     try:
         names = [
@@ -73,8 +70,32 @@ def detect_interfaces():
             if entry.name.lower().startswith(AP_PREFIXES)
         ]
     except OSError:
-        return []
+        return None
     return sorted(set(names))
+
+
+def detect_interfaces_with_error():
+    """Interfaces de partage Wi-Fi actives et erreur éventuelle de détection.
+
+    `iw dev` d'abord ; s'il est indisponible ou ne voit aucun AP, repli sur
+    `/sys/class/net`. Une erreur n'est renvoyée que si aucune source n'a pu
+    être consultée (les deux indisponibles), pour distinguer « pas de partage »
+    de « détection impossible ».
+    """
+    detected = _iw_ap_interfaces()
+    if detected:
+        return detected, ""
+    fallback = _sysfs_ap_interfaces()
+    if fallback:
+        return fallback, ""
+    if detected is None and fallback is None:
+        return [], "détection du partage indisponible"
+    return [], ""
+
+
+def detect_interfaces():
+    """Interfaces de partage Wi-Fi actives (au mieux, sans privilège)."""
+    return detect_interfaces_with_error()[0]
 
 
 def _int(value):
@@ -192,11 +213,12 @@ class SharingTracker:
         self.path = Path(path or sharing_path())
         self.save_seconds = save_seconds
         self.detect_seconds = detect_seconds
-        self.detect = detect or detect_interfaces
+        self.detect = detect or detect_interfaces_with_error
         self._writer = writer
         self.days = {}
         self.known = []
         self.active = []
+        self.error = ""
         self._loaded = False
         self._detected_at = None
         self._saved_at = None
@@ -215,10 +237,20 @@ class SharingTracker:
         if self._detected_at is not None and now - self._detected_at < self.detect_seconds:
             return
         try:
-            detected = clean_interfaces(list(self.detect() or ()))
+            raw = self.detect()
+            if isinstance(raw, tuple) and len(raw) == 2:
+                detected, error = raw
+            else:
+                detected, error = raw, ""
+            detected = clean_interfaces(list(detected or ()))
+            error = str(error or "").strip()
         except Exception:
             detected = []
+            error = "détection du partage indisponible"
         self._detected_at = now
+        if error != self.error:
+            self.error = error
+            self._dirty = True
         if detected != self.active:
             self.active = detected
             self._dirty = True
@@ -285,7 +317,7 @@ class SharingTracker:
         self._ensure()
         today = today or date.today()
         day_key = today.isoformat() if isinstance(today, date) else str(today)
-        doc = build_doc(self.days, self.active, self.known, today=day_key)
+        doc = build_doc(self.days, self.active, self.known, today=day_key, error=self.error)
         self._saved_at = time.monotonic()
         self._dirty = False
         if self._writer is None:

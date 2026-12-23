@@ -430,13 +430,13 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
 
 ### P1 — partage Linux
 
-- [ ] **LX-1** : dans `sharing.detect_interfaces`, ne plus retourner le résultat
+- [x] **LX-1** : dans `sharing.detect_interfaces`, ne plus retourner le résultat
   vide de `iw dev` sans repli : si `iw` échoue **ou** renvoie `[]`, tenter
   `/sys/class/net` (ou fusionner les deux listes).
-- [ ] **LX-2** : distinguer « aucune interface AP » de « détection
+- [x] **LX-2** : distinguer « aucune interface AP » de « détection
   impossible » ; faire remonter une erreur à `SharingTracker` / `build_doc`
   (champ `error`).
-- [ ] **LX-3** : tests `test_sharing.py` pour `iw` absent, `iw` en erreur,
+- [x] **LX-3** : tests `test_sharing.py` pour `iw` absent, `iw` en erreur,
   `iw` vide avec repli, AP nommé `wlan0` avec `iw`, erreur `sysfs`, et
   vérification de `error` dans le document produit.
 
@@ -485,7 +485,7 @@ seuil (sinon un pic de partage serait attribué à tort à une app locale).
   mesuré / indisponible) dans `docs/android/CONTRATS.md` ; réutiliser
   `active` + `error` pour rester en version 1 (pas de nouveau champ sauf besoin
   avéré).
-- [ ] **CT-2** : faire afficher `Partage Wi-Fi : indisponible` dans le résumé
+- [x] **CT-2** : faire afficher `Partage Wi-Fi : indisponible` dans le résumé
   quand `error` est non vide, sur les deux plateformes ; vérifier que l'UI Rust
   conserve son infobulle active/inactive/erreur.
 - [ ] **CT-3** : vérifier que `sharing.json` d'un jour sans trafic reste à 0

@@ -111,6 +111,19 @@ mod tests {
     }
 
     #[test]
+    fn error_is_kept_for_unavailable_sharing() {
+        let value = json!({
+            "version": 1, "kind": "wifi-sharing", "active": false,
+            "interface": "", "interfaces": [], "today": "2026-12-21",
+            "today_rx": 0, "today_tx": 0, "today_total": 0,
+            "error": "détection du partage indisponible"
+        });
+        let view = from_json(&value, "2026-12-21");
+        assert!(!view.is_active());
+        assert_eq!(view.error, "détection du partage indisponible");
+    }
+
+    #[test]
     fn inactive_default_is_empty() {
         let view = WifiSharing::default();
         assert!(!view.is_active());
