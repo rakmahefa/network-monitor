@@ -936,6 +936,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val state = NetworkUtil.currentState(appContext)
         val wifiPermissionGranted = Permissions.wifiGranted(appContext)
         val usageAccessGranted = Permissions.usageGranted(appContext)
+        val notificationPermissionGranted = Permissions.notificationGranted(appContext)
 
         // 1. Compteurs d'interface.
         TetheringState.ensureRegistered(appContext)
@@ -1605,6 +1606,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("iface_labels", ifaceLabels)
             .put("wifi_permission_granted", wifiPermissionGranted)
             .put("usage_access_granted", usageAccessGranted)
+            .put("notification_permission_granted", notificationPermissionGranted)
             .put("apps_source", appsSource)
             .put("apps_updated_at", appsUpdatedAt)
             .put("apps_bucket_seconds", appsBucketSeconds)
@@ -2360,6 +2362,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("ifaces", JSONArray())
             .put("wifi_permission_granted", Permissions.wifiGranted(appContext))
             .put("usage_access_granted", Permissions.usageGranted(appContext))
+            .put("notification_permission_granted", Permissions.notificationGranted(appContext))
             .put("day_offset", 0L)
             .put("max_offset", 0L)
             .put("date_label", CalendarUtil.labelFromDate(today))

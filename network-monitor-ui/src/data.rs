@@ -299,6 +299,14 @@ pub struct Snapshot {
     /// Accès aux données d'utilisation accordé (Android).
     #[serde(default = "default_true")]
     pub usage_access_granted: bool,
+    /// Permission runtime de notification accordée (Android, toujours vrai
+    /// avant Android 13). Non sérialisée : remplie à la lecture du snapshot.
+    #[serde(default = "default_true")]
+    pub notification_permission_granted: bool,
+    /// Snapshot réellement reçu du collecteur (faux avant le premier relevé et
+    /// sur un snapshot dégradé), pour ne pas afficher de faux refus.
+    #[serde(skip)]
+    pub loaded: bool,
     /// Décalage en jours de la vue affichée (0 = aujourd'hui).
     pub day_offset: i64,
     /// Nombre de jours en arrière disponibles dans l'historique horaire.
@@ -1936,6 +1944,8 @@ fn collect(view: &View) -> Snapshot {
         iface_labels: HashMap::new(),
         wifi_permission_granted: true,
         usage_access_granted: true,
+        notification_permission_granted: true,
+        loaded: true,
         day_offset: offset,
         max_offset,
         date_label,
@@ -2081,6 +2091,25 @@ mod tests {
 
     fn day_use(day: &str, rx: u64, tx: u64) -> DayUse {
         DayUse { day: day.to_string(), label: label_from_date(day), rx, tx }
+    }
+
+    #[test]
+    fn android_snapshot_notification_permission_defaults_true() {
+        let old: Snapshot = serde_json::from_value(json!({"iface": "wlan0"})).unwrap();
+        assert!(old.wifi_permission_granted);
+        assert!(old.usage_access_granted);
+        assert!(old.notification_permission_granted);
+        assert!(!old.loaded);
+        let refused: Snapshot = serde_json::from_value(json!({
+            "iface": "wlan0",
+            "notification_permission_granted": false
+        }))
+        .unwrap();
+        assert!(!refused.notification_permission_granted);
+        assert!(refused.wifi_permission_granted);
+        assert!(refused.usage_access_granted);
+        assert!(!Snapshot::default().loaded);
+        assert!(!Snapshot::default().notification_permission_granted);
     }
 
     #[test]

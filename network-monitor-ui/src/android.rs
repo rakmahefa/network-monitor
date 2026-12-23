@@ -113,6 +113,10 @@ fn parse_snapshot(text: &str) -> Result<Snapshot, String> {
         return Err(format!("collecte Android indisponible : {error}"));
     }
     serde_json::from_value(value)
+        .map(|mut snapshot: Snapshot| {
+            snapshot.loaded = true;
+            snapshot
+        })
         .map_err(|error| format!("snapshot Android invalide : {error}"))
 }
 
@@ -272,4 +276,26 @@ pub fn read_icon(name: &str) -> Option<String> {
         .map(str::trim)
         .filter(|icon| !icon.is_empty())?;
     Some(icon.to_string())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsed_snapshot_marks_loaded_and_defaults_notification_permission() {
+        let snapshot = parse_snapshot(r#"{"iface":"wlan0"}"#).unwrap();
+        assert!(snapshot.loaded);
+        assert!(snapshot.notification_permission_granted);
+        let refused = parse_snapshot(
+            r#"{"iface":"wlan0","notification_permission_granted":false}"#,
+        )
+        .unwrap();
+        assert!(refused.loaded);
+        assert!(!refused.notification_permission_granted);
+        let degraded = degraded_snapshot("panne".to_string());
+        assert!(!degraded.loaded);
+        assert!(!degraded.notification_permission_granted);
+    }
 }
