@@ -1,15 +1,15 @@
 # Script pacman du paquet.
-# Après une installation ou une mise à jour, le démon network-monitor-alertd tourne
-# encore avec l'ancien code : il faut le redémarrer pour qu'il écrive de
-# nouveau les contrats (live-rate.json, ssid-samples.json).
+# À l'installation, active et démarre le démon network-monitor-alertd dans les
+# sessions ouvertes. Après une mise à jour, le redémarre pour qu'il n'exécute
+# plus l'ancien code et réécrive les contrats (live-rate.json, ssid-samples.json).
 _restart_alertd() {
     if [ -x /usr/lib/network-monitor/restart-user-service ]; then
-        /usr/lib/network-monitor/restart-user-service || true
+        /usr/lib/network-monitor/restart-user-service "$@" || true
     fi
 }
 
 post_install() {
-    _restart_alertd
+    _restart_alertd --enable
 }
 
 post_upgrade() {
