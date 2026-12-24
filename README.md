@@ -132,7 +132,9 @@ sudo pacman -U network-monitor-bin-0.1.0-1-x86_64.pkg.tar.zst
 Ce paquet installe l'interface, le collecteur et l'unité
 `network-monitor-alertd.service`. À l'installation, il active et démarre le
 démon dans les sessions ouvertes ; après une mise à jour, il le redémarre pour
-qu'il n'exécute pas l'ancien code.
+qu'il n'exécute pas l'ancien code. À la désinstallation (`pacman -R`), il
+arrête et désactive le démon dans les sessions encore actives, sans attendre
+la déconnexion ni un redémarrage.
 
 ### Depuis les sources
 

@@ -2,6 +2,8 @@
 # À l'installation, active et démarre le démon network-monitor-alertd dans les
 # sessions ouvertes. Après une mise à jour, le redémarre pour qu'il n'exécute
 # plus l'ancien code et réécrive les contrats (live-rate.json, ssid-samples.json).
+# À la désinstallation, l'arrête et le désactive avant la suppression des
+# fichiers, puis recharge les gestionnaires utilisateur encore actifs.
 _restart_alertd() {
     if [ -x /usr/lib/network-monitor/restart-user-service ]; then
         /usr/lib/network-monitor/restart-user-service "$@" || true
@@ -14,4 +16,24 @@ post_install() {
 
 post_upgrade() {
     _restart_alertd
+}
+
+pre_remove() {
+    # Le helper et l'unité sont encore présents : il arrête le service actif et
+    # retire le lien d'activation pour chaque session/gestionnaire utilisateur.
+    _restart_alertd --disable
+}
+
+post_remove() {
+    # Autonome : le helper a été supprimé avec le paquet. Oublie l'unité retirée
+    # dans les gestionnaires utilisateur qui tournent encore (sessions, linger).
+    for runtime in /run/user/[0-9]*; do
+        [ -S "$runtime/bus" ] || continue
+        uid=${runtime#/run/user/}
+        [ "$uid" -ge 1000 ] 2>/dev/null || continue
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+            systemctl --user daemon-reload >/dev/null 2>&1 || true
+    done
 }

@@ -1,34 +1,88 @@
 #!/bin/sh
-# Redémarre network-monitor-alertd dans chaque session utilisateur ouverte.
-# Avec --enable, active et démarre aussi le service s'il ne l'était pas
-# (installation initiale). Le script pacman du paquet tourne en root :
-# systemctl --user doit donc être lancé pour chaque utilisateur connecté, avec
-# son bus de session.
+# Gère network-monitor-alertd dans chaque session utilisateur ouverte.
+#   (sans option)  redémarre le service s'il est activé ;
+#   --enable       active et démarre aussi le service s'il ne l'était pas
+#                  (installation initiale) ;
+#   --disable      arrête le service s'il tourne et le désactive (désinstallation).
+# Le script pacman du paquet tourne en root : systemctl --user doit donc être
+# lancé pour chaque utilisateur connecté, avec son bus de session.
 set -u
 
 UNIT=network-monitor-alertd.service
 enable=0
-[ "${1:-}" = "--enable" ] && enable=1
+disable=0
+case "${1:-}" in
+    --enable) enable=1 ;;
+    --disable) disable=1 ;;
+esac
 restarted=0
+stopped=0
+disabled=0
+failed=0
 
-for entry in $(loginctl list-users --no-legend 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1 ":" $2}'); do
+# Utilisateurs des sessions ouvertes et gestionnaires utilisateur encore
+# présents (linger), sans doublon.
+user_entries() {
+    loginctl list-users --no-legend 2>/dev/null \
+        | awk '$1 ~ /^[0-9]+$/ {print $1 ":" $2}'
+    for runtime in /run/user/[0-9]*; do
+        [ -S "$runtime/bus" ] || continue
+        uid=${runtime#/run/user/}
+        [ "$uid" -ge 1000 ] 2>/dev/null || continue
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        printf '%s:%s\n' "$uid" "$user"
+    done
+}
+
+for entry in $(user_entries | sort -u); do
     uid=${entry%%:*}
     user=${entry#*:}
-    [ "$uid" -ge 1000 ] || continue
+    [ "$uid" -ge 1000 ] 2>/dev/null || continue
     runtime="/run/user/$uid"
     [ -d "$runtime" ] || continue
+    [ -S "$runtime/bus" ] || continue
     as_user() {
         runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" \
             DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" systemctl --user "$@"
     }
-    # Le fichier d'unité vient d'être installé ou remplacé : systemd doit le relire.
-    as_user daemon-reload
-    if as_user is-enabled --quiet "$UNIT" 2>/dev/null; then
+    # Le fichier d'unité vient d'être installé, remplacé ou supprimé :
+    # systemd doit le relire.
+    as_user daemon-reload || true
+
+    if [ "$disable" = 1 ]; then
+        active=0
+        enabled=0
+        if as_user is-active --quiet "$UNIT" 2>/dev/null; then
+            active=1
+        fi
+        if as_user is-enabled --quiet "$UNIT" 2>/dev/null; then
+            enabled=1
+        fi
+        if [ "$active" = 1 ]; then
+            if as_user stop "$UNIT"; then
+                echo "network-monitor-alertd arrêté pour $user"
+                stopped=1
+            else
+                echo "échec de l'arrêt de network-monitor-alertd pour $user" >&2
+                failed=1
+            fi
+        fi
+        if [ "$enabled" = 1 ]; then
+            if as_user disable "$UNIT"; then
+                echo "network-monitor-alertd désactivé pour $user"
+                disabled=1
+            else
+                echo "échec de la désactivation de network-monitor-alertd pour $user" >&2
+                failed=1
+            fi
+        fi
+    elif as_user is-enabled --quiet "$UNIT" 2>/dev/null; then
         if as_user restart "$UNIT"; then
             echo "network-monitor-alertd redémarré pour $user"
             restarted=1
         else
             echo "échec du redémarrage de network-monitor-alertd pour $user" >&2
+            failed=1
         fi
     elif [ "$enable" = 1 ]; then
         if as_user enable --now "$UNIT"; then
@@ -36,11 +90,18 @@ for entry in $(loginctl list-users --no-legend 2>/dev/null | awk '$1 ~ /^[0-9]+$
             restarted=1
         else
             echo "échec de l'activation de network-monitor-alertd pour $user" >&2
+            failed=1
         fi
     fi
 done
 
-if [ "$restarted" = 0 ]; then
-    echo "Aucune session utilisateur avec network-monitor-alertd activée : rien à démarrer."
+if [ "$disable" = 1 ]; then
+    if [ "$stopped" = 0 ] && [ "$disabled" = 0 ] && [ "$failed" = 0 ]; then
+        echo "Aucune session utilisateur avec network-monitor-alertd actif ou activé : rien à arrêter."
+    fi
+elif [ "$restarted" = 0 ]; then
+    if [ "$failed" = 0 ]; then
+        echo "Aucune session utilisateur avec network-monitor-alertd activée : rien à démarrer."
+    fi
 fi
-exit 0
+exit "$failed"
