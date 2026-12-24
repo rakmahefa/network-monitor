@@ -111,11 +111,35 @@ class MobileSummaryTotalsTests(unittest.TestCase):
                         daemon._sharing_tracker, "exclude_interfaces", return_value=()
                     ),
                 ):
-                    mobile, wifi = daemon._today_network_totals("2026-12-18")
+                    totals = daemon._today_network_totals("2026-12-18")
             finally:
                 daemon._writer.close()
-        self.assertEqual(mobile, 120)
-        self.assertEqual(wifi, 16)
+        self.assertEqual(
+            totals,
+            {"Données mobiles": 120, "Maison": 11, "Hors Wi-Fi": 5},
+        )
+
+
+class ActiveNetworkLabelTests(unittest.TestCase):
+    def test_priority_matches_selection(self):
+        label = alertd.active_network_label
+        self.assertEqual(
+            label("Maison 5G", "wlan0", "wlan0", ["wlan0"]), "Maison 5G"
+        )
+        # Wi-Fi associé mais route Ethernet : ce n'est pas le réseau actif.
+        self.assertEqual(
+            label("Maison 5G", "wlan0", "eth0", ["wlan0"]), "Hors Wi-Fi"
+        )
+        self.assertEqual(
+            label("", "", "wlan0", ["wlan0"]), "SSID masqué"
+        )
+        self.assertEqual(
+            label("", "", "wwan0", ["wlan0"]), "Données mobiles"
+        )
+        self.assertEqual(label("", "", "eth0", ["wlan0"]), "Hors Wi-Fi")
+        # Sans route connue, un SSID lisible reste le réseau actif.
+        self.assertEqual(label("Maison 5G", "wlan0", "", []), "Maison 5G")
+        self.assertEqual(label("", "", "", []), "Hors Wi-Fi")
 
 
 

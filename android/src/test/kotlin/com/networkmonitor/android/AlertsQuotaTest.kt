@@ -115,22 +115,38 @@ class AlertsQuotaTest {
     }
 
     @Test
-    fun summaryBodyMatchesCompanionFormat() {
-        val body = Alerts.summaryBody(doc(500L), 300L, 700L, 0L, "10:30")
+    fun summaryBodyReportsActiveNetworkAndQuota() {
+        val body = Alerts.summaryBody(doc(500L), "Maison", 700L, 300L, 0L, "10:30")
         assertEquals(
             listOf(
+                "Maison : 700 o",
                 "Mobile : 300 o",
-                "Wi-Fi : 700 o",
                 "Partage Wi-Fi : 0 o",
                 "Quota : 50 % · reste 500 o",
                 "Dernier relevé : 10:30",
             ),
             body.split("\n"),
         )
-        val exceeded = Alerts.summaryBody(doc(1200L), 0L, 0L, 0L, "10:30")
+        val mobile = Alerts.summaryBody(doc(500L), "Données mobiles", 300L, 300L, 0L, "10:30")
+        assertEquals(
+            listOf(
+                "Données mobiles : 300 o",
+                "Partage Wi-Fi : 0 o",
+                "Quota : 50 % · reste 500 o",
+                "Dernier relevé : 10:30",
+            ),
+            mobile.split("\n"),
+        )
+        for (label in listOf("SSID masqué", "Hors Wi-Fi")) {
+            val lines = Alerts.summaryBody(doc(500L), label, 40L, 300L, 0L, "10:30").split("\n")
+            assertEquals("$label : 40 o", lines[0])
+            assertEquals("Mobile : 300 o", lines[1])
+        }
+        val exceeded = Alerts.summaryBody(doc(1200L), "Hors Wi-Fi", 0L, 0L, 0L, "10:30")
         assertTrue(exceeded.contains("Quota dépassé : 120 %"))
         val unavailable = Alerts.summaryBody(
             doc(500L),
+            "Hors Wi-Fi",
             0L,
             0L,
             0L,

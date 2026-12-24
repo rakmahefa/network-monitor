@@ -364,15 +364,19 @@ object Alerts {
 
     fun summaryBody(
         quota: QuotaSnapshot,
+        activeNetwork: String,
+        activeBytes: Long,
         mobile: Long,
-        wifi: Long,
         shared: Long,
         clock: String,
         sharedError: String = "",
     ): String {
+        val label = activeNetwork.trim().ifEmpty { SsidTraffic.HORS_WIFI }
         val lines = ArrayList<String>()
-        lines.add("Mobile : ${Formatters.fmtBytes(max(mobile, 0L))}")
-        lines.add("Wi-Fi : ${Formatters.fmtBytes(max(wifi, 0L))}")
+        lines.add("$label : ${Formatters.fmtBytes(max(activeBytes, 0L))}")
+        if (label != SsidTraffic.DONNEES_MOBILES) {
+            lines.add("Mobile : ${Formatters.fmtBytes(max(mobile, 0L))}")
+        }
         lines.add(
             if (sharedError.trim().isNotEmpty()) {
                 "Partage Wi-Fi : indisponible"
@@ -646,14 +650,15 @@ object Alerts {
     private fun buildSummary(
         context: Context,
         quota: QuotaSnapshot,
+        activeNetwork: String,
+        activeBytes: Long,
         mobile: Long,
-        wifi: Long,
         shared: Long,
         clock: String,
         ongoing: Boolean,
         sharedError: String = "",
     ): Notification {
-        val body = summaryBody(quota, mobile, wifi, shared, clock, sharedError)
+        val body = summaryBody(quota, activeNetwork, activeBytes, mobile, shared, clock, sharedError)
         val firstLine = body.lineSequence().firstOrNull() ?: SUMMARY_TITLE
         val builder = newBuilder(context, CHANNEL_STATUS_ID)
             .setSmallIcon(R.drawable.ic_stat_monitor)
@@ -677,8 +682,9 @@ object Alerts {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         if (manager != null) ensureChannels(manager)
         var quota = QuotaSnapshot.fromDoc(Quota.emptyDoc())
+        var activeNetwork = SsidTraffic.HORS_WIFI
+        var activeBytes = 0L
         var mobile = 0L
-        var wifi = 0L
         var shared = 0L
         var sharedError = ""
         val today = CalendarUtil.localDay()
@@ -693,24 +699,35 @@ object Alerts {
                 shared = Sharing.todayTotal(sharingDoc, today)
                 sharedError = sharingDoc.str("error")
             }
+            val state = NetworkUtil.currentState(context)
+            activeNetwork = NetworkSelectionPolicy.activeLabel(state)
             val bucket = TrafficStore.read(store).day(today)
             if (bucket != null) {
-                for (fact in bucket.facts) {
-                    if (fact.iface in sharingSet) continue
-                    val total = fact.rx + fact.tx
-                    if (fact.network == TrafficStore.NET_MOBILE) mobile += total else wifi += total
-                }
+                val totals = NetworkSummary.totals(bucket.facts, sharingSet)
+                activeBytes = NetworkSummary.bytesFor(totals, activeNetwork)
+                mobile = NetworkSummary.bytesFor(totals, TrafficStore.NET_MOBILE)
             }
         } catch (_: Throwable) {
         }
-        return buildSummary(context, quota, mobile, wifi, shared, CalendarUtil.localClock(), true, sharedError)
+        return buildSummary(
+            context,
+            quota,
+            activeNetwork,
+            activeBytes,
+            mobile,
+            shared,
+            CalendarUtil.localClock(),
+            true,
+            sharedError,
+        )
     }
 
     fun updateSummary(
         context: Context,
         quota: QuotaSnapshot,
+        activeNetwork: String,
+        activeBytes: Long,
         mobile: Long,
-        wifi: Long,
         shared: Long,
         clock: String,
         ongoing: Boolean = MonitorRuntime.serviceActive,
@@ -719,7 +736,20 @@ object Alerts {
         if (!canNotify(context)) return false
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
         ensureChannels(manager)
-        manager.notify(SUMMARY_ID, buildSummary(context, quota, mobile, wifi, shared, clock, ongoing, sharedError))
+        manager.notify(
+            SUMMARY_ID,
+            buildSummary(
+                context,
+                quota,
+                activeNetwork,
+                activeBytes,
+                mobile,
+                shared,
+                clock,
+                ongoing,
+                sharedError,
+            ),
+        )
         return true
     }
 

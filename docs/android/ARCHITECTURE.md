@@ -136,8 +136,9 @@ Alertes, désactivé par défaut) active un service de premier plan :
   forceSummary = true)` toutes les 60 s : écriture des contrats, évaluation
   des seuils de quota et mise à jour du résumé.
 - La notification du résumé (ID `1000`) devient `ongoing` tant que le service
-  tourne ; elle affiche une ligne par métrique (Mobile, Wi-Fi, Partage Wi-Fi,
-  Quota, Dernier relevé) et la première ligne seule en vue repliée. À l'arrêt,
+  tourne ; elle affiche une ligne par métrique (réseau actif, Mobile si
+  distinct, Partage Wi-Fi, Quota, Dernier relevé) et la première ligne seule en
+  vue repliée. À l'arrêt,
   `stopForeground` et `cancelSummary` la retirent.
 - `BootReceiver` relaie `BOOT_COMPLETED` et `MY_PACKAGE_REPLACED` vers
   `MonitorService.start` si `alerts.continuous` est vrai. C'est un meilleur

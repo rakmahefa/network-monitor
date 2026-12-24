@@ -23,6 +23,7 @@ data class ViewState(
     val dayOffset: Long = 0L,
     val iface: String? = null,
     val ssid: String? = null,
+    val autoNetwork: Boolean = true,
     val appsPeriod: Long = 1L,
     val selectedBin: Int? = null,
     val page: String = "",
@@ -1366,6 +1367,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             quotaDoc,
             model,
             settings,
+            state,
             today,
             nowWall,
             nowElapsed,
@@ -1439,16 +1441,31 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         } else {
             allNames
         }
-        val only = view.iface?.takeIf { it.isNotEmpty() && (allNames.isEmpty() || allNames.contains(it)) }
-
         val ifaceLabels = JSONObject()
         for (name in ifaces) {
             val label = seen[name] ?: if (name == "réseau") name else NetworkUtil.labelFor(name, state)
             ifaceLabels.put(name, label)
         }
 
+        // Filtre réseau résolu avant les buckets, le cache et les vues SSID.
+        val networks = trafficStore.wifiSsidLabels()
+        val defaultIface = NetworkUtil.defaultRoute(appContext)?.iface?.trim()?.takeIf { it.isNotEmpty() }
+            ?: state.activeIface.trim().takeIf { it.isNotEmpty() }
+        val selection = NetworkSelectionPolicy.resolve(
+            autoNetwork = view.autoNetwork,
+            explicitIface = view.iface,
+            explicitSsid = view.ssid,
+            knownNames = allNames,
+            ifaces = ifaces,
+            networks = networks,
+            state = state,
+            defaultIface = defaultIface,
+        )
+        val only = selection.iface
+        val selectedSsid = selection.ssid
+        val ssidRequested = selectedSsid != null
+
         val yesterdayDay = CalendarUtil.addDays(today, -1L)
-        val ssidRequested = !view.ssid.isNullOrEmpty()
         val bucketTypes = bucketTypesFor(only, state)
         val cacheDays = if (cache != null) {
             cache.typeDays.values.flatMap { it.keys }.toSet()
@@ -1555,9 +1572,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val sliceRx = activeBin?.let { bins.getOrNull(it)?.rx } ?: 0L
         val sliceTx = activeBin?.let { bins.getOrNull(it)?.tx } ?: 0L
 
-        // Filtre Wi-Fi (SSID).
-        val networks = trafficStore.wifiSsidLabels()
-        val selectedSsid = view.ssid?.takeIf { it.isNotEmpty() && networks.contains(it) }
+        // Filtre Wi-Fi (SSID) : SSID validé contre le magasin `traffic.json`.
         val ssidSelected = selectedSsid != null
         val ssidName = selectedSsid ?: ""
         var ssidToday: List<Bucket> = emptyList()
@@ -1951,6 +1966,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         quotaDoc: JSONObject,
         model: TrafficModel,
         settings: JSONObject,
+        state: NetworkState,
         today: String,
         nowWall: Long,
         nowElapsed: Long,
@@ -1991,12 +2007,16 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             refreshSummary = true
         }
         if (forceSummary || refreshSummary || lastSummaryMs == 0L || nowElapsed - lastSummaryMs >= 60_000L) {
-            val (mobile, wifi) = todayNetworkTotals(model, today, excludedInterfaces)
+            val totals = todayNetworkTotals(model, today, excludedInterfaces)
+            val activeNetwork = NetworkSelectionPolicy.activeLabel(state)
+            val activeBytes = NetworkSummary.bytesFor(totals, activeNetwork)
+            val mobile = NetworkSummary.bytesFor(totals, TrafficStore.NET_MOBILE)
             val posted = Alerts.updateSummary(
                 appContext,
                 snapshot,
+                activeNetwork,
+                activeBytes,
                 mobile,
-                wifi,
                 sharingToday,
                 CalendarUtil.localClock(nowWall),
                 ongoing = MonitorRuntime.serviceActive,
@@ -2010,16 +2030,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         model: TrafficModel,
         today: String,
         excludedInterfaces: Set<String>,
-    ): Pair<Long, Long> {
-        var mobile = 0L
-        var wifi = 0L
-        val cells = model.days[today] ?: return Pair(0L, 0L)
-        for (fact in cells.values) {
-            if (fact.iface in excludedInterfaces) continue
-            val total = fact.rx + fact.tx
-            if (fact.network == TrafficStore.NET_MOBILE) mobile += total else wifi += total
-        }
-        return Pair(mobile, wifi)
+    ): Map<String, Long> {
+        val cells = model.days[today] ?: return emptyMap()
+        return NetworkSummary.totals(cells.values, excludedInterfaces)
     }
 
     private fun quotaFingerprint(settings: JSONObject): String =

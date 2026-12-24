@@ -83,12 +83,14 @@ et `TetheringManager` sur API 36+ (aucune permission supplémentaire).
 
 ## Notifications et alertes de pic
 
-Le résumé « Données utilisées aujourd'hui » est multiligne : une ligne par
-métrique (`Mobile`, `Wi-Fi`, `Partage Wi-Fi`, `Quota`, `Dernier relevé`).
-Android place la première ligne dans `setContentText` et tout le corps dans
-`BigTextStyle` ; la marque des canaux et des notifications est
-« Network Monitor » (`ic_stat_monitor`). Un partage indisponible affiche
-`Partage Wi-Fi : indisponible` au lieu de `0 o`.
+Le résumé « Données utilisées aujourd'hui » est multiligne : réseau actif en
+première ligne (SSID Wi‑Fi lisible, sinon `SSID masqué`, `Données mobiles` ou
+`Hors Wi‑Fi`, avec les octets du jour de ce réseau hors partage), puis `Mobile`
+sauf si le réseau actif est `Données mobiles`, puis `Partage Wi‑Fi`, `Quota` et
+`Dernier relevé`. Android place la première ligne (le réseau actif) dans
+`setContentText` et tout le corps dans `BigTextStyle` ; la marque des canaux et
+des notifications est « Network Monitor » (`ic_stat_monitor`). Un partage
+indisponible affiche `Partage Wi-Fi : indisponible` au lieu de `0 o`.
 
 Un pic de trafic (débit hors `alerts.ignore_interfaces` et hors partage Wi-Fi
 actif) crée un événement `spike` avec `app`/`attribution` en meilleur effort :

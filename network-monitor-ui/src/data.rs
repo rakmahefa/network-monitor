@@ -1300,23 +1300,180 @@ fn entry_day(entry: &Value) -> String {
     )
 }
 
+/// Préfixes des interfaces cellulaires, alignés sur `ssid_traffic.MOBILE_PREFIXES`.
+const MOBILE_PREFIXES: [&str; 6] = ["wwan", "rmnet", "pdp", "ppp", "ccmni", "seth"];
+
+fn is_mobile_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    MOBILE_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
+}
+
+/// Interface de la route par défaut, lue dans `ip -o -4 route show default`.
+fn default_route_interface() -> Option<String> {
+    let out = run("ip", &["-o", "-4", "route", "show", "default"], COMMAND_TIMEOUT)?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Some(pos) = line.find("dev ") {
+            if let Some(name) = line[pos + 4..].split_whitespace().next() {
+                if !name.is_empty() {
+                    return Some(name.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn primary_interface(day: Option<&Value>) -> String {
     if let Some(data) = day {
         if let Some((name, _)) = interfaces(data, None).into_iter().next() {
             return name;
         }
     }
-    let out = run("ip", &["-o", "-4", "route", "show", "default"], COMMAND_TIMEOUT);
-    if let Some(out) = out {
-        let text = String::from_utf8_lossy(&out.stdout);
-        if let Some(pos) = text.find("dev ") {
-            let rest = &text[pos + 4..];
-            if let Some(name) = rest.split_whitespace().next() {
-                return name.to_string();
-            }
+    default_route_interface().unwrap_or_else(|| "réseau".to_string())
+}
+
+/// Vrai si l'interface est un périphérique Wi-Fi d'après `/sys/class/net`.
+fn is_wireless_interface(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && std::path::Path::new("/sys/class/net")
+            .join(name)
+            .join("wireless")
+            .exists()
+}
+
+/// Réseau Wi-Fi actif : SSID lisible (vide si masqué) et interface associée.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ActiveWifi {
+    ssid: String,
+    iface: Option<String>,
+}
+
+fn live_ssid_for(live: &LiveRate, iface: &str) -> Option<String> {
+    live.interfaces
+        .iter()
+        .find(|item| item.name == iface && !item.ssid.trim().is_empty())
+        .map(|item| item.ssid.trim().to_string())
+}
+
+fn current_ssid_for(current: &ssid::CurrentSsid, iface: &str) -> Option<String> {
+    let wanted = current.interface.trim();
+    let name = current.ssid.trim();
+    (!name.is_empty() && !wanted.is_empty() && wanted == iface).then(|| name.to_string())
+}
+
+/// Détermine le Wi-Fi actif en suivant la route par défaut.
+///
+/// Un SSID n'est retenu que si son interface correspond au réseau actif. Sans
+/// route connue, un SSID lisible dans `live-rate.json` ou `ssid.json` sert de
+/// repli ; une interface Wi-Fi de route sans SSID lisible reste « SSID masqué ».
+fn active_wifi(
+    route_iface: Option<&str>,
+    live: &LiveRate,
+    current: &ssid::CurrentSsid,
+) -> Option<ActiveWifi> {
+    let route = route_iface.map(str::trim).filter(|name| !name.is_empty());
+    if let Some(name) = route {
+        let ssid = live_ssid_for(live, name).or_else(|| current_ssid_for(current, name));
+        if ssid.is_some() || is_wireless_interface(name) {
+            return Some(ActiveWifi {
+                ssid: ssid.unwrap_or_default(),
+                iface: Some(name.to_string()),
+            });
+        }
+        return None;
+    }
+    if let Some(item) = live
+        .interfaces
+        .iter()
+        .find(|item| !item.ssid.trim().is_empty())
+    {
+        return Some(ActiveWifi {
+            ssid: item.ssid.trim().to_string(),
+            iface: Some(item.name.clone()).filter(|name| !name.trim().is_empty()),
+        });
+    }
+    let current_ssid = current.ssid.trim();
+    if current_ssid.is_empty() {
+        return None;
+    }
+    let iface = current.interface.trim();
+    Some(ActiveWifi {
+        ssid: current_ssid.to_string(),
+        iface: (!iface.is_empty()).then(|| iface.to_string()),
+    })
+}
+
+/// Sélection résolue de l'Aperçu : interface matérielle et/ou SSID.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Selection {
+    iface: Option<String>,
+    ssid: Option<String>,
+}
+
+/// Résout le filtre de l'Aperçu : explicite ou réseau actif automatique.
+#[allow(clippy::too_many_arguments)]
+fn resolve_selection(
+    auto_network: bool,
+    explicit_iface: Option<&str>,
+    explicit_ssid: Option<&str>,
+    known_names: &[String],
+    ifaces: &[String],
+    networks: &[String],
+    default_iface: Option<&str>,
+    active_wifi: Option<&ActiveWifi>,
+    mobile_iface: Option<&str>,
+) -> Selection {
+    if !auto_network {
+        let iface = explicit_iface
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .filter(|name| known_names.is_empty() || known_names.iter().any(|item| item == name))
+            .map(str::to_string);
+        let ssid = explicit_ssid
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && networks.iter().any(|item| item == name))
+            .map(str::to_string);
+        return Selection { iface, ssid };
+    }
+    let real_ifaces: Vec<&String> = ifaces
+        .iter()
+        .filter(|name| !name.is_empty() && name.as_str() != "réseau")
+        .collect();
+    if let Some(wifi) = active_wifi {
+        let ssid = wifi.ssid.trim();
+        if !ssid.is_empty() && networks.iter().any(|item| item == ssid) {
+            return Selection { iface: None, ssid: Some(ssid.to_string()) };
+        }
+        if let Some(iface) = wifi
+            .iface
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && real_ifaces.iter().any(|item| item.as_str() == *name))
+        {
+            return Selection { iface: Some(iface.to_string()), ssid: None };
         }
     }
-    "réseau".to_string()
+    if let Some(mobile) = mobile_iface
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && real_ifaces.iter().any(|item| item.as_str() == *name))
+    {
+        return Selection { iface: Some(mobile.to_string()), ssid: None };
+    }
+    if let Some(route) = default_iface
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && real_ifaces.iter().any(|item| item.as_str() == *name))
+    {
+        return Selection { iface: Some(route.to_string()), ssid: None };
+    }
+    match real_ifaces.first() {
+        Some(name) => Selection { iface: Some((*name).clone()), ssid: None },
+        None => Selection::default(),
+    }
 }
 
 fn parse_live_apps(value: &Value) -> Vec<LiveAppRate> {
@@ -1684,7 +1841,32 @@ fn collect(view: &View) -> Snapshot {
     } else {
         names.clone()
     };
-    let only = view.iface.clone().filter(|name| names.is_empty() || names.contains(name));
+    let live = read_live();
+    let ssid_traffic = ssid::read();
+    let traffic_store = traffic_store::read();
+    let all_networks = traffic_store.wifi_ssid_labels();
+    let default_iface = default_route_interface();
+    let active_wifi_state = active_wifi(
+        default_iface.as_deref(),
+        &live,
+        &ssid_traffic.current,
+    );
+    let mobile_iface = default_iface
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| is_mobile_name(name));
+    let selection = resolve_selection(
+        view.auto_network,
+        view.iface.as_deref(),
+        view.ssid.as_deref(),
+        &names,
+        &ifaces,
+        &all_networks,
+        default_iface.as_deref(),
+        active_wifi_state.as_ref(),
+        mobile_iface,
+    );
+    let only = selection.iface.clone();
 
     // Historique global : sert aux applications et à « Autre », jamais filtré
     // par l'interface choisie dans l'aperçu.
@@ -1762,11 +1944,8 @@ fn collect(view: &View) -> Snapshot {
     // Totaux écrits par le démon d'alertes, seul collecteur.
     let today_str = current_day;
     let totals = read_totals(&today_str);
-    let live = read_live();
     let tracking = tracking::read();
     let quota_state = quota::read();
-    let ssid_traffic = ssid::read();
-    let traffic_store = traffic_store::read();
     // Le démon réécrit live-rate.json à chaque fenêtre (2 s), même sans trafic :
     // il sert de battement de cœur. Un fichier de totaux ancien avec un
     // battement frais veut dire « aucun trafic », pas « démon arrêté ».
@@ -1827,11 +2006,7 @@ fn collect(view: &View) -> Snapshot {
     }
 
     // ---- Filtre « Par Wi-Fi (SSID) » : magasin `traffic.json` ----
-    let all_networks = traffic_store.wifi_ssid_labels();
-    let selected_ssid = view
-        .ssid
-        .clone()
-        .filter(|name| all_networks.iter().any(|item| item == name));
+    let selected_ssid = selection.ssid.clone();
     let ssid_selected = selected_ssid.is_some();
     let ssid_name = selected_ssid.clone().unwrap_or_default();
     let (mut ssid_today, mut ssid_today_apps, mut ssid_today_slice_apps) =
@@ -1913,6 +2088,22 @@ fn collect(view: &View) -> Snapshot {
     }
 
     let iface_selected = only.is_some();
+    let mut iface_labels: HashMap<String, String> = HashMap::new();
+    for name in &ifaces {
+        if is_mobile_name(name) {
+            iface_labels.insert(name.clone(), traffic_store::NET_MOBILE.to_string());
+        }
+    }
+    if let Some(wifi) = &active_wifi_state {
+        if let Some(iface) = wifi.iface.as_deref().filter(|name| ifaces.iter().any(|item| item == name)) {
+            let label = if wifi.ssid.trim().is_empty() {
+                traffic_store::NET_WIFI_HIDDEN
+            } else {
+                wifi.ssid.trim()
+            };
+            iface_labels.insert(iface.to_string(), label.to_string());
+        }
+    }
 
     Snapshot {
         data_problem: problems.join(" · "),
@@ -1947,7 +2138,7 @@ fn collect(view: &View) -> Snapshot {
             .or_else(|| ifaces.first().cloned())
             .unwrap_or_else(|| primary_interface(day_data.as_ref())),
         ifaces,
-        iface_labels: HashMap::new(),
+        iface_labels,
         wifi_permission_granted: true,
         usage_access_granted: true,
         notification_permission_granted: true,
@@ -1998,18 +2189,34 @@ fn collect(view: &View) -> Snapshot {
 }
 
 /// Choix faits par l'utilisateur : jour affiché et réseau filtré.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct View {
     pub day_offset: i64,
     pub iface: Option<String>,
     /// Réseau du magasin `traffic.json` choisi dans l'Aperçu (SSID…).
     pub ssid: Option<String>,
+    /// Vrai par défaut : suivre le réseau actif (SSID, mobile, route).
+    pub auto_network: bool,
     /// Période partagée (Aperçu, Applications, SSID), en jours : 1, 7 ou 30.
     pub apps_period: i64,
     /// Tranche de 2 h sélectionnée dans le graphique (0 à 11, mode Jour seulement).
     pub selected_bin: Option<usize>,
     /// Onglet visible, pour ne lire que ce que la page affiche.
     pub page: String,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            day_offset: 0,
+            iface: None,
+            ssid: None,
+            auto_network: true,
+            apps_period: 0,
+            selected_bin: None,
+            page: String::new(),
+        }
+    }
 }
 
 /// État partagé entre l'interface et les fils de collecte.
@@ -2775,5 +2982,152 @@ mod tests {
         assert_eq!(past.other_tx, 35); // 40 - 5
         let listed: u64 = past.apps.values().map(|(rx, tx)| rx + tx).sum();
         assert_eq!(listed + past.other_rx + past.other_tx, 140);
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn auto_selection_prefers_known_active_ssid_then_mobile_then_route() {
+        let ifaces = strings(&["eth0", "wlan0", "wwan0"]);
+        let networks = strings(&["Maison"]);
+
+        // 1. Wi-Fi actif avec SSID dont le trafic est déjà mesuré.
+        let wifi = ActiveWifi {
+            ssid: "Maison".to_string(),
+            iface: Some("wlan0".to_string()),
+        };
+        assert_eq!(
+            resolve_selection(true, None, None, &ifaces, &ifaces, &networks, Some("wlan0"), Some(&wifi), None),
+            Selection { iface: None, ssid: Some("Maison".to_string()) }
+        );
+
+        // 2. SSID lisible absent du magasin : interface Wi-Fi matérielle.
+        let unknown = ActiveWifi {
+            ssid: "Bureau".to_string(),
+            iface: Some("wlan0".to_string()),
+        };
+        assert_eq!(
+            resolve_selection(true, None, None, &ifaces, &ifaces, &networks, Some("wlan0"), Some(&unknown), None),
+            Selection { iface: Some("wlan0".to_string()), ssid: None }
+        );
+
+        // 2 bis. Wi-Fi masqué (SSID vide) : interface Wi-Fi si connue.
+        let hidden = ActiveWifi {
+            ssid: String::new(),
+            iface: Some("wlan0".to_string()),
+        };
+        assert_eq!(
+            resolve_selection(true, None, None, &ifaces, &ifaces, &networks, Some("wlan0"), Some(&hidden), None),
+            Selection { iface: Some("wlan0".to_string()), ssid: None }
+        );
+
+        // 3. Mobile actif via la route par défaut.
+        assert_eq!(
+            resolve_selection(true, None, None, &ifaces, &ifaces, &networks, Some("wwan0"), None, Some("wwan0")),
+            Selection { iface: Some("wwan0".to_string()), ssid: None }
+        );
+
+        // 4. Ethernet : interface de la route par défaut.
+        assert_eq!(
+            resolve_selection(true, None, None, &ifaces, &ifaces, &networks, Some("eth0"), None, None),
+            Selection { iface: Some("eth0".to_string()), ssid: None }
+        );
+
+        // 5. Route absente des interfaces connues : première interface.
+        assert_eq!(
+            resolve_selection(true, None, None, &ifaces, &ifaces, &networks, Some("tun0"), None, None),
+            Selection { iface: Some("eth0".to_string()), ssid: None }
+        );
+
+        // 6. Aucune interface réelle : aucune sélection (le libellé reste « Toutes »).
+        let placeholder = strings(&["réseau"]);
+        assert_eq!(
+            resolve_selection(true, None, None, &[], &placeholder, &networks, None, None, None),
+            Selection::default()
+        );
+        assert_eq!(
+            resolve_selection(true, None, None, &[], &[], &networks, None, None, None),
+            Selection::default()
+        );
+    }
+
+    #[test]
+    fn explicit_selection_stays_in_force_and_auto_ignores_stale_fields() {
+        let ifaces = strings(&["eth0", "wlan0", "wwan0"]);
+        let networks = strings(&["Maison"]);
+        // Choix explicite d'une interface : l'auto est désactivé.
+        assert_eq!(
+            resolve_selection(false, Some("eth0"), Some("Inconnu"), &ifaces, &ifaces, &networks, Some("wwan0"), None, Some("wwan0")),
+            Selection { iface: Some("eth0".to_string()), ssid: None }
+        );
+        // Choix explicite d'un SSID connu.
+        assert_eq!(
+            resolve_selection(false, Some("eth0"), Some("Maison"), &ifaces, &ifaces, &networks, Some("wwan0"), None, Some("wwan0")),
+            Selection { iface: Some("eth0".to_string()), ssid: Some("Maison".to_string()) }
+        );
+        // « Toutes les interfaces » explicite : champs vides en mode manuel.
+        assert_eq!(
+            resolve_selection(false, None, None, &ifaces, &ifaces, &networks, Some("wlan0"), None, None),
+            Selection::default()
+        );
+        // Retour en automatique : les champs explicites restés en mémoire sont ignorés.
+        assert_eq!(
+            resolve_selection(true, Some("eth0"), Some("Inconnu"), &ifaces, &ifaces, &networks, Some("wwan0"), None, Some("wwan0")),
+            Selection { iface: Some("wwan0".to_string()), ssid: None }
+        );
+    }
+
+    #[test]
+    fn active_wifi_only_uses_the_default_route_interface() {
+        let live = LiveRate {
+            interfaces: vec![LiveIface {
+                name: "wlan0".to_string(),
+                ssid: "Maison".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let current = ssid::CurrentSsid {
+            ssid: "Atelier".to_string(),
+            interface: "wlan1".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            active_wifi(Some("wlan0"), &live, &current),
+            Some(ActiveWifi {
+                ssid: "Maison".to_string(),
+                iface: Some("wlan0".to_string()),
+            })
+        );
+        let current_only = ssid::CurrentSsid {
+            ssid: "Atelier".to_string(),
+            interface: "wlan1".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            active_wifi(Some("wlan1"), &LiveRate::default(), &current_only),
+            Some(ActiveWifi {
+                ssid: "Atelier".to_string(),
+                iface: Some("wlan1".to_string()),
+            })
+        );
+        // Sans route connue, un SSID lisible reste utilisable.
+        assert_eq!(
+            active_wifi(None, &live, &current),
+            Some(ActiveWifi {
+                ssid: "Maison".to_string(),
+                iface: Some("wlan0".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn view_defaults_to_automatic_network_selection() {
+        let view = View::default();
+        assert!(view.auto_network);
+        assert!(view.iface.is_none());
+        assert!(view.ssid.is_none());
     }
 }

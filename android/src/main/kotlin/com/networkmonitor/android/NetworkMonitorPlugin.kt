@@ -112,10 +112,18 @@ class NetworkMonitorPlugin(activity: Activity) {
         }?.takeIf { it in 0..11 }
         val iface = obj.str("iface").trim().ifEmpty { null }
         val ssid = obj.str("ssid").trim().ifEmpty { null }
+        val autoNetwork = when (val raw = obj.raw("auto_network")) {
+            null -> true
+            is Boolean -> raw
+            is String -> raw.trim().lowercase() != "false"
+            is Number -> raw.toInt() != 0
+            else -> true
+        }
         return ViewState(
             dayOffset = obj.i64("day_offset", 0L),
             iface = iface,
             ssid = ssid,
+            autoNetwork = autoNetwork,
             appsPeriod = obj.i64("apps_period", 1L),
             selectedBin = selectedBin,
             page = obj.str("page"),

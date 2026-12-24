@@ -142,22 +142,38 @@ class QuotaStateMachineTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text())["version"], 1)
             self.assertFalse((Path(tmp) / "notify-state.json.tmp").exists())
 
-    def test_summary_body_reports_networks_and_quota(self):
-        body = quota_notify.summary_body(quota_doc(500), 300, 700, "10:30")
+    def test_summary_body_reports_active_network_and_quota(self):
+        body = quota_notify.summary_body(quota_doc(500), "Maison", 700, 300, "10:30")
         self.assertEqual(
             body.splitlines(),
             [
+                "Maison : 700 o",
                 "Mobile : 300 o",
-                "Wi-Fi : 700 o",
                 "Partage Wi-Fi : 0 o",
                 "Quota : 50 % · reste 500 o",
                 "Dernier relevé : 10:30",
             ],
         )
-        exceeded = quota_notify.summary_body(quota_doc(1200), 0, 0, "10:30")
+        mobile = quota_notify.summary_body(
+            quota_doc(500), "Données mobiles", 300, 300, "10:30"
+        )
+        self.assertEqual(
+            mobile.splitlines(),
+            [
+                "Données mobiles : 300 o",
+                "Partage Wi-Fi : 0 o",
+                "Quota : 50 % · reste 500 o",
+                "Dernier relevé : 10:30",
+            ],
+        )
+        for label in ("SSID masqué", "Hors Wi-Fi"):
+            lines = quota_notify.summary_body(quota_doc(500), label, 40, 300, "10:30").splitlines()
+            self.assertEqual(lines[0], f"{label} : 40 o")
+            self.assertEqual(lines[1], "Mobile : 300 o")
+        exceeded = quota_notify.summary_body(quota_doc(1200), "Hors Wi-Fi", 0, 0, "10:30")
         self.assertIn("Quota dépassé : 120 %", exceeded)
         unavailable = quota_notify.summary_body(
-            quota_doc(500), 0, 0, "10:30", 0, shared_error="mesure indisponible"
+            quota_doc(500), "Hors Wi-Fi", 0, 0, "10:30", 0, shared_error="mesure indisponible"
         )
         self.assertEqual(unavailable.splitlines()[2], "Partage Wi-Fi : indisponible")
 

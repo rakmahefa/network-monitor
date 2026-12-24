@@ -181,7 +181,13 @@ interface, les octets restants après déduction des applications sont ajoutés
 sous `Non attribué`.
 
 Les libellés réservés ne sont jamais proposés comme SSID dans le filtre de
-l'Aperçu (`wifi_ssid_labels`).
+l'Aperçu (`wifi_ssid_labels`). Par défaut (`autoNetwork = true`), le collecteur
+résout la sélection à chaque snapshot : SSID Wi‑Fi actif présent dans
+`wifi_ssid_labels` → filtre SSID ; sinon interface Wi‑Fi matérielle si connue ;
+sinon interface mobile active ; sinon interface de la route par défaut si elle
+est dans `ifaces` ; sinon première interface connue. Un choix explicite
+désactive l'automatique ; « Toutes les interfaces » reste un choix explicite
+distinct.
 
 ### Historique par heure et par jour
 
@@ -241,12 +247,14 @@ l'écran système des informations de l'application
 n'autorise aucun force-stop par une application tierce et l'action ne le
 promet pas. Sans attribution, aucune action n'est ajoutée.
 
-Le résumé « Données utilisées aujourd'hui » comporte une ligne par métrique
-(`Mobile`, `Wi-Fi`, `Partage Wi-Fi`, `Quota`, `Dernier relevé`) ; Android met
-la première ligne dans `setContentText` et les cinq dans `BigTextStyle`. Tous
-les canaux et libellés d'application portent la marque « Network Monitor »
-(`ic_stat_monitor`). Sur bureau, la marque `--app-name=Network Monitor` et le
-même format de résumé sont utilisés.
+Le résumé « Données utilisées aujourd'hui » comporte le réseau actif en
+première ligne (SSID, `SSID masqué`, `Données mobiles` ou `Hors Wi‑Fi`, avec
+ses octets du jour hors partage), puis `Mobile :` seulement si le réseau actif
+n'est pas `Données mobiles`, puis `Partage Wi‑Fi`, `Quota` et `Dernier relevé` ;
+Android met la première ligne dans `setContentText` et le corps complet dans
+`BigTextStyle`. Tous les canaux et libellés d'application portent la marque
+« Network Monitor » (`ic_stat_monitor`). Sur bureau, la marque
+`--app-name=Network Monitor` et le même format de résumé sont utilisés.
 
 Limites d'attribution à connaître :
 

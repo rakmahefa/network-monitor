@@ -126,6 +126,7 @@ pub fn snapshot(view: &View) -> Snapshot {
         "day_offset": view.day_offset,
         "iface": view.iface.clone(),
         "ssid": view.ssid.clone(),
+        "auto_network": view.auto_network,
         "apps_period": view.apps_period,
         "selected_bin": view.selected_bin,
         "page": view.page.clone(),

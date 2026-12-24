@@ -917,6 +917,8 @@ fn App() -> Element {
     let view_prev = view.clone();
     let view_next = view.clone();
     let view_all = view.clone();
+    let view_auto = view_all.clone();
+    let view_all_ifaces = view_all.clone();
     let iface_display = |name: &str| -> String {
         let base = snapshot
             .iface_labels
@@ -1736,9 +1738,23 @@ fn App() -> Element {
                     }
                     if iface_menu() {
                         div { class: "menu",
+                            button { class: "menuitem", "title": "Suivre le réseau actif (Wi‑Fi, mobile, route par défaut)", onclick: move |_| {
+                                {
+                                    let mut guard = view_auto.lock().unwrap();
+                                    guard.auto_network = true;
+                                    guard.iface = None;
+                                    guard.ssid = None;
+                                }
+                                selected_bin.set(None);
+                                data::refresh_now();
+                                iface_menu.set(false);
+                            },
+                                "Réseau actif (automatique)"
+                            }
                             button { class: "menuitem", "title": "Graphique sur toutes les interfaces", onclick: move |_| {
                                 {
-                                    let mut guard = view_all.lock().unwrap();
+                                    let mut guard = view_all_ifaces.lock().unwrap();
+                                    guard.auto_network = false;
                                     guard.iface = None;
                                     guard.ssid = None;
                                 }
@@ -1756,6 +1772,7 @@ fn App() -> Element {
                                         button { class: "menuitem", "title": "Graphique sur {name}", onclick: move |_| {
                                             {
                                                 let mut guard = view_item.lock().unwrap();
+                                                guard.auto_network = false;
                                                 guard.iface = Some(name.clone());
                                                 guard.ssid = None;
                                             }
@@ -1778,6 +1795,7 @@ fn App() -> Element {
                                             button { class: "menuitem", "title": "Graphique et applications sur {name}", onclick: move |_| {
                                                 {
                                                     let mut guard = view_item.lock().unwrap();
+                                                    guard.auto_network = false;
                                                     guard.iface = None;
                                                     guard.ssid = Some(name.clone());
                                                 }

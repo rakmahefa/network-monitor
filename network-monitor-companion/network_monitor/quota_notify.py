@@ -11,6 +11,7 @@ from datetime import datetime
 
 from . import config as cfg
 from . import contract
+from .ssid_traffic import DONNEES_MOBILES, HORS_WIFI
 from .util import fmt_bytes
 
 STATE_VERSION = 1
@@ -132,19 +133,20 @@ def detail_for(event_type, doc):
     return text
 
 
-def summary_body(doc, mobile_bytes, wifi_bytes, clock, shared_bytes=0, shared_error=""):
+def summary_body(doc, active_network, active_bytes, mobile_bytes, clock, shared_bytes=0, shared_error=""):
+    """Corps du résumé : réseau actif en tête, puis « Mobile : » s'il est distinct."""
     doc = doc or {}
+    active_label = str(active_network or "").strip() or HORS_WIFI
+    active = max(int(active_bytes or 0), 0)
     mobile = max(int(mobile_bytes or 0), 0)
-    wifi = max(int(wifi_bytes or 0), 0)
     shared = max(int(shared_bytes or 0), 0)
     shared_label = (
         "indisponible" if str(shared_error or "").strip() else fmt_bytes(shared)
     )
-    lines = [
-        f"Mobile : {fmt_bytes(mobile)}",
-        f"Wi-Fi : {fmt_bytes(wifi)}",
-        f"Partage Wi-Fi : {shared_label}",
-    ]
+    lines = [f"{active_label} : {fmt_bytes(active)}"]
+    if active_label != DONNEES_MOBILES:
+        lines.append(f"Mobile : {fmt_bytes(mobile)}")
+    lines.append(f"Partage Wi-Fi : {shared_label}")
     enabled = bool(doc.get("enabled", False))
     error = str(doc.get("error") or "").strip()
     limit, consumed, over, percent = _fields(doc)

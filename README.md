@@ -18,7 +18,10 @@ Cinq destinations :
   jour), ligne de statistiques à cinq cellules sur une seule ligne (Téléch.,
   Envoyé, anneau Volume, Partage Wi-Fi du jour, Trafic temps réel), colonnes
   ↓ / ↑, débit TCP actuel en Ko/s à droite de chaque application, filtre par
-  SSID partageant la même période et son détail par application ;
+  SSID partageant la même période et son détail par application. Le sélecteur
+  de réseau suit par défaut le réseau actif (SSID Wi‑Fi lisible, sinon interface
+  mobile, sinon route par défaut) ; « Réseau actif (automatique) » réactive ce
+  suivi et « Toutes les interfaces » reste un choix explicite distinct ;
 - **Applications** — liste sur Aujourd'hui, Semaine en cours ou Mois en cours
   et détail par application ;
 - **Appareils** — nom, IP, MAC, interface, état, SSID observé et recherche ;
@@ -269,12 +272,14 @@ sur Android, les alertes de quota gardent la couleur jaune/rouge via
 `Network Monitor` (`--app-name=Network Monitor`), comme le canal et l'icône
 Android.
 
-Le résumé « Données utilisées aujourd'hui » est multiligne, une ligne par
-métrique dans cet ordre stable :
+Le résumé « Données utilisées aujourd'hui » est multiligne et commence par le
+réseau actif avec les octets du jour de ce réseau (hors partage) : SSID Wi‑Fi
+lisible, sinon `SSID masqué`, `Données mobiles` ou `Hors Wi‑Fi`. La ligne
+`Mobile :` n'est conservée que si le réseau actif n'est pas `Données mobiles` :
 
 ```text
+Maison 5G : 701,2 Mo
 Mobile : 11,2 Mo
-Wi-Fi : 701,2 Mo
 Partage Wi-Fi : 0 o
 Quota : 42 % · reste 292,1 Mo
 Dernier relevé : 08:32
@@ -282,9 +287,9 @@ Dernier relevé : 08:32
 
 `Partage Wi-Fi` affiche `indisponible` quand `sharing.json` porte un `error`
 non vide, jamais un `0 o` ambigu. Android met `setContentText` sur la première
-ligne et le corps complet dans `BigTextStyle` (cinq lignes) ; le résumé est
-remplaçable sur bureau (`--print-id` / `--replace-id`) et dans le groupe
-`network-monitor` sur Android (canaux `network-monitor`,
+ligne (le réseau actif) et le corps complet dans `BigTextStyle` (quatre ou cinq
+lignes) ; le résumé est remplaçable sur bureau (`--print-id` / `--replace-id`)
+et dans le groupe `network-monitor` sur Android (canaux `network-monitor`,
 `network-monitor-quota` et `network-monitor-status`), mis à jour au plus
 toutes les 60 s. Quand le suivi continu Android est actif, ce résumé devient la
 notification `ongoing` du service de premier plan ; le désactiver arrête le

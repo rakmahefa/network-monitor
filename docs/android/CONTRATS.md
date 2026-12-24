@@ -277,26 +277,54 @@ l'application avec l'extra `open=quota` (page « Volume de données »).
 
 #### Résumé du jour
 
-Titre `Données utilisées aujourd'hui`, corps multiligne avec une ligne par
-métrique dans cet ordre stable :
+Titre `Données utilisées aujourd'hui`, corps multiligne avec le réseau actif
+en première ligne puis les autres métriques dans cet ordre stable :
 
 ```text
+{libellé du réseau actif} : {octets}
 Mobile : {octets}
-Wi-Fi : {octets}
 Partage Wi-Fi : {octets ou "indisponible"}
 Quota : {pourcentage} % · reste {octets} | dépassé {pourcentage} % [· +{octets}] | désactivé | calcul indisponible
 Dernier relevé : HH:MM
 ```
 
-`Partage Wi-Fi : indisponible` est affiché dès que `error` de `sharing.json`
-est non vide. Android met la première ligne (`Mobile : ...`) dans
-`setContentText` et les cinq lignes dans `BigTextStyle` ; la notification est
+Le libellé du réseau actif est le SSID Wi‑Fi lisible, sinon `SSID masqué`,
+`Données mobiles` (réseau mobile actif) ou `Hors Wi‑Fi` (Ethernet, autre ou
+aucun réseau actif). Les octets affichés sont ceux du jour attribués à ce
+libellé dans `traffic.json`, hors interfaces de partage Wi‑Fi actives. La ligne
+`Mobile :` est omise quand le réseau actif est `Données mobiles` (total déjà
+affiché). `Partage Wi‑Fi : indisponible` est affiché dès que `error` de
+`sharing.json` est non vide. Android met la première ligne (réseau actif) dans
+`setContentText` et toutes les lignes dans `BigTextStyle` ; la notification est
 `setGroupSummary(true)`, `setOnlyAlertOnce(true)`, non auto-annulable. Sur
 bureau, `quota_notify.summary_body` produit exactement les mêmes lignes et le
 corps est passé à `notify-send --app-name=Network Monitor --expire-time=0`
 (remplaçable via `--print-id` / `--replace-id`). Quand le service de suivi
 continu tourne, le résumé `1000` est `ongoing` (`setOngoing(true)`), mis à jour
 à chaque tick de 60 s ; il est annulé à l'arrêt du service.
+
+Vue transmise au collecteur Android (`view_json`) :
+
+```json
+{
+  "day_offset": 0,
+  "iface": null,
+  "ssid": null,
+  "auto_network": true,
+  "apps_period": 1,
+  "selected_bin": null,
+  "page": ""
+}
+```
+
+`auto_network` absent vaut `true`. En mode automatique, `iface` et `ssid` sont
+ignorés et la sélection est résolue à chaque collecte : SSID Wi‑Fi actif présent
+dans `wifi_ssid_labels` → filtre SSID ; sinon interface Wi‑Fi matérielle si
+connue ; sinon interface mobile active ; sinon interface de la route par défaut
+si elle est connue ; sinon première interface connue ; aucune sélection si
+aucune interface réelle. Tout choix explicite (`iface`, `ssid` ou « Toutes les
+interfaces ») passe `auto_network` à `false` et conserve le comportement
+manuel.
 
 Seuils fixes : avertissement à 90 %, dépassement à 100 %. Une seule alerte de
 chaque type par période (`period + start + end`), un saut direct au-delà de

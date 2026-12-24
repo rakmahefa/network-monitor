@@ -22,6 +22,30 @@ ADDRESS_SECONDS = 60.0
 ADDRESS_RETRY_SECONDS = 5.0
 
 
+def active_network_label(ssid="", ssid_interface="", gateway_iface="", wireless=()):
+    """Libellé du réseau actif : SSID, SSID masqué, Données mobiles ou Hors Wi-Fi.
+
+    Un SSID n'est retenu que si son interface correspond à la route par défaut
+    (ou si la route est inconnue). Une interface Wi-Fi de route sans SSID
+    lisible devient « SSID masqué ».
+    """
+    name = str(ssid or "").strip()
+    interface = str(ssid_interface or "").strip()
+    route = str(gateway_iface or "").strip()
+    wireless_names = {str(item) for item in (wireless or ()) if str(item)}
+    if name and (not route or not interface or route == interface):
+        return name
+    if route:
+        if route in wireless_names:
+            return ssid_traffic.SSID_MASQUE
+        if ssid_traffic.is_mobile_name(route):
+            return ssid_traffic.DONNEES_MOBILES
+        return ssid_traffic.HORS_WIFI
+    if name:
+        return name
+    return ssid_traffic.HORS_WIFI
+
+
 def app_cells_by_interface(
     apps, ssid="", ssid_interface="", wireless=(), include_unknown=False, ignore=()
 ):
@@ -477,26 +501,44 @@ class AlertDaemon:
             )
 
     def _today_network_totals(self, today):
-        """Octets du jour par type de réseau depuis `traffic.json`."""
+        """Octets du jour par libellé réseau depuis `traffic.json`."""
         try:
             doc = traffic_store.read()
         except Exception:
-            return 0, 0
+            return {}
         bucket = (doc.get("days") or {}).get(today) or []
         excluded = set(self._sharing_tracker.exclude_interfaces())
-        mobile = 0
-        wifi = 0
+        totals = {}
         for fact in bucket:
             if not isinstance(fact, dict):
                 continue
             if fact.get("iface") in excluded:
                 continue
-            total = int(fact.get("rx") or 0) + int(fact.get("tx") or 0)
-            if fact.get("network") == traffic_store.NET_MOBILE:
-                mobile += total
-            else:
-                wifi += total
-        return mobile, wifi
+            try:
+                total = int(fact.get("rx") or 0) + int(fact.get("tx") or 0)
+            except (TypeError, ValueError):
+                continue
+            if total <= 0:
+                continue
+            network = (
+                str(fact.get("network") or "").strip() or traffic_store.NET_OFF_WIFI
+            )
+            totals[network] = totals.get(network, 0) + total
+        return totals
+
+    def _active_network(self):
+        """Réseau actif déduit du SSID courant et de la route par défaut."""
+        ssid, interface = self._current_ssid()
+        try:
+            _ip, gateway_iface = lan.gateway()
+        except (OSError, subprocess.SubprocessError):
+            gateway_iface = ""
+        return active_network_label(
+            ssid=ssid,
+            ssid_interface=interface,
+            gateway_iface=gateway_iface,
+            wireless=self._wireless,
+        )
 
     def _disable_summary(self):
         """Oublie le résumé courant, invalide un envoi en vol et le ferme."""
@@ -518,12 +560,16 @@ class AlertDaemon:
             return
         now = datetime.now().astimezone()
         today = now.date().isoformat()
-        mobile, wifi = self._today_network_totals(today)
+        active_network = self._active_network()
+        totals = self._today_network_totals(today)
+        active_bytes = totals.get(active_network, 0)
+        mobile = totals.get(traffic_store.NET_MOBILE, 0)
         shared = self._sharing_tracker.today_total(now.date())
         body = quota_notify.summary_body(
             doc,
+            active_network,
+            active_bytes,
             mobile,
-            wifi,
             now.strftime("%H:%M"),
             shared,
             shared_error=self._sharing_tracker.error,
