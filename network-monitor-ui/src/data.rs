@@ -1271,24 +1271,33 @@ fn monthly(data: &Value, only: Option<&str>) -> Vec<Bucket> {
     list.into_iter().map(|(_, b)| b).collect()
 }
 
-fn day_totals(data: &Value, only: Option<&str>) -> (u64, u64, String) {
+/// Totaux du jour `today` lus dans `vnstat --json d`, toutes interfaces.
+///
+/// vnstat n'écrit l'entrée du jour qu'à sa première mise à jour : la dernière
+/// entrée de `traffic.day` peut encore être celle d'hier. Seule l'entrée datée
+/// du jour courant compte ; une journée sans entrée vaut zéro.
+fn day_totals(data: &Value, only: Option<&str>, today: &str) -> (u64, u64) {
     let mut rx = 0;
     let mut tx = 0;
-    let mut label = String::new();
     for (_, iface) in interfaces(data, only) {
         let entries = iface["traffic"]["day"].as_array().cloned().unwrap_or_default();
-        if let Some(today) = entries.last() {
-            rx += today["rx"].as_u64().unwrap_or(0);
-            tx += today["tx"].as_u64().unwrap_or(0);
-            if label.is_empty() {
-                let day = today["date"]["day"].as_u64().unwrap_or(1);
-                let month = today["date"]["month"].as_u64().unwrap_or(1) as usize;
-                let name = MONTHS.get(month.saturating_sub(1)).copied().unwrap_or("");
-                label = format!("{day} {name}");
-            }
+        for entry in entries.iter().filter(|entry| entry_day(entry) == today) {
+            rx += entry["rx"].as_u64().unwrap_or(0);
+            tx += entry["tx"].as_u64().unwrap_or(0);
         }
     }
-    (rx, tx, label)
+    (rx, tx)
+}
+
+/// Jour local `AAAA-MM-JJ` d'une entrée `vnstat --json`.
+fn entry_day(entry: &Value) -> String {
+    let date = &entry["date"];
+    format!(
+        "{:04}-{:02}-{:02}",
+        date["year"].as_i64().unwrap_or(0),
+        date["month"].as_i64().unwrap_or(0),
+        date["day"].as_i64().unwrap_or(0),
+    )
 }
 
 fn primary_interface(day: Option<&Value>) -> String {
@@ -1731,10 +1740,7 @@ fn collect(view: &View) -> Snapshot {
     let period_tx = bins.iter().map(|bin| bin.tx).sum();
 
     let date_label = if offset == 0 {
-        day_data
-            .as_ref()
-            .map(|data| day_totals(data, only.as_deref()).2)
-            .unwrap_or_default()
+        label_from_date(&current_day)
     } else {
         label_from_date(&target)
     };
@@ -1750,11 +1756,11 @@ fn collect(view: &View) -> Snapshot {
     // Total du jour, toutes interfaces : base du calcul du trafic non attribué.
     let day_all = day_data
         .as_ref()
-        .map(|data| day_totals(data, None))
-        .unwrap_or((0, 0, String::new()));
+        .map(|data| day_totals(data, None, &current_day))
+        .unwrap_or((0, 0));
 
     // Totaux écrits par le démon d'alertes, seul collecteur.
-    let today_str = today();
+    let today_str = current_day;
     let totals = read_totals(&today_str);
     let live = read_live();
     let tracking = tracking::read();
@@ -2200,6 +2206,27 @@ mod tests {
         assert_eq!((month[0].rx, month[0].tx), (5, 1));
         assert_eq!(month[15].label, "16");
         assert_eq!((month[15].rx, month[15].tx), (20, 4));
+    }
+
+    /// `vnstat --json d` peut encore exposer l'entrée d'hier juste après
+    /// minuit : le total du jour ne doit jamais reprendre celui de la veille.
+    #[test]
+    fn day_totals_ignores_yesterdays_entry() {
+        let data = json!({"interfaces": [
+            {"name": "eth0", "traffic": {"day": [
+                {"date": {"year": 2026, "month": 12, "day": 22}, "rx": 900, "tx": 90},
+                {"date": {"year": 2026, "month": 12, "day": 23}, "rx": 100, "tx": 10}
+            ]}},
+            {"name": "wlan0", "traffic": {"day": [
+                {"date": {"year": 2026, "month": 12, "day": 22}, "rx": 9000, "tx": 900}
+            ]}}
+        ]});
+        assert_eq!(day_totals(&data, None, "2026-12-23"), (100, 10));
+        // Aucune entrée datée du jour : zéro, pas le total de la veille.
+        assert_eq!(day_totals(&data, None, "2026-12-24"), (0, 0));
+        // Le filtre d'interface reste appliqué.
+        assert_eq!(day_totals(&data, Some("eth0"), "2026-12-23"), (100, 10));
+        assert_eq!(day_totals(&data, Some("wlan0"), "2026-12-23"), (0, 0));
     }
 
     /// `vnstat --json d` couvre 62 jours alors que `--json h` n'en garde que 4 :

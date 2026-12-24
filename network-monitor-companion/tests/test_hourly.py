@@ -198,5 +198,130 @@ class HourlyStoreTests(unittest.TestCase):
             )
 
 
+class VnstatDayTests(unittest.TestCase):
+    """La base du jour ne doit jamais reprendre le total d'un autre jour."""
+
+    def _vnstat(self, payload, today="2026-12-23"):
+        completed = mock.Mock(stdout=json.dumps(payload), returncode=0)
+        with mock.patch("subprocess.run", return_value=completed):
+            return store_mod.vnstat_day(today=today)
+
+    def test_last_entry_of_yesterday_is_not_todays_base(self):
+        payload = {
+            "interfaces": [
+                {
+                    "name": "wlan0",
+                    "traffic": {
+                        "day": [
+                            {"date": {"year": 2026, "month": 12, "day": 22},
+                             "rx": 15000000000, "tx": 900000000}
+                        ]
+                    },
+                }
+            ]
+        }
+        self.assertEqual(self._vnstat(payload), (0, 0))
+
+    def test_only_todays_entries_are_summed(self):
+        payload = {
+            "interfaces": [
+                {
+                    "name": "eth0",
+                    "traffic": {
+                        "day": [
+                            {"date": {"year": 2026, "month": 12, "day": 22},
+                             "rx": 900, "tx": 90},
+                            {"date": {"year": 2026, "month": 12, "day": 23},
+                             "rx": 100, "tx": 10},
+                        ]
+                    },
+                },
+                {
+                    "name": "wlan0",
+                    "traffic": {
+                        "day": [
+                            {"date": {"year": 2026, "month": 12, "day": 22},
+                             "rx": 9000, "tx": 900},
+                            {"date": {"year": 2026, "month": 12, "day": 23},
+                             "rx": 30, "tx": 3},
+                        ]
+                    },
+                },
+            ]
+        }
+        self.assertEqual(self._vnstat(payload), (130, 13))
+
+    def test_entries_without_a_readable_date_are_ignored(self):
+        payload = {
+            "interfaces": [
+                {
+                    "name": "eth0",
+                    "traffic": {
+                        "day": [
+                            {"rx": 500, "tx": 50},
+                            {"date": {"year": "x", "month": 12, "day": 23},
+                             "rx": 700, "tx": 70},
+                            {"date": {"year": 2026, "month": 12, "day": 23},
+                             "rx": 10, "tx": 1},
+                        ]
+                    },
+                }
+            ]
+        }
+        self.assertEqual(self._vnstat(payload), (10, 1))
+
+    def test_defaults_to_the_local_day(self):
+        today = datetime.now().date()
+        yesterday = today - timedelta(days=1)
+        payload = {
+            "interfaces": [
+                {
+                    "name": "eth0",
+                    "traffic": {
+                        "day": [
+                            {"date": {"year": today.year, "month": today.month,
+                                      "day": today.day},
+                             "rx": 42, "tx": 4},
+                            {"date": {"year": yesterday.year, "month": yesterday.month,
+                                      "day": yesterday.day},
+                             "rx": 1000, "tx": 100},
+                        ]
+                    },
+                }
+            ]
+        }
+        completed = mock.Mock(stdout=json.dumps(payload), returncode=0)
+        with mock.patch("subprocess.run", return_value=completed):
+            self.assertEqual(store_mod.vnstat_day(), (42, 4))
+
+    def test_store_base_ignores_yesterdays_vnstat_entry(self):
+        payload = {
+            "interfaces": [
+                {
+                    "name": "wlan0",
+                    "traffic": {
+                        "day": [
+                            {"date": {"year": 2026, "month": 12, "day": 13},
+                             "rx": 15000000000, "tx": 900000000}
+                        ]
+                    },
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            completed = mock.Mock(stdout=json.dumps(payload), returncode=0)
+            with mock.patch("subprocess.run", return_value=completed), mock.patch.object(
+                store_mod, "TOTALS_FILE", base / "app-totals.json"
+            ), mock.patch.object(store_mod, "DAYS_FILE", base / "app-days.json"):
+                store = store_mod.Store(
+                    clock=lambda: datetime(2026, 12, 14, 0, 1),
+                    hours_path=base / "app-hours.json",
+                    ips_path=base / "ip-hours.json",
+                )
+                store.prime_start()
+                self.assertEqual(store.start, (0, 0))
+
+
 if __name__ == "__main__":
     unittest.main()
