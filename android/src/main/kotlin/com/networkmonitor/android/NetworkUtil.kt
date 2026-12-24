@@ -217,10 +217,13 @@ object NetworkUtil {
             lower.startsWith("ap") || lower.startsWith("p2p")
     }
 
+    // Préfixes des interfaces cellulaires, alignés sur `MOBILE_PREFIXES` du compagnon
+    // côté compagnon (modem intégré, USB, PPP).
+    val mobilePrefixes = listOf("wwan", "rmnet", "pdp", "ppp", "ccmni", "seth")
+
     fun isMobileName(name: String): Boolean {
         val lower = name.lowercase()
-        return lower.startsWith("rmnet") || lower.startsWith("ccmni") || lower.startsWith("seth") ||
-            lower.startsWith("wwan") || lower.startsWith("pdp") || lower.startsWith("dummy")
+        return mobilePrefixes.any { lower.startsWith(it) }
     }
 
     fun labelFor(name: String, state: NetworkState): String {

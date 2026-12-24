@@ -24,10 +24,19 @@ class SsidTrafficTests(unittest.TestCase):
             self.assertEqual(
                 ssid_traffic.label_for(name, wireless=()), "Données mobiles", name
             )
-        for name in ("eth0", "wlan0", "lo", ""):
+        for name in ("eth0", "wlan0", "lo", "", "dummy0"):
             self.assertNotEqual(
                 ssid_traffic.label_for(name, wireless=()), "Données mobiles", name
             )
+
+    def test_mobile_prefixes_match_android_reference(self):
+        # Même liste que `NetworkUtil.mobilePrefixes` (NetworkUtilTest.kt).
+        self.assertEqual(
+            ssid_traffic.MOBILE_PREFIXES,
+            ("wwan", "rmnet", "pdp", "ppp", "ccmni", "seth"),
+        )
+        self.assertTrue(ssid_traffic.is_mobile_name("ppp0"))
+        self.assertFalse(ssid_traffic.is_mobile_name("dummy0"))
 
     def test_mobile_bytes_are_not_folded_into_off_wifi(self):
         tracker = ssid_traffic.SsidTracker(path=self.path, save_seconds=0.0)
