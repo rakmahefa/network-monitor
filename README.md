@@ -221,6 +221,7 @@ ensuite le service avec `systemctl --user restart`.
 | `alerts.cooldown_s` | `300` | délai minimal entre deux alertes |
 | `alerts.notify_new_apps` | `true` | alerter sur une nouvelle application |
 | `alerts.quota_reminder` | `true` | rappel quotidien tant que le quota est dépassé |
+| `alerts.summary_notification` | `true` | résumé persistant « Données utilisées aujourd'hui » sur bureau (voir ci-dessous) |
 | `alerts.continuous` | `false` | suivi continu Android (service de premier plan, relance au boot si le constructeur le permet) |
 | `alerts.min_app_bytes` | `4096` | trafic minimal pour suivre une application |
 | `alerts.ignore_interfaces` | `["lo"]` | interfaces ignorées : compteurs et octets par application |
@@ -288,6 +289,12 @@ remplaçable sur bureau (`--print-id` / `--replace-id`) et dans le groupe
 toutes les 60 s. Quand le suivi continu Android est actif, ce résumé devient la
 notification `ongoing` du service de premier plan ; le désactiver arrête le
 service et retire la notification.
+
+Sur bureau, le réglage `alerts.summary_notification` (défaut `true`,
+indépendant de `alerts.enabled`) contrôle ce résumé. Décoché, `alertd` n'envoie
+plus de nouvelle notification et ferme celle déjà affichée via
+`CloseNotification` (meilleur effort selon le serveur de notifications) ; le
+réglage est ignoré sur Android, où le résumé appartient au suivi continu.
 
 ### Alertes de pic de trafic
 

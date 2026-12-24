@@ -142,34 +142,45 @@ def _forget_alert_id(notification_id):
             pass
 
 
+def close_notification(notification_id):
+    """Ferme une notification de bureau par son identifiant (meilleur effort)."""
+    try:
+        notification_id = int(notification_id or 0)
+    except (TypeError, ValueError):
+        return
+    if notification_id <= 0:
+        return
+    try:
+        subprocess.run(
+            [
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.Notifications",
+                "--object-path",
+                "/org/freedesktop/Notifications",
+                "--method",
+                "org.freedesktop.Notifications.CloseNotification",
+                str(notification_id),
+            ],
+            check=False,
+            timeout=2,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=notification_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def clear_quota_notifications():
     """Ferme les notifications de quota encore affichées (meilleur effort)."""
     with _quota_alert_ids_lock:
         ids = list(_quota_alert_ids)
         _quota_alert_ids.clear()
     for notification_id in ids:
-        try:
-            subprocess.run(
-                [
-                    "gdbus",
-                    "call",
-                    "--session",
-                    "--dest",
-                    "org.freedesktop.Notifications",
-                    "--object-path",
-                    "/org/freedesktop/Notifications",
-                    "--method",
-                    "org.freedesktop.Notifications.CloseNotification",
-                    str(notification_id),
-                ],
-                check=False,
-                timeout=2,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=notification_env(),
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
+        close_notification(notification_id)
 
 
 def _send_notification(summary, body, icon, urgency, action=None, action_key="gerer", on_action=None):
@@ -360,6 +371,7 @@ class AlertDaemon:
         self.debug = debug
         self._quota_state = quota_notify.load_state()
         self._quota_state_lock = threading.Lock()
+        self._summary_generation = 0
         self._writer = writer.Writer()
         self._sharing_tracker = sharing.SharingTracker(writer=self._writer)
         self._publish_prefs()
@@ -486,7 +498,24 @@ class AlertDaemon:
                 wifi += total
         return mobile, wifi
 
+    def _disable_summary(self):
+        """Oublie le résumé courant, invalide un envoi en vol et le ferme."""
+        with self._quota_state_lock:
+            self._summary_generation = getattr(self, "_summary_generation", 0) + 1
+            previous = int(self._quota_state.get("summary_id") or 0)
+            if previous > 0:
+                self._quota_state["summary_id"] = 0
+                try:
+                    quota_notify.save_state(self._quota_state)
+                except OSError:
+                    pass
+        if previous > 0:
+            close_notification(previous)
+
     def _update_summary(self, doc):
+        if not self.alerts.get("summary_notification", True):
+            self._disable_summary()
+            return
         now = datetime.now().astimezone()
         today = now.date().isoformat()
         mobile, wifi = self._today_network_totals(today)
@@ -502,15 +531,22 @@ class AlertDaemon:
         if self.dry_run:
             print(f"[notification] {quota_notify.SUMMARY_TITLE} — {body}", flush=True)
             return
+        with self._quota_state_lock:
+            generation = getattr(self, "_summary_generation", 0)
         threading.Thread(
             target=self._send_summary,
-            args=(body,),
+            args=(body, generation),
             daemon=True,
             name="notify-summary",
         ).start()
 
-    def _send_summary(self, body):
+    def _send_summary(self, body, generation=None):
         with self._quota_state_lock:
+            current_generation = getattr(self, "_summary_generation", 0)
+            if generation is None:
+                generation = current_generation
+            if generation != current_generation:
+                return
             previous = int(self._quota_state.get("summary_id") or 0)
         command = [
             "notify-send",
@@ -557,13 +593,20 @@ class AlertDaemon:
                 break
         if new_id <= 0:
             return
+        stale = False
         with self._quota_state_lock:
-            if new_id != int(self._quota_state.get("summary_id") or 0):
+            if generation != getattr(self, "_summary_generation", 0):
+                # Le réglage a été coupé pendant l'envoi : ne pas garder une
+                # notification orpheline ni écraser l'état remis à zéro.
+                stale = True
+            elif new_id != int(self._quota_state.get("summary_id") or 0):
                 self._quota_state["summary_id"] = new_id
                 try:
                     quota_notify.save_state(self._quota_state)
                 except OSError:
                     pass
+        if stale:
+            close_notification(new_id)
 
     # --- collecte -----------------------------------------------------
     def _interface_for_local(self, address):

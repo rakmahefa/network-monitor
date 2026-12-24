@@ -75,6 +75,7 @@ Valeurs par défaut, fusion récursive avec le fichier existant :
     "cooldown_s": 300,
     "notify_new_apps": true,
     "quota_reminder": true,
+    "summary_notification": true,
     "continuous": false,
     "min_app_bytes": 4096,
     "ignore_interfaces": ["lo"]
@@ -121,8 +122,11 @@ Messages :
 ```
 
 `spike_mb_per_s` est arrondi à deux décimales. `enabled`,
-`notify_new_apps`, `quota_reminder` et `continuous` sont des booléens ;
-`quota_reminder` absent vaut `true`, `continuous` absent vaut `false`.
+`notify_new_apps`, `quota_reminder`, `summary_notification` et `continuous`
+sont des booléens ; `quota_reminder` et `summary_notification` absents valent
+`true`, `continuous` absent vaut `false`. `summary_notification` est un réglage
+de bureau : Android ne l'affiche pas et son résumé reste porté par
+`continuous`.
 
 ### Résultat de `alerts --save`
 

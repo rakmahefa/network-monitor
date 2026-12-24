@@ -43,6 +43,38 @@ class AlertSettingsTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(clean["cooldown_s"], 300)
         self.assertEqual(clean["spike_mb_per_s"], 2.5)
+        self.assertTrue(clean["summary_notification"])
+
+    def test_summary_notification_is_a_bool_defaulting_to_true(self):
+        base = {
+            "enabled": True,
+            "spike_mb_per_s": 3.0,
+            "spike_samples": 2,
+            "cooldown_s": 300,
+            "notify_new_apps": True,
+            "min_app_bytes": 4096,
+        }
+        clean, errors = actions.validate(base)
+        self.assertEqual(errors, [])
+        self.assertTrue(clean["summary_notification"])
+        clean, errors = actions.validate({**base, "summary_notification": False})
+        self.assertEqual(errors, [])
+        self.assertFalse(clean["summary_notification"])
+        with tempfile.TemporaryDirectory() as tmp:
+            config_file = Path(tmp) / "config.json"
+            with mock.patch.object(cfg, "CONFIG_DIR", Path(tmp)), \
+                    mock.patch.object(cfg, "CONFIG_FILE", config_file):
+                config = cfg.load_config()
+                config["alerts"]["summary_notification"] = False
+                cfg.save_config(config)
+                state = actions.read_state()
+            self.assertFalse(state["alerts"]["summary_notification"])
+            self.assertEqual(
+                json.loads(config_file.read_text(encoding="utf-8"))["alerts"][
+                    "summary_notification"
+                ],
+                False,
+            )
 
     def test_save_writes_atomic_config_and_reports_restart_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -75,10 +107,11 @@ class AlertSettingsTests(unittest.TestCase):
                     mock.patch.object(cfg, "CONFIG_FILE", config_file):
                 config = cfg.load_config()
                 config["alerts"]["enabled"] = False
-                config["tracking"]["excluded_apps"].append("steam")
                 self.assertTrue(cfg.DEFAULTS["alerts"]["enabled"])
+                config["tracking"]["excluded_apps"].append("steam")
                 self.assertEqual(cfg.DEFAULTS["tracking"]["excluded_apps"], [])
                 self.assertTrue(cfg.load_config()["alerts"]["enabled"])
+                self.assertTrue(cfg.DEFAULTS["alerts"]["summary_notification"])
 
     def test_clear_events_replaces_the_journal(self):
         with tempfile.TemporaryDirectory() as tmp:

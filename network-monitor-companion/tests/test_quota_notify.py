@@ -360,6 +360,58 @@ class AlertDaemonQuotaTests(unittest.TestCase):
             state = json.loads((base / "notify-state.json").read_text())
             self.assertEqual(state["summary_id"], 42)
 
+    def _summary_daemon(self, summary_id, enabled):
+        daemon = alertd.AlertDaemon.__new__(alertd.AlertDaemon)
+        daemon._quota_state_lock = threading.Lock()
+        daemon._quota_state = {"summary_id": summary_id}
+        daemon._summary_generation = 0
+        daemon.alerts = {"summary_notification": enabled}
+        return daemon
+
+    def test_disabled_summary_closes_existing_notification_and_clears_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._summary_daemon(7, False)
+            with (
+                mock.patch.object(cfg, "STATE_DIR", Path(tmp)),
+                mock.patch.object(alertd, "close_notification") as close,
+                mock.patch.object(threading, "Thread") as thread,
+            ):
+                daemon._update_summary({})
+            close.assert_called_once_with(7)
+            thread.assert_not_called()
+            self.assertEqual(daemon._quota_state["summary_id"], 0)
+            saved = json.loads((Path(tmp) / "notify-state.json").read_text())
+            self.assertEqual(saved["summary_id"], 0)
+
+    def test_in_flight_summary_is_closed_when_setting_turns_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            daemon = self._summary_daemon(0, True)
+            started = threading.Event()
+            release = threading.Event()
+
+            def fake_run(*_args, **_kwargs):
+                started.set()
+                release.wait(2)
+                return mock.Mock(returncode=0, stdout="42\n", stderr="")
+
+            with (
+                mock.patch.object(cfg, "STATE_DIR", Path(tmp)),
+                mock.patch.object(alertd.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(alertd, "close_notification") as close,
+            ):
+                sender = threading.Thread(
+                    target=daemon._send_summary,
+                    args=("ligne", daemon._summary_generation),
+                )
+                sender.start()
+                self.assertTrue(started.wait(2))
+                daemon._disable_summary()
+                release.set()
+                sender.join(2)
+            close.assert_called_once_with(42)
+            self.assertEqual(daemon._quota_state["summary_id"], 0)
+            self.assertFalse((Path(tmp) / "notify-state.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

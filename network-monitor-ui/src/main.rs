@@ -2642,6 +2642,13 @@ fn App() -> Element {
                             onclick: move |_| { let mut form = alert_form(); form.quota_reminder = !form.quota_reminder; alert_form.set(form); },
                             if alert_form().quota_reminder { "Rappel quotidien : oui" } else { "Rappel quotidien : non" }
                         }
+                        if !cfg!(target_os = "android") {
+                            button { class: if alert_form().summary_notification { "chip on" } else { "chip" },
+                                "title": "Afficher la notification de bureau « Données utilisées aujourd'hui », mise à jour chaque minute ; la désactiver retire aussi celle déjà affichée",
+                                onclick: move |_| { let mut form = alert_form(); form.summary_notification = !form.summary_notification; alert_form.set(form); },
+                                if alert_form().summary_notification { "Résumé persistant : oui" } else { "Résumé persistant : non" }
+                            }
+                        }
                         if cfg!(target_os = "android") {
                             button { class: if alert_form().continuous { "chip on" } else { "chip" },
                                 "title": "Démarrer le suivi continu en arrière-plan (service de premier plan et notification permanente)",
