@@ -1525,11 +1525,11 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val week = weekForDay(today, filteredDayTotals)
         val monthDays = monthDaysFor(today, filteredDayTotals)
 
-        val months = buildMonths(trafficStore, only, filteredOverrides)
+        val months = buildMonths(trafficStore, only, today, filteredOverrides)
         val globalMonths = if (only == null) {
             months
         } else {
-            buildMonths(trafficStore, null, allOverrides)
+            buildMonths(trafficStore, null, today, allOverrides)
         }
         val total12m = globalMonths.sumOf { it.rx + it.tx }
 
@@ -1634,6 +1634,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             .put("week", bucketsJson(week))
             .put("month_days", bucketsJson(monthDays))
             .put("months", bucketsJson(months))
+            .put("months_retention_days", TrafficStore.KEEP_DAYS.toLong())
             .put("period_rx", periodRx)
             .put("period_tx", periodTx)
             .put("apps", appsJson(apps))
@@ -2146,6 +2147,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     private fun buildMonths(
         store: TrafficStore,
         only: String?,
+        today: String,
         dayOverrides: Map<String, Pair<Long, Long>> = emptyMap(),
     ): List<Bucket> {
         val byDay = TreeMap<String, Pair<Long, Long>>()
@@ -2164,18 +2166,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             if (day.length < 7) continue
             byDay[day] = value
         }
-        val merged = TreeMap<String, Pair<Long, Long>>()
-        for ((day, value) in byDay) {
-            val monthKey = day.substring(0, 7)
-            val previous = merged[monthKey] ?: Pair(0L, 0L)
-            merged[monthKey] = Pair(previous.first + value.first, previous.second + value.second)
-        }
-        val list = merged.entries.map { (key, value) ->
-            val month = key.substring(5, 7).toIntOrNull() ?: 1
-            val name = CalendarUtil.MONTHS.getOrElse(month - 1) { "" }.take(4)
-            Bucket(name, value.first, value.second)
-        }
-        return if (list.size > 12) list.takeLast(12) else list
+        return MonthHistory.buckets(byDay, today)
     }
 
     private fun readIpDay(day: String): JSONArray {

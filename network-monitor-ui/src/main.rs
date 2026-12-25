@@ -1199,6 +1199,16 @@ fn App() -> Element {
     } else {
         snapshot.ifaces.join(", ")
     };
+    let months_label = data::months_label(snapshot.months.len());
+    let months_retention_tip = if snapshot.months_retention_days > 0 && snapshot.months.len() < 12 {
+        format!(
+            "Rétention locale de {} jours : l'historique mensuel ne peut pas couvrir 12 mois, seuls {} sont mesurés.",
+            snapshot.months_retention_days,
+            snapshot.months.len()
+        )
+    } else {
+        "Somme des mois mesurés et listés plus bas.".to_string()
+    };
 
     rsx! {
         style { dangerous_inner_html: CSS }
@@ -2546,7 +2556,10 @@ fn App() -> Element {
                             }
                         }
                         div { class: "sumcell",
-                            span { class: "sumlabel", "12 derniers mois" }
+                            span { class: "sumlabel",
+                                "{months_label}"
+                                Info { tip: months_retention_tip.clone() }
+                            }
                             span { class: "sumval", "{fmt_bytes(snapshot.total_12m)}" }
                         }
                     }
@@ -2600,6 +2613,11 @@ fn App() -> Element {
                         }
                     }
                     div { class: "secthead", "Mois" }
+                    if snapshot.months_retention_days > 0 && snapshot.months.len() < 12 {
+                        div { class: "ssidline",
+                            "Rétention locale : {snapshot.months_retention_days} jours — historique mensuel partiel ({snapshot.months.len()} mois sur 12)."
+                        }
+                    }
                     if snapshot.months.is_empty() {
                         div { class: "empty", "Aucun historique mensuel." }
                     }
