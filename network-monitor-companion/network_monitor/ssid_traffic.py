@@ -25,8 +25,8 @@ SSID_KIND = "ssid-traffic"
 HORS_WIFI = "Hors Wi-Fi"
 SSID_MASQUE = "SSID masqué"
 DONNEES_MOBILES = "Données mobiles"
-# Préfixes des interfaces cellulaires, alignés sur `NetworkUtil.isMobileName`
-# côté Android (modem intégré, USB, PPP).
+# Préfixes des interfaces cellulaires, alignés sur `NetworkUtil.mobilePrefixes`
+# côté Android (même liste, même ordre) : modem intégré, USB, PPP.
 MOBILE_PREFIXES = ("wwan", "rmnet", "pdp", "ppp", "ccmni", "seth")
 KEEP_DAYS = 30
 SSID_SAVE_SECONDS = 30.0
