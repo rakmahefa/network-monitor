@@ -1,8 +1,11 @@
 import json
+import os
+import stat
 import tempfile
 import unittest
 from datetime import date, datetime
 from pathlib import Path
+from unittest import mock
 
 from network_monitor import contract, traffic_store
 
@@ -151,6 +154,36 @@ class TrafficStoreContractTests(unittest.TestCase):
         indented = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
         self.assertLess(len(raw), len(indented))
         self.assertEqual(traffic_store.read(self.path), doc)
+
+
+    def test_atomic_write_fsyncs_the_parent_directory(self):
+        synced = []
+        real_fsync = os.fsync
+
+        def record(fd):
+            info = os.fstat(fd)
+            synced.append(stat.S_ISDIR(info.st_mode))
+            real_fsync(fd)
+
+        with mock.patch.object(contract.os, "fsync", side_effect=record):
+            contract.atomic_write(self.path, {"version": 1, "value": "état"})
+            contract.atomic_write_text(self.path, "texte\n")
+
+        # Un fsync pour le fichier temporaire, un pour le répertoire, par écriture.
+        self.assertEqual(synced, [False, True, False, True])
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "texte\n")
+        self.assertFalse(self.path.with_name(self.path.name + ".tmp").exists())
+
+    def test_atomic_write_tolerates_directory_fsync_failures(self):
+        def refuse(path, flags):
+            raise OSError("système de fichiers sans fsync de répertoire")
+
+        with mock.patch.object(contract.os, "open", side_effect=refuse):
+            contract.atomic_write(self.path, {"version": 1, "value": "état"})
+
+        self.assertEqual(
+            json.loads(self.path.read_text(encoding="utf-8")), {"version": 1, "value": "état"}
+        )
 
 
 class TrafficTrackerTests(unittest.TestCase):
