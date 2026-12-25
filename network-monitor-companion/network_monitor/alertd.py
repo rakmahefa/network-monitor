@@ -398,6 +398,15 @@ class AlertDaemon:
         self._summary_generation = 0
         self._writer = writer.Writer()
         self._sharing_tracker = sharing.SharingTracker(writer=self._writer)
+        # Lu dès le démarrage : les premières applications ne sont pas
+        # classées « Hors Wi-Fi » avant le premier tick, et le résumé publié
+        # par `_publish_prefs()` connaît déjà le réseau actif.
+        self._ssid = lan.current_ssid()
+        self._ssid_at = time.monotonic()
+        self._wireless = lan.wireless_interfaces()
+        self._address_interfaces = lan.interface_addresses()
+        self._address_at = time.monotonic()
+        self._address_retry_at = 0.0
         self._publish_prefs()
         self.sampler = RateSampler(self.alerts.get("ignore_interfaces", ["lo"]))
         self._pending = {}
@@ -409,14 +418,6 @@ class AlertDaemon:
         self._started = time.monotonic()
         self._last_spike = 0.0
         self._above_samples = 0
-        # Lu dès le démarrage : les premières applications ne sont pas
-        # classées « Hors Wi-Fi » avant le premier tick.
-        self._ssid = lan.current_ssid()
-        self._ssid_at = time.monotonic()
-        self._wireless = lan.wireless_interfaces()
-        self._address_interfaces = lan.interface_addresses()
-        self._address_at = time.monotonic()
-        self._address_retry_at = 0.0
         self._ssid_recorder = live.SsidRecorder()
         self._ssid_tracker = ssid_traffic.SsidTracker()
         # Octets par application en attente de la prochaine fenêtre du démon.

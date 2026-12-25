@@ -142,6 +142,70 @@ class ActiveNetworkLabelTests(unittest.TestCase):
         self.assertEqual(label("", "", "", []), "Hors Wi-Fi")
 
 
+class StartupSummaryTests(unittest.TestCase):
+    def test_startup_publishes_summary_with_ssid_state_initialized(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            config = {
+                "alerts": {
+                    "enabled": True,
+                    "summary_notification": True,
+                    "notify_new_apps": True,
+                    "quota_reminder": True,
+                    "ignore_interfaces": ["lo"],
+                },
+                "devices": {"refresh_s": 30},
+                "tracking": {"excluded_apps": []},
+                "quota": {
+                    "enabled": False,
+                    "bytes": 0,
+                    "period": "month",
+                    "start": "",
+                    "end": "",
+                    "interface": "",
+                },
+            }
+            with (
+                mock.patch.object(alertd, "Store", return_value=_RecordingStore()),
+                mock.patch.object(alertd.prefs, "publish_tracking"),
+                mock.patch.object(alertd.prefs, "publish_quota", return_value={}),
+                mock.patch.object(
+                    alertd.lan, "current_ssid", return_value=("MANOA_5G", "wlp0s20f3")
+                ),
+                mock.patch.object(
+                    alertd.lan, "wireless_interfaces", return_value=["wlp0s20f3"]
+                ),
+                mock.patch.object(alertd.lan, "interface_addresses", return_value={}),
+                mock.patch.object(
+                    alertd.lan, "gateway", return_value=(None, "wlp0s20f3")
+                ),
+                mock.patch.object(
+                    alertd.traffic_store, "read", side_effect=OSError("absent")
+                ),
+                mock.patch.object(alertd.cfg, "CONFIG_FILE", base / "config.json"),
+                mock.patch.object(alertd.cfg, "EVENTS_FILE", base / "events.jsonl"),
+                mock.patch.object(alertd.cfg, "STATE_DIR", base),
+                mock.patch.object(alertd.cfg, "load_config", return_value=config),
+                mock.patch.object(alertd.cfg, "load_known_apps", return_value={}),
+                mock.patch.object(alertd.threading, "Thread") as thread,
+            ):
+                daemon = alertd.AlertDaemon(dry_run=False)
+                try:
+                    self.assertEqual(daemon._ssid, ("MANOA_5G", "wlp0s20f3"))
+                    self.assertEqual(daemon._wireless, ["wlp0s20f3"])
+                    summary_calls = [
+                        call
+                        for call in thread.call_args_list
+                        if call.kwargs.get("name") == "notify-summary"
+                    ]
+                    self.assertEqual(len(summary_calls), 1)
+                    self.assertIn(
+                        "MANOA_5G : 0 o", summary_calls[0].kwargs["args"][0]
+                    )
+                    thread.return_value.start.assert_called()
+                finally:
+                    daemon._writer.close()
+
 
 class SpikeAlertTests(unittest.TestCase):
     def daemon(self, temp):
