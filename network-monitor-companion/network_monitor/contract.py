@@ -33,6 +33,30 @@ class ContractError(ValueError):
     """Document absent, illisible ou d'une version inconnue."""
 
 
+def _replace_and_sync(tmp, path):
+    """Remplace `path` par `tmp` et rend le renommage durable (au mieux).
+
+    Sans `fsync` du répertoire parent, l'entrée de répertoire créée par
+    `os.replace` peut rester dans le cache après une coupure : le fichier
+    d'état reviendrait à sa version précédente. Sur les systèmes de fichiers
+    qui refusent le `fsync` d'un répertoire, on continue sans bloquer.
+    """
+    os.replace(tmp, path)
+    flags = getattr(os, "O_DIRECTORY", None)
+    if flags is None:
+        return
+    try:
+        dir_fd = os.open(str(Path(path).parent), os.O_RDONLY | flags)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
 def atomic_write(path, doc, compact=False):
     """Écrit un document JSON complet, puis le met en place d'un seul geste.
 
@@ -51,7 +75,7 @@ def atomic_write(path, doc, compact=False):
         handle.write(text)
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    _replace_and_sync(tmp, path)
 
 
 def atomic_write_text(path, text):
@@ -63,7 +87,7 @@ def atomic_write_text(path, text):
         handle.write(text)
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    _replace_and_sync(tmp, path)
 
 
 def read_json(path, kind=None, expected_version=VERSION):
