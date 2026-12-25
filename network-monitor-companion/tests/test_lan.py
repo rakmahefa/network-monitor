@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from network_monitor import lan
 
@@ -51,3 +53,57 @@ class InterfaceAddressTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VirtualInterfaceTests(unittest.TestCase):
+    def _tree(self, temp, names):
+        base = Path(temp) / "net"
+        base.mkdir()
+        for name, markers in names.items():
+            entry = base / name
+            entry.mkdir()
+            for marker in markers:
+                (entry / marker).mkdir() if marker in ("bridge", "wireless") else (
+                    entry / marker
+                ).touch()
+        return base
+
+    def test_bridges_tunnels_and_container_links_are_virtual(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = self._tree(
+                temp,
+                {
+                    "lo": [],
+                    "eth0": ["device", "wireless"],
+                    "docker0": ["bridge"],
+                    "br-1a2b3c": ["bridge"],
+                    "veth9f8e": [],
+                    "wg0": [],
+                    "tun0": ["tun_flags"],
+                    "tailscale0": [],
+                    "ifb0": [],
+                },
+            )
+            self.assertEqual(
+                lan.virtual_interfaces(base),
+                ["br-1a2b3c", "docker0", "ifb0", "tailscale0", "tun0", "veth9f8e", "wg0"],
+            )
+
+    def test_physical_bond_vlan_and_mobile_links_are_kept(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = self._tree(
+                temp,
+                {
+                    "eth0": ["device"],
+                    "wlan0": ["device", "wireless"],
+                    # Pas de lien `device`, mais trafic réel : jamais virtuels.
+                    "bond0": [],
+                    "eth0.100": [],
+                    "ppp0": [],
+                    "wwan0": [],
+                },
+            )
+            self.assertEqual(lan.virtual_interfaces(base), [])
+
+    def test_missing_sysfs_returns_empty(self):
+        self.assertEqual(lan.virtual_interfaces(Path("/nonexistent/sys/class/net")), [])

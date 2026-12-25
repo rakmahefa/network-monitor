@@ -674,8 +674,17 @@ class AlertDaemon:
         return lan.interface_for_address(address, self._address_interfaces)
 
     def _ignored_interfaces(self):
-        """Interfaces ignorées et interfaces du partage Wi-Fi, hors quota."""
-        return set(self.sampler.ignore) | set(self._sharing_tracker.exclude_interfaces())
+        """Interfaces ignorées, partage Wi-Fi et interfaces virtuelles, hors quota.
+
+        Les ponts de conteneurs et les tunnels recopient des octets déjà
+        comptés sur le lien physique : ils ne doivent entrer ni dans
+        `traffic.json`, ni dans `ssid.json`, ni dans `app-totals.json`.
+        """
+        return (
+            set(self.sampler.ignore)
+            | set(self._sharing_tracker.exclude_interfaces())
+            | set(lan.virtual_interfaces())
+        )
 
     def on_window(
         self,
@@ -802,7 +811,7 @@ class AlertDaemon:
         rx, tx, dt = self.sampler.sample()
         ssid, ssid_interface = self._current_ssid()
         self._sharing_tracker.record(self.sampler.rates, dt, moment=time.time())
-        sharing_ifaces = self._sharing_tracker.exclude_interfaces()
+        ignored = self._ignored_interfaces()
         with self._lock:
             app_live_pending, self._app_live_pending = self._app_live_pending, {}
             app_live_elapsed, self._app_live_elapsed = self._app_live_elapsed, 0.0
@@ -830,7 +839,7 @@ class AlertDaemon:
                 ssid_interface=ssid_interface,
                 wireless=self._wireless,
                 moment=time.time(),
-                exclude_interfaces=sharing_ifaces,
+                exclude_interfaces=ignored,
             )
             with self._lock:
                 app_cells = self._app_pending
@@ -843,7 +852,7 @@ class AlertDaemon:
                 wireless=self._wireless,
                 apps=app_cells,
                 moment=time.time(),
-                exclude_interfaces=sharing_ifaces,
+                exclude_interfaces=ignored,
             )
 
         # Persistance demandée depuis le fil principal : le fil d'échantillonnage

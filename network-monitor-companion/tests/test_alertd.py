@@ -657,3 +657,30 @@ class DeferredWriteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class IgnoredInterfaceTests(unittest.TestCase):
+    def test_virtual_interfaces_are_ignored_for_traffic_and_ssid(self):
+        with (
+            mock.patch.object(alertd, "Store", return_value=_RecordingStore()),
+            mock.patch.object(alertd.prefs, "publish_tracking"),
+            mock.patch.object(alertd.prefs, "publish_quota"),
+            mock.patch.object(alertd.lan, "current_ssid", return_value=("", "")),
+            mock.patch.object(alertd.lan, "wireless_interfaces", return_value=[]),
+            mock.patch.object(alertd.lan, "interface_addresses", return_value={}),
+        ):
+            daemon = alertd.AlertDaemon(dry_run=True)
+            try:
+                with (
+                    mock.patch.object(
+                        daemon._sharing_tracker, "exclude_interfaces", return_value=("ap0",)
+                    ),
+                    mock.patch.object(
+                        alertd.lan, "virtual_interfaces", return_value=["docker0", "wg0"]
+                    ),
+                ):
+                    ignored = daemon._ignored_interfaces()
+            finally:
+                daemon._writer.close()
+        self.assertEqual(ignored, {"lo", "ap0", "docker0", "wg0"})

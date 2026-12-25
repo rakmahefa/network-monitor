@@ -40,6 +40,49 @@ def wireless_interfaces():
     return sorted(names)
 
 
+# Familles d'interfaces qui recopient des octets déjà comptés sur le lien
+# physique : ponts de conteneurs (docker0, br-*, cni0), ponts libvirt/vmnet,
+# tunnels (wg*, tun*, tap*, tailscale0, zt*) et interfaces de shaping (ifb*).
+VIRTUAL_PREFIXES = (
+    "veth",
+    "docker",
+    "br-",
+    "virbr",
+    "vmnet",
+    "lxc",
+    "cni",
+    "flannel",
+    "wg",
+    "tun",
+    "tap",
+    "zt",
+    "tailscale",
+    "ifb",
+)
+
+
+def virtual_interfaces(base=Path("/sys/class/net")):
+    """Interfaces virtuelles (ponts, conteneurs, tunnels), lues dans /sys.
+
+    Ces interfaces ne portent pas de trafic propre : les mêmes octets sont
+    déjà comptés sur le lien physique. L'absence du lien `device` n'est pas un
+    critère : les agrégats (`bond0`), les VLAN (`eth0.100`) et les liens PPP
+    (`ppp0`, données mobiles) n'en ont pas non plus et comptent réellement.
+    """
+    try:
+        entries = sorted(base.iterdir())
+    except OSError:
+        return []
+    names = []
+    for entry in entries:
+        name = entry.name
+        if name.startswith(VIRTUAL_PREFIXES) or (entry / "bridge").exists() or (
+            entry / "tun_flags"
+        ).exists():
+            names.append(name)
+    return names
+
+
 def canonical_address(text):
     """Forme canonique d'une adresse IP, sans zone ; IPv4-mapped ramenée en IPv4.
 
