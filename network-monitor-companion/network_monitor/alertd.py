@@ -407,6 +407,9 @@ class AlertDaemon:
         self._address_interfaces = lan.interface_addresses()
         self._address_at = time.monotonic()
         self._address_retry_at = 0.0
+        # Créé avant `_publish_prefs()` : le résumé de démarrage lit déjà le
+        # jour courant dans les cellules en mémoire du tracker.
+        self._traffic_tracker = traffic_store.TrafficTracker(writer=self._writer)
         self._publish_prefs()
         self.sampler = RateSampler(self.alerts.get("ignore_interfaces", ["lo"]))
         self._pending = {}
@@ -424,7 +427,6 @@ class AlertDaemon:
         self._app_pending = {}
         self._app_live_pending = {}
         self._app_live_elapsed = 0.0
-        self._traffic_tracker = traffic_store.TrafficTracker(writer=self._writer)
         # Dernier lot de sockets par (PID, application, interface), pour le pic.
         self._last_socket_lot = []
 
@@ -503,11 +505,7 @@ class AlertDaemon:
 
     def _today_network_totals(self, today):
         """Octets du jour par libellé réseau depuis `traffic.json`."""
-        try:
-            doc = traffic_store.read()
-        except Exception:
-            return {}
-        bucket = (doc.get("days") or {}).get(today) or []
+        bucket = self._traffic_tracker.today_cells(today)
         excluded = set(self._sharing_tracker.exclude_interfaces())
         totals = {}
         for fact in bucket:

@@ -120,6 +120,43 @@ class MobileSummaryTotalsTests(unittest.TestCase):
         )
 
 
+    def test_today_totals_use_loaded_tracker_without_rereading(self):
+        cells = [
+            {"app": "a", "network": "Données mobiles", "iface": "wwan0", "rx": 100, "tx": 20},
+            {"app": "a", "network": "Maison", "iface": "wlan0", "rx": 10, "tx": 1},
+            {"app": "a", "network": "Maison", "iface": "ap0", "rx": 70, "tx": 0},
+        ]
+        with (
+            mock.patch.object(alertd, "Store", return_value=_RecordingStore()),
+            mock.patch.object(alertd.prefs, "publish_tracking"),
+            mock.patch.object(alertd.prefs, "publish_quota"),
+            mock.patch.object(alertd.lan, "current_ssid", return_value=("", "")),
+            mock.patch.object(alertd.lan, "wireless_interfaces", return_value=[]),
+            mock.patch.object(alertd.lan, "interface_addresses", return_value={}),
+        ):
+            daemon = alertd.AlertDaemon(dry_run=True)
+            try:
+                tracker = daemon._traffic_tracker
+                tracker.days = {"2026-12-18": cells}
+                tracker._loaded = True
+                with (
+                    mock.patch.object(
+                        traffic_store,
+                        "read",
+                        side_effect=AssertionError("traffic.json relu"),
+                    ),
+                    mock.patch.object(
+                        daemon._sharing_tracker,
+                        "exclude_interfaces",
+                        return_value=("ap0",),
+                    ),
+                ):
+                    totals = daemon._today_network_totals("2026-12-18")
+            finally:
+                daemon._writer.close()
+        self.assertEqual(totals, {"Données mobiles": 120, "Maison": 11})
+
+
 class ActiveNetworkLabelTests(unittest.TestCase):
     def test_priority_matches_selection(self):
         label = alertd.active_network_label

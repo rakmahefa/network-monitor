@@ -291,6 +291,14 @@ class TrafficTracker:
             self.days = {}
         self._loaded = True
 
+    def today_cells(self, day):
+        """Cellules du jour déjà en mémoire, sans relire `traffic.json`."""
+        try:
+            self._ensure()
+        except (OSError, contract.ContractError):
+            return []
+        return self.days.get(day) or []
+
     def _touch(self, hour_key, day_key):
         """Invalide les caches d'un seau qui vient de recevoir des octets."""
         self._hour_cells.pop(hour_key, None)
