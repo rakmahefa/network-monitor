@@ -213,7 +213,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         if (!store.trafficFile.exists()) {
             try {
                 val model = trafficModel ?: TrafficModel()
-                store.atomicWriteCompact(store.trafficFile, model.toJsonObject(today))
+                store.atomicWriteText(store.trafficFile, model.toJsonText(today) + "\n")
                 lastTrafficRevision = model.revision
                 lastTrafficSaveMs = nowElapsed
             } catch (_: Throwable) {
@@ -1310,7 +1310,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             val exists = store.trafficFile.exists()
             if (ContractWriteGate.shouldWrite(exists, model.revision, lastTrafficRevision)) {
                 try {
-                    store.atomicWriteCompact(store.trafficFile, model.toJsonObject(today))
+                    store.atomicWriteText(store.trafficFile, model.toJsonText(today) + "\n")
                     lastTrafficRevision = model.revision
                 } catch (_: Throwable) {
                 }
