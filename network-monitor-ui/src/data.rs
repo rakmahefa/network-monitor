@@ -320,6 +320,10 @@ pub struct Snapshot {
     #[serde(default)]
     pub month_days: Vec<Bucket>,
     pub months: Vec<Bucket>,
+    /// Rétention locale de l'historique mensuel en jours (Android) ; 0 quand la
+    /// source est vnstat et couvre réellement 12 mois.
+    #[serde(default)]
+    pub months_retention_days: u64,
     pub period_rx: u64,
     pub period_tx: u64,
     pub apps: Vec<AppUse>,
@@ -775,6 +779,20 @@ fn aggregate_period(
 /// Total d'énergie (reçu + envoyé) d'une série de barres.
 pub fn buckets_total(buckets: &[Bucket]) -> u64 {
     buckets.iter().map(|bucket| bucket.rx + bucket.tx).sum()
+}
+
+/// Libellé de la cellule d'historique mensuel, honnête sur la couverture réelle.
+///
+/// Linux lit jusqu'à 12 mois réels chez vnstat ; Android ne peut en couvrir
+/// moins (rétention locale de `traffic.json`). Le libellé ne doit donc pas
+/// annoncer « 12 derniers mois » quand la liste en contient moins.
+pub fn months_label(count: usize) -> String {
+    match count {
+        0 => "Aucun mois mesuré".to_string(),
+        1 => "1 mois mesuré".to_string(),
+        n if n < 12 => format!("{n} derniers mois mesurés"),
+        _ => "12 derniers mois".to_string(),
+    }
 }
 
 /// Part d'une barre dans le total fourni, en pourcentage.
@@ -2127,6 +2145,7 @@ fn collect(view: &View) -> Snapshot {
         week,
         month_days,
         months,
+        months_retention_days: 0,
         period_rx,
         period_tx,
         apps: list,
@@ -2255,6 +2274,35 @@ pub fn spawn() -> Handle {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn months_label_reflects_real_coverage() {
+        assert_eq!(months_label(0), "Aucun mois mesuré");
+        assert_eq!(months_label(1), "1 mois mesuré");
+        assert_eq!(months_label(4), "4 derniers mois mesurés");
+        assert_eq!(months_label(11), "11 derniers mois mesurés");
+        assert_eq!(months_label(12), "12 derniers mois");
+        assert_eq!(months_label(18), "12 derniers mois");
+    }
+
+    #[test]
+    fn android_snapshot_exposes_months_retention() {
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "months": [{"label": "déce", "rx": 10, "tx": 2}],
+            "months_retention_days": 90
+        }))
+        .expect("snapshot Android valide");
+        assert_eq!(snapshot.months_retention_days, 90);
+        assert_eq!(months_label(snapshot.months.len()), "1 mois mesuré");
+    }
+
+    #[test]
+    fn snapshot_without_retention_field_defaults_to_zero() {
+        let snapshot: Snapshot =
+            serde_json::from_value(json!({"months": []})).expect("snapshot vnstat valide");
+        assert_eq!(snapshot.months_retention_days, 0);
+        assert_eq!(months_label(snapshot.months.len()), "Aucun mois mesuré");
+    }
 
     fn hours_fixture() -> Value {
         json!({"interfaces": [
