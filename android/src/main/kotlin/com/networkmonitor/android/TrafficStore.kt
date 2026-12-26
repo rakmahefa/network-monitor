@@ -271,6 +271,10 @@ class TrafficModel {
     val hours = TreeMap<String, MutableMap<Triple<String, String, String>, TrafficFact>>()
     val days = TreeMap<String, MutableMap<Triple<String, String, String>, TrafficFact>>()
 
+    /** Texte JSON déjà encodé de chaque seau, invalidé au seau modifié seulement. */
+    private val encodedHours = HashMap<String, String>()
+    private val encodedDays = HashMap<String, String>()
+
     /** Incrémenté à chaque mutation, pour ne recalculer les dérivés que si besoin. */
     internal var revision: Long = 0L
         private set
@@ -278,6 +282,8 @@ class TrafficModel {
     fun load(from: TrafficStore) {
         hours.clear()
         days.clear()
+        encodedHours.clear()
+        encodedDays.clear()
         for (bucket in from.hours) {
             val target = HashMap<Triple<String, String, String>, TrafficFact>()
             for (fact in bucket.facts) target[Triple(fact.app, fact.network, fact.iface)] = fact
@@ -308,6 +314,8 @@ class TrafficModel {
                 TrafficFact(cleanApp, cleanNetwork, cleanIface, existing.rx + rx, existing.tx + tx)
             }
         }
+        encodedHours.remove(hourKey)
+        encodedDays.remove(dayKey)
         revision++
     }
 
@@ -322,11 +330,15 @@ class TrafficModel {
     ) {
         var changed = false
         for (day in coveredDays) {
-            if (days.remove(day) != null) changed = true
+            if (days.remove(day) != null) {
+                encodedDays.remove(day)
+                changed = true
+            }
             val prefix = "$day" + "T"
             val oldHours = hours.keys.filter { it.startsWith(prefix) }
             for (key in oldHours) {
                 hours.remove(key)
+                encodedHours.remove(key)
                 changed = true
             }
         }
@@ -335,6 +347,7 @@ class TrafficModel {
             for (fact in facts) mergeFact(target, fact)
             if (target.isNotEmpty()) {
                 days[day] = target
+                encodedDays.remove(day)
                 changed = true
             }
         }
@@ -343,6 +356,7 @@ class TrafficModel {
             for (fact in facts) mergeFact(target, fact)
             if (target.isNotEmpty()) {
                 hours[hourKey] = target
+                encodedHours.remove(hourKey)
                 changed = true
             }
         }
@@ -367,14 +381,20 @@ class TrafficModel {
         val base = CalendarUtil.parseDay(today) ?: return
         val cutoff = CalendarUtil.formatDay(base - (TrafficStore.KEEP_DAYS - 1).toLong())
         val oldHours = hours.keys.filter { it.length >= 10 && it.substring(0, 10) < cutoff }
-        for (key in oldHours) hours.remove(key)
+        for (key in oldHours) {
+            hours.remove(key)
+            encodedHours.remove(key)
+        }
         val oldDays = days.keys.filter { it < cutoff }
-        for (key in oldDays) days.remove(key)
+        for (key in oldDays) {
+            days.remove(key)
+            encodedDays.remove(key)
+        }
         if (oldHours.isNotEmpty() || oldDays.isNotEmpty()) revision++
     }
 
     fun toStore(): TrafficStore {
-        // L'ordre des faits n'est jamais utilisé par les agrégats ; `toJsonObject`
+        // L'ordre des faits n'est jamais utilisé par les agrégats ; `toJsonText`
         // trie explicitement à l'écriture. Trier ici coûtait l'essentiel du snapshot.
         val hourBuckets = hours.entries.map { (key, cells) ->
             TrafficBucket(key, cells.values.toList())
@@ -385,33 +405,59 @@ class TrafficModel {
         return TrafficStore(hourBuckets, dayBuckets, "")
     }
 
-    fun bucketToJson(cells: Map<Triple<String, String, String>, TrafficFact>): JSONArray {
-        val array = JSONArray()
-        for (fact in cells.values.sortedWith(
+    /** Texte JSON d'un seau, trié comme `bucketToJson`, calculé une seule fois par seau. */
+    private fun bucketJsonText(cells: Map<Triple<String, String, String>, TrafficFact>): String {
+        val facts = cells.values.sortedWith(
             compareBy<TrafficFact> { it.app }.thenBy { it.network }.thenBy { it.iface }
-        )) {
-            array.put(JSONObject()
-                .put("app", fact.app)
-                .put("network", fact.network)
-                .put("iface", fact.iface)
-                .put("rx", fact.rx)
-                .put("tx", fact.tx))
+        )
+        val out = StringBuilder(2 + facts.size * 96)
+        out.append('[')
+        for ((index, fact) in facts.withIndex()) {
+            if (index > 0) out.append(',')
+            out.append("{\"app\":").append(JSONObject.quote(fact.app))
+                .append(",\"network\":").append(JSONObject.quote(fact.network))
+                .append(",\"iface\":").append(JSONObject.quote(fact.iface))
+                .append(",\"rx\":").append(fact.rx)
+                .append(",\"tx\":").append(fact.tx)
+                .append('}')
         }
-        return array
+        out.append(']')
+        return out.toString()
     }
 
-    fun toJsonObject(today: String): JSONObject {
+    private fun cachedBucketText(
+        cache: HashMap<String, String>,
+        key: String,
+        cells: MutableMap<Triple<String, String, String>, TrafficFact>,
+    ): String = cache.getOrPut(key) { bucketJsonText(cells) }
+
+    /**
+     * Document complet en texte compact, sans reconstruire les seaux inchangés :
+     * seuls les seaux mutés depuis la dernière écriture sont réencodés.
+     */
+    fun toJsonText(today: String): String {
         prune(today)
-        val hoursJson = JSONObject()
-        for ((key, cells) in hours) hoursJson.put(key, bucketToJson(cells))
-        val daysJson = JSONObject()
-        for ((key, cells) in days) daysJson.put(key, bucketToJson(cells))
-        return JSONObject()
-            .put("version", 1)
-            .put("kind", TrafficStore.KIND)
-            .put("ts", Formatters.nowIso())
-            .put("retention_days", TrafficStore.KEEP_DAYS)
-            .put("hours", hoursJson)
-            .put("days", daysJson)
+        val out = StringBuilder(256 + encodedHours.size * 512 + encodedDays.size * 512)
+        out.append("{\"version\":1,\"kind\":").append(JSONObject.quote(TrafficStore.KIND))
+            .append(",\"ts\":").append(JSONObject.quote(Formatters.nowIso()))
+            .append(",\"retention_days\":").append(TrafficStore.KEEP_DAYS)
+        for ((name, buckets, cache) in listOf(
+            Triple("hours", hours, encodedHours),
+            Triple("days", days, encodedDays),
+        )) {
+            out.append(",\"").append(name).append("\":{")
+            var first = true
+            for ((key, cells) in buckets) {
+                if (!first) out.append(',')
+                first = false
+                out.append(JSONObject.quote(key)).append(':')
+                    .append(cachedBucketText(cache, key, cells))
+            }
+            out.append('}')
+        }
+        out.append('}')
+        return out.toString()
     }
+
+    fun toJsonObject(today: String): JSONObject = JSONObject(toJsonText(today))
 }
