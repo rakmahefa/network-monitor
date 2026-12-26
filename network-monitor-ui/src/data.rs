@@ -1728,18 +1728,18 @@ fn ssid_period(
     let days = period_window(today, period);
     let latest = days.first().cloned().unwrap_or_default();
     let earliest = days.last().cloned().unwrap_or_default();
-    let totals = store.totals_by_day(network, &earliest, &latest);
+    let summary = store.day_range_summary(network, &earliest, &latest);
     let compact = period >= 30;
     let series: Vec<Bucket> = days
         .iter()
         .rev()
         .map(|day| {
-            let (rx, tx) = totals.get(day).copied().unwrap_or((0, 0));
+            let (rx, tx) = summary.totals.get(day).copied().unwrap_or((0, 0));
             Bucket { label: day_bar_label(day, compact), rx, tx }
         })
         .collect();
-    let mut apps: Vec<AppUse> = store
-        .app_totals(network, &earliest, &latest)
+    let mut apps: Vec<AppUse> = summary
+        .apps
         .into_iter()
         .map(|(name, rx, tx)| AppUse { name, rx, tx, icon: None, live_bps: None })
         .collect();
@@ -1757,19 +1757,13 @@ fn ssid_today_period(
     today: &str,
     selected_bin: Option<usize>,
 ) -> (Vec<Bucket>, Vec<AppUse>, Vec<AppUse>) {
-    let mut series = Vec::with_capacity(12);
-    for index in 0..12 {
-        let start_hour = index * 2;
-        let end_hour = start_hour + 1;
-        let start = format!("{today}T{start_hour:02}");
-        let end = format!("{today}T{end_hour:02}");
-        let totals = store.totals_by_hour_range(network, &start, &end);
-        series.push(Bucket {
-            label: format!("{start_hour:02}h"),
-            rx: totals.values().map(|value| value.0).sum(),
-            tx: totals.values().map(|value| value.1).sum(),
-        });
-    }
+    let summary = store.day_hours_summary(network, today, selected_bin);
+    let series: Vec<Bucket> = summary
+        .bins
+        .iter()
+        .enumerate()
+        .map(|(index, (rx, tx))| Bucket { label: format!("{:02}h", index * 2), rx: *rx, tx: *tx })
+        .collect();
 
     let to_apps = |items: Vec<(String, u64, u64)>| {
         let mut apps: Vec<AppUse> = items
@@ -1782,24 +1776,7 @@ fn ssid_today_period(
         }
         apps
     };
-    let today_apps = to_apps(store.app_totals_by_hour_range(
-        network,
-        &format!("{today}T00"),
-        &format!("{today}T23"),
-    ));
-    let slice_apps = selected_bin
-        .filter(|index| *index < 12)
-        .map(|index| {
-            let start_hour = index * 2;
-            let end_hour = start_hour + 1;
-            to_apps(store.app_totals_by_hour_range(
-                network,
-                &format!("{today}T{start_hour:02}"),
-                &format!("{today}T{end_hour:02}"),
-            ))
-        })
-        .unwrap_or_default();
-    (series, today_apps, slice_apps)
+    (series, to_apps(summary.apps), to_apps(summary.bin_apps))
 }
 
 /// Sur Android, la collecte et l'agrégation sont faites par le module Kotlin.
