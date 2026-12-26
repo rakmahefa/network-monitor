@@ -417,3 +417,27 @@ class TrafficTrackerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VirtualInterfaceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "traffic.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_bridge_and_tunnel_bytes_are_not_counted(self):
+        tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        doc = tracker.record(
+            {"eth0": (100.0, 10.0), "docker0": (100.0, 10.0), "wg0": (100.0, 10.0)},
+            elapsed=1.0,
+            apps={("firefox", "Hors Wi-Fi", "wg0"): (100, 10)},
+            moment=epoch(2026, 12, 18, 14),
+            exclude_interfaces=("docker0", "wg0"),
+        )
+        cells = doc["hours"]["2026-12-18T14"]
+        self.assertEqual(
+            cells,
+            [{"app": "Non attribué", "network": "Hors Wi-Fi", "iface": "eth0", "rx": 100, "tx": 10}],
+        )

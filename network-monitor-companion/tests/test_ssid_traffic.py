@@ -193,3 +193,26 @@ class SsidTrafficTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VirtualInterfaceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "ssid.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_virtual_interfaces_add_no_off_wifi_bytes(self):
+        tracker = ssid_traffic.SsidTracker(path=self.path, save_seconds=0.0)
+        doc = tracker.record(
+            {"eth0": (100.0, 10.0), "docker0": (100.0, 10.0), "veth1": (100.0, 10.0), "wg0": (100.0, 10.0)},
+            elapsed=1.0,
+            ssid="Maison",
+            ssid_interface="wlan0",
+            wireless=["wlan0"],
+            moment=epoch(2026, 12, 18),
+            exclude_interfaces=("docker0", "veth1", "wg0"),
+        )
+        day = list(doc["days"].values())[0]
+        self.assertEqual(day, {"Hors Wi-Fi": {"rx": 100, "tx": 10}})
