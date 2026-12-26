@@ -2217,13 +2217,13 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val days = CalendarUtil.periodWindow(today, period)
         val latest = days.firstOrNull() ?: today
         val earliest = days.lastOrNull() ?: today
-        val totals = store.totalsByDay(network, earliest, latest)
+        val summary = store.dayRangeSummary(network, earliest, latest)
         val compact = period >= 30
         val series = days.reversed().map { day ->
-            val value = totals[day] ?: Pair(0L, 0L)
+            val value = summary.totals[day] ?: Pair(0L, 0L)
             Bucket(dayBarLabel(day, compact), value.first, value.second)
         }
-        val apps = store.appTotals(network, earliest, latest)
+        val apps = summary.apps
             .map { AppUse(it.first, it.second, it.third) }
             .take(24)
             .toMutableList()
@@ -2237,34 +2237,16 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         today: String,
         selectedBin: Int?,
     ): Triple<List<Bucket>, List<AppUse>, List<AppUse>> {
-        val series = (0 until 12).map { index ->
-            val startHour = index * 2
-            val endHour = startHour + 1
-            val start = String.format(Locale.US, "%sT%02d", today, startHour)
-            val end = String.format(Locale.US, "%sT%02d", today, endHour)
-            val totals = store.totalsByHourRange(network, start, end)
-            var rx = 0L
-            var tx = 0L
-            for (value in totals.values) {
-                rx += value.first
-                tx += value.second
-            }
-            Bucket(String.format(Locale.US, "%02dh", startHour), rx, tx)
+        val summary = store.dayHoursSummary(network, today, selectedBin)
+        val series = summary.bins.mapIndexed { index, value ->
+            Bucket(String.format(Locale.US, "%02dh", index * 2), value.first, value.second)
         }
         fun toApps(items: List<Triple<String, Long, Long>>): List<AppUse> {
             val apps = items.map { AppUse(it.first, it.second, it.third) }.take(24).toMutableList()
             applyIcons(apps)
             return apps
         }
-        val todayApps = toApps(store.appTotalsByHourRange(network, "${today}T00", "${today}T23"))
-        val sliceApps = if (selectedBin != null && selectedBin in 0..11) {
-            val startHour = selectedBin * 2
-            val endHour = startHour + 1
-            val start = String.format(Locale.US, "%sT%02d", today, startHour)
-            val end = String.format(Locale.US, "%sT%02d", today, endHour)
-            toApps(store.appTotalsByHourRange(network, start, end))
-        } else emptyList()
-        return Triple(series, todayApps, sliceApps)
+        return Triple(series, toApps(summary.apps), toApps(summary.binApps))
     }
 
     // ----------------------------------------------------------------- Live
