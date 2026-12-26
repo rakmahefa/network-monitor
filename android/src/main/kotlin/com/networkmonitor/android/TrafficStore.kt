@@ -320,24 +320,40 @@ class TrafficModel {
     }
 
     /**
-     * Remplace intégralement les jours couverts (et leurs heures) par des faits
-     * issus des buckets `NetworkStats`. Les jours hors fenêtre restent intacts.
+     * Remplace les jours couverts (et leurs heures) par des faits issus des
+     * buckets `NetworkStats`. Les jours hors fenêtre restent intacts, ainsi que
+     * les faits dont le réseau figure dans [preserveNetworks] : les buckets ne
+     * couvrant que Wi-Fi et mobile, les faits « Hors Wi-Fi » mesurés depuis les
+     * compteurs d'interface ne doivent pas être effacés.
      */
     fun replaceDays(
         coveredDays: Set<String>,
         dayFacts: Map<String, List<TrafficFact>>,
         hourFacts: Map<String, List<TrafficFact>>,
+        preserveNetworks: Set<String> = emptySet(),
     ) {
         var changed = false
         for (day in coveredDays) {
-            if (days.remove(day) != null) {
-                encodedDays.remove(day)
+            if (days[day] != null) {
+                val kept = keepNetworks(days.remove(day)!!, preserveNetworks)
+                if (kept.isEmpty()) {
+                    encodedDays.remove(day)
+                } else {
+                    days[day] = kept
+                    encodedDays.remove(day)
+                }
                 changed = true
             }
             val prefix = "$day" + "T"
             val oldHours = hours.keys.filter { it.startsWith(prefix) }
             for (key in oldHours) {
-                hours.remove(key)
+                val previous = hours[key] ?: continue
+                val kept = keepNetworks(previous, preserveNetworks)
+                if (kept.isEmpty()) {
+                    hours.remove(key)
+                } else {
+                    hours[key] = kept
+                }
                 encodedHours.remove(key)
                 changed = true
             }
@@ -346,7 +362,8 @@ class TrafficModel {
             val target = HashMap<Triple<String, String, String>, TrafficFact>()
             for (fact in facts) mergeFact(target, fact)
             if (target.isNotEmpty()) {
-                days[day] = target
+                val bucket = days.getOrPut(day) { HashMap() }
+                for ((key, fact) in target.entries.toList()) mergeFact(bucket, fact)
                 encodedDays.remove(day)
                 changed = true
             }
@@ -355,12 +372,24 @@ class TrafficModel {
             val target = HashMap<Triple<String, String, String>, TrafficFact>()
             for (fact in facts) mergeFact(target, fact)
             if (target.isNotEmpty()) {
-                hours[hourKey] = target
+                val bucket = hours.getOrPut(hourKey) { HashMap() }
+                for ((key, fact) in target.entries.toList()) mergeFact(bucket, fact)
                 encodedHours.remove(hourKey)
                 changed = true
             }
         }
         if (changed) revision++
+    }
+
+    private fun keepNetworks(
+        facts: MutableMap<Triple<String, String, String>, TrafficFact>,
+        preserveNetworks: Set<String>,
+    ): HashMap<Triple<String, String, String>, TrafficFact> {
+        val out = HashMap<Triple<String, String, String>, TrafficFact>()
+        for ((key, fact) in facts) {
+            if (fact.network in preserveNetworks) out[key] = fact
+        }
+        return out
     }
 
     private fun mergeFact(

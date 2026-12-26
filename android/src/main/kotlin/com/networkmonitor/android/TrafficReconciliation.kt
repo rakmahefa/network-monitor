@@ -17,6 +17,14 @@ object TrafficReconciliation {
     ): Boolean =
         activeIface.isNotEmpty() && (activeIface in ignoreInterfaces || activeIface in sharingSet)
 
+    /**
+     * Les buckets `NetworkStats` ne couvrent que Wi-Fi et mobile. Une interface
+     * Ethernet, VPN ou USB reste hors de leur périmètre : son trafic doit être
+     * attribué depuis les compteurs, comme le fait le compagnon sous Linux.
+     */
+    fun isBucketTransport(iface: String): Boolean =
+        NetworkUtil.isWifiName(iface) || NetworkUtil.isMobileName(iface)
+
     fun isInterfaceExcluded(
         iface: String,
         ignoreInterfaces: Set<String>,
