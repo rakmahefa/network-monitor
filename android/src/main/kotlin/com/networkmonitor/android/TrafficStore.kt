@@ -20,6 +20,24 @@ class TrafficBucket(val key: String, val facts: List<TrafficFact>) {
     fun total(): Long = totalRx() + totalTx()
 }
 
+data class DayRangeSummary(
+    val totals: Map<String, Pair<Long, Long>>,
+    val apps: List<Triple<String, Long, Long>>,
+)
+
+data class DayHoursSummary(
+    val bins: List<Pair<Long, Long>>,
+    val apps: List<Triple<String, Long, Long>>,
+    val binApps: List<Triple<String, Long, Long>>,
+)
+
+/** Applications du plus utilisé au moins utilisé, puis par nom. */
+private fun sortedApps(merged: Map<String, Pair<Long, Long>>): List<Triple<String, Long, Long>> =
+    merged.entries
+        .map { Triple(it.key, it.value.first, it.value.second) }
+        .sortedWith(compareByDescending<Triple<String, Long, Long>> { it.second + it.third }
+            .thenBy { it.first })
+
 /** Magasin unifié en lecture, nettoyé et trié comme le compagnon Python. */
 class TrafficStore(
     val hours: List<TrafficBucket> = emptyList(),
@@ -67,10 +85,51 @@ class TrafficStore(
                 merged[fact.app] = Pair(previous.first + fact.rx, previous.second + fact.tx)
             }
         }
-        return merged.entries
-            .map { Triple(it.key, it.value.first, it.value.second) }
-            .sortedWith(compareByDescending<Triple<String, Long, Long>> { it.second + it.third }
-                .thenBy { it.first })
+        return sortedApps(merged)
+    }
+
+    /** Totaux par jour et applications, en une seule passe sur `days`. */
+    fun dayRangeSummary(network: String, start: String, end: String): DayRangeSummary {
+        val totals = TreeMap<String, Pair<Long, Long>>()
+        val merged = HashMap<String, Pair<Long, Long>>()
+        for (bucket in days) {
+            if (bucket.key < start || bucket.key > end) continue
+            for (fact in bucket.facts) {
+                if (fact.network != network) continue
+                val day = totals[bucket.key] ?: Pair(0L, 0L)
+                totals[bucket.key] = Pair(day.first + fact.rx, day.second + fact.tx)
+                val app = merged[fact.app] ?: Pair(0L, 0L)
+                merged[fact.app] = Pair(app.first + fact.rx, app.second + fact.tx)
+            }
+        }
+        return DayRangeSummary(totals, sortedApps(merged))
+    }
+
+    /** Douze tranches de 2 h, applications du jour et de la tranche, en une passe sur `hours`. */
+    fun dayHoursSummary(network: String, day: String, selectedBin: Int?): DayHoursSummary {
+        val prefix = day + "T"
+        val selected = selectedBin?.takeIf { it in 0..11 }
+        val bins = Array(12) { Pair(0L, 0L) }
+        val dayApps = HashMap<String, Pair<Long, Long>>()
+        val binApps = HashMap<String, Pair<Long, Long>>()
+        for (bucket in hours) {
+            if (!bucket.key.startsWith(prefix)) continue
+            val hour = bucket.key.substring(prefix.length).toIntOrNull() ?: continue
+            if (hour !in 0..23) continue
+            val bin = hour / 2
+            for (fact in bucket.facts) {
+                if (fact.network != network) continue
+                val slot = bins[bin]
+                bins[bin] = Pair(slot.first + fact.rx, slot.second + fact.tx)
+                val app = dayApps[fact.app] ?: Pair(0L, 0L)
+                dayApps[fact.app] = Pair(app.first + fact.rx, app.second + fact.tx)
+                if (bin == selected) {
+                    val binApp = binApps[fact.app] ?: Pair(0L, 0L)
+                    binApps[fact.app] = Pair(binApp.first + fact.rx, binApp.second + fact.tx)
+                }
+            }
+        }
+        return DayHoursSummary(bins.toList(), sortedApps(dayApps), sortedApps(binApps))
     }
 
     fun totalsByHourRange(network: String, start: String, end: String): Map<String, Pair<Long, Long>> {
@@ -96,10 +155,7 @@ class TrafficStore(
                 merged[fact.app] = Pair(previous.first + fact.rx, previous.second + fact.tx)
             }
         }
-        return merged.entries
-            .map { Triple(it.key, it.value.first, it.value.second) }
-            .sortedWith(compareByDescending<Triple<String, Long, Long>> { it.second + it.third }
-                .thenBy { it.first })
+        return sortedApps(merged)
     }
 
     companion object {
