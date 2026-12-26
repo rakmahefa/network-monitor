@@ -214,4 +214,35 @@ class TrafficReconciliationTest {
         )
         return RestResult(added, model, labelCalls)
     }
+
+    @Test
+    fun bucketTransportOnlyCoversWifiAndMobile() {
+        assertTrue(TrafficReconciliation.isBucketTransport("wlan0"))
+        assertTrue(TrafficReconciliation.isBucketTransport("rmnet_data0"))
+        assertTrue(TrafficReconciliation.isBucketTransport("ccmni0"))
+        assertFalse(TrafficReconciliation.isBucketTransport("eth0"))
+        assertFalse(TrafficReconciliation.isBucketTransport("tun0"))
+        assertFalse(TrafficReconciliation.isBucketTransport("usb0"))
+    }
+
+    @Test
+    fun offBucketIfaceKeepsRestAsHorsWifi() {
+        val model = TrafficModel()
+        val appBytes = mapOf(Pair(SsidTraffic.HORS_WIFI, "eth0") to Pair(400L, 100L))
+        val added = TrafficReconciliation.reconcileRestByInterface(
+            iface = "eth0",
+            delta = Pair(1_000L, 300L),
+            activeIface = "eth0",
+            activeNetwork = SsidTraffic.HORS_WIFI,
+            ignoreInterfaces = emptySet(),
+            sharingSet = emptySet(),
+            appBytesByNetIface = appBytes,
+            model = model,
+            nowWall = nowWall,
+            networkLabel = { SsidTraffic.HORS_WIFI },
+        )
+        assertTrue(added)
+        val fact = model.days[dayKey]?.get(Triple(TrafficStore.APP_OTHER, SsidTraffic.HORS_WIFI, "eth0"))
+        assertEquals(Pair(600L, 200L), fact?.let { Pair(it.rx, it.tx) })
+    }
 }

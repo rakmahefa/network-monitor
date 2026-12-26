@@ -69,6 +69,53 @@ class TrafficModelTest {
         assertTrue(model.days["2026-12-18"]?.isNotEmpty() == true)
     }
 
+    @Test
+    fun replaceDaysKeepsOffWifiFactsWhileBucketsRewriteWifi() {
+        val model = TrafficModel()
+        model.load(
+            TrafficStore(
+                hours = listOf(
+                    TrafficBucket(
+                        "2026-12-21T09",
+                        listOf(
+                            TrafficFact("Non attribué", "Hors Wi-Fi", "eth0", 900L, 100L),
+                            TrafficFact("Firefox", "Maison", "wlan0", 10L, 1L),
+                        ),
+                    ),
+                ),
+                days = listOf(
+                    TrafficBucket(
+                        "2026-12-21",
+                        listOf(
+                            TrafficFact("Non attribué", "Hors Wi-Fi", "eth0", 900L, 100L),
+                            TrafficFact("Firefox", "Maison", "wlan0", 10L, 1L),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        model.replaceDays(
+            coveredDays = setOf("2026-12-21"),
+            dayFacts = mapOf(
+                "2026-12-21" to listOf(TrafficFact("Firefox", "Maison", "wlan0", 5000L, 500L)),
+            ),
+            hourFacts = mapOf(
+                "2026-12-21T09" to listOf(TrafficFact("Firefox", "Maison", "wlan0", 5000L, 500L)),
+            ),
+            preserveNetworks = setOf("Hors Wi-Fi"),
+        )
+
+        val day = model.days["2026-12-21"].orEmpty()
+        assertEquals(Pair(900L, 100L), day[Triple("Non attribué", "Hors Wi-Fi", "eth0")]?.let { Pair(it.rx, it.tx) })
+        // Le fait Wi-Fi est remplacé par le bucket, pas additionné à l'ancien.
+        assertEquals(Pair(5000L, 500L), day[Triple("Firefox", "Maison", "wlan0")]?.let { Pair(it.rx, it.tx) })
+        assertEquals(2, day.size)
+
+        val hour = model.hours["2026-12-21T09"].orEmpty()
+        assertEquals(Pair(900L, 100L), hour[Triple("Non attribué", "Hors Wi-Fi", "eth0")]?.let { Pair(it.rx, it.tx) })
+        assertEquals(Pair(5000L, 500L), hour[Triple("Firefox", "Maison", "wlan0")]?.let { Pair(it.rx, it.tx) })
+    }
+
     private fun bucketArray(cells: Map<Triple<String, String, String>, TrafficFact>): JSONArray {
         val array = JSONArray()
         for (fact in cells.values.sortedWith(

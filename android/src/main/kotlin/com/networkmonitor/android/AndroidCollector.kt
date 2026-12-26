@@ -879,7 +879,12 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 }
             }
         }
-        model.replaceDays(covered, dayFacts, hourFacts)
+        model.replaceDays(
+            covered,
+            dayFacts,
+            hourFacts,
+            preserveNetworks = setOf(SsidTraffic.HORS_WIFI),
+        )
     }
 
     private fun mutableHours(
@@ -1159,6 +1164,10 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         // octets par application, comme le fait le compagnon sous Linux.
         val activeIfaceExcluded =
             TrafficReconciliation.isActiveIfaceExcluded(activeIface, ignoreInterfaces, sharingSet)
+        // Les buckets ne couvrent que Wi-Fi et mobile : sur Ethernet, VPN ou USB,
+        // les octets par application restent attribués depuis TrafficStats.
+        val bucketsOwnActiveIface = bucketActive &&
+            (activeIface.isEmpty() || TrafficReconciliation.isBucketTransport(activeIface))
 
         for ((name, delta) in appDeltas) {
             val total = delta.first + delta.second
@@ -1169,7 +1178,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                     activeNetwork = activeNetwork,
                     activeIface = activeIface,
                     activeIfaceExcluded = activeIfaceExcluded,
-                    bucketActive = bucketActive,
+                    bucketActive = bucketsOwnActiveIface,
                     model = model,
                     totalsApps = totalsApps,
                     dayKey = dayKey,
@@ -1234,22 +1243,23 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             }
         }
 
-        // 4. Reste par interface, puis cellules « Non attribué ».
-        if (!bucketActive) {
-            for ((name, delta) in deltaBytes) {
-                TrafficReconciliation.reconcileRestByInterface(
-                    iface = name,
-                    delta = delta,
-                    activeIface = activeIface,
-                    activeNetwork = activeNetwork,
-                    ignoreInterfaces = ignoreInterfaces,
-                    sharingSet = sharingSet,
-                    appBytesByNetIface = appBytesByNetIface,
-                    model = model,
-                    nowWall = nowWall,
-                    networkLabel = { NetworkUtil.labelFor(it, state) },
-                )
-            }
+        // 4. Reste par interface, puis cellules « Non attribué ». En régime
+        // « buckets », seules Wi-Fi et mobile sont déjà couvertes ; les autres
+        // transports (Ethernet, VPN, USB) restent attribués ici.
+        for ((name, delta) in deltaBytes) {
+            if (bucketActive && TrafficReconciliation.isBucketTransport(name)) continue
+            TrafficReconciliation.reconcileRestByInterface(
+                iface = name,
+                delta = delta,
+                activeIface = activeIface,
+                activeNetwork = activeNetwork,
+                ignoreInterfaces = ignoreInterfaces,
+                sharingSet = sharingSet,
+                appBytesByNetIface = appBytesByNetIface,
+                model = model,
+                nowWall = nowWall,
+                networkLabel = { NetworkUtil.labelFor(it, state) },
+            )
         }
 
         // 5. Alertes de pic (même périmètre que le quota : hors interfaces
@@ -1535,8 +1545,15 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         } else {
             null
         }
-        val todayRx = bucketToday?.first ?: max(max(deviceRx - baseRx, 0L) - sharingTodayRx, 0L)
-        val todayTx = bucketToday?.second ?: max(max(deviceTx - baseTx, 0L) - sharingTodayTx, 0L)
+        val bucketOffWifi = if (bucketToday != null) {
+            networkDayTotal(trafficStore, today, SsidTraffic.HORS_WIFI)
+        } else {
+            Pair(0L, 0L)
+        }
+        val todayRx = (bucketToday?.first ?: max(max(deviceRx - baseRx, 0L) - sharingTodayRx, 0L)) +
+            bucketOffWifi.first
+        val todayTx = (bucketToday?.second ?: max(max(deviceTx - baseTx, 0L) - sharingTodayTx, 0L)) +
+            bucketOffWifi.second
         val attrRx = totalsApps.values.sumOf { it.first }
         val attrTx = totalsApps.values.sumOf { it.second }
         val otherRx = max(todayRx - attrRx, 0L)
@@ -1846,6 +1863,21 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             if (TrafficStore.validDayKey(bucket.key)) set.add(bucket.key)
         }
         return set.sorted()
+    }
+
+    /** Total des faits d'un réseau donné pour un jour (`traffic.json`). */
+    private fun networkDayTotal(store: TrafficStore, day: String, network: String): Pair<Long, Long> {
+        var rx = 0L
+        var tx = 0L
+        for (bucket in store.days) {
+            if (bucket.key != day) continue
+            for (fact in bucket.facts) {
+                if (fact.network != network) continue
+                rx += fact.rx
+                tx += fact.tx
+            }
+        }
+        return Pair(rx, tx)
     }
 
     private fun factsFor(facts: List<TrafficFact>, only: String?): List<TrafficFact> =
