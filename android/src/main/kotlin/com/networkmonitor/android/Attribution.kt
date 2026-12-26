@@ -90,3 +90,30 @@ object Attribution {
         }
     }
 }
+
+/**
+ * Politique d'attribution des buckets `NetworkStats`.
+ *
+ * Un bucket ne porte ni SSID ni heure de connexion. Réattribuer les jours
+ * passés avec le SSID courant réécrit l'historique à chaque relevé : seuls les
+ * buckets du jour courant sont donc réécrits. Hors Wi-Fi, le dernier SSID connu
+ * du jour est conservé au lieu de relabelliser ses octets « SSID masqué ».
+ */
+object BucketSsidPolicy {
+    fun coveredDays(today: String): Set<String> = linkedSetOf(today)
+
+    fun isSsid(network: String): Boolean =
+        network.isNotEmpty() &&
+            network != SsidTraffic.SSID_MASQUE &&
+            network != SsidTraffic.HORS_WIFI &&
+            network != SsidTraffic.DONNEES_MOBILES
+
+    fun wifiNetwork(
+        currentSsid: String,
+        wifiObserved: Boolean,
+        knownWifiNetworks: Collection<String>,
+    ): String {
+        if (wifiObserved && currentSsid.isNotEmpty()) return currentSsid
+        return knownWifiNetworks.firstOrNull { isSsid(it) } ?: SsidTraffic.SSID_MASQUE
+    }
+}

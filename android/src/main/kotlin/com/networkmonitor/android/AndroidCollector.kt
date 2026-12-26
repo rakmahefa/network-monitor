@@ -799,21 +799,18 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 NetworkUtil.isMobileName(it) || seen[it] == SsidTraffic.DONNEES_MOBILES
             } ?: ""
         }
-        val wifiNetwork = if (
-            state.ssid.isNotEmpty() &&
-            wifiIface.isNotEmpty() &&
-            wifiIface == state.wifiIface
-        ) {
-            state.ssid
-        } else {
-            SsidTraffic.SSID_MASQUE
-        }
-
-        val covered = LinkedHashSet<String>()
-        covered.add(today)
-        CalendarUtil.addDays(today, -1L)?.let { covered.add(it) }
-        for (byDay in cache.typeDays.values) covered.addAll(byDay.keys)
-        for (byDay in cache.typeAppDays.values) covered.addAll(byDay.keys)
+        val wifiObserved =
+            state.ssid.isNotEmpty() && wifiIface.isNotEmpty() && wifiIface == state.wifiIface
+        val knownWifiNetworks = model.days[today]?.values.orEmpty()
+            .filter { wifiIface.isEmpty() || it.iface == wifiIface }
+            .sortedByDescending { it.total }
+            .map { it.network }
+        val wifiNetwork = BucketSsidPolicy.wifiNetwork(
+            currentSsid = state.ssid,
+            wifiObserved = wifiObserved,
+            knownWifiNetworks = knownWifiNetworks,
+        )
+        val covered = BucketSsidPolicy.coveredDays(today)
 
         val dayFacts = HashMap<String, MutableList<TrafficFact>>()
         val hourFacts = HashMap<String, MutableList<TrafficFact>>()
