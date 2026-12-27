@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 
 from . import config as cfg
 from . import contract
+from . import lan
 from . import sharing
 from .util import now_iso
 
@@ -187,11 +188,33 @@ def vnstat_days():
     return out
 
 
+def quota_excluded_interfaces(config):
+    """Interfaces hors quota : partage Wi-Fi, virtuelles et ignorées.
+
+    Les ponts de conteneurs et les tunnels (`wg*`, `docker0`, `veth*`…)
+    recopient des octets déjà comptés sur le lien physique ; `vnstat` les
+    additionne interface par interface, donc les exclure évite un facteur 2 à 3
+    sur `consumed`. Une interface choisie explicitement dans les réglages reste
+    comptée : le choix de l'utilisateur prime sur `ignore_interfaces`.
+    """
+    quota = config.get("quota") or {}
+    excluded = set(sharing.active_interfaces())
+    if not str(quota.get("interface") or "").strip():
+        excluded |= set(lan.virtual_interfaces())
+        alerts = config.get("alerts") or {}
+        excluded |= {
+            str(name) for name in (alerts.get("ignore_interfaces") or []) if str(name).strip()
+        }
+    return excluded
+
+
 def compute_quota(quota, today=None, days=None, exclude_interfaces=()):
     """Document `quota.json` : consommé et restant sur la période choisie.
 
-    Les interfaces de partage Wi-Fi (`sharing.json`) sont exclues : le trafic
-    des appareils connectés au point d'accès reste informatif.
+    Les interfaces de partage Wi-Fi (`sharing.json`), virtuelles et ignorées
+    sont exclues du total (voir `quota_excluded_interfaces`). Une interface
+    choisie explicitement (`quota.interface`) est comptée telle quelle, même si
+    elle figure dans `exclude_interfaces`.
     """
     quota = quota or {}
     today = today or date.today()
@@ -209,9 +232,12 @@ def compute_quota(quota, today=None, days=None, exclude_interfaces=()):
             error = str(exc)
         excluded = set(exclude_interfaces or ())
         for name, day, rx, tx in entries:
-            if name in excluded:
+            if interface:
+                if name != interface:
+                    continue
+            elif name in excluded:
                 continue
-            if start <= day <= end and (not interface or name == interface):
+            if start <= day <= end:
                 consumed += rx + tx
     days_total = max((end - start).days + 1, 1)
     days_left = max((end - today).days + 1, 0) if end >= today else 0
@@ -242,7 +268,8 @@ def compute_quota(quota, today=None, days=None, exclude_interfaces=()):
 def publish_quota(config=None, path=None, today=None):
     config = config or cfg.load_config()
     doc = compute_quota(
-        config.get("quota"), today=today, exclude_interfaces=sharing.active_interfaces()
+        config.get("quota"), today=today,
+        exclude_interfaces=quota_excluded_interfaces(config),
     )
     try:
         contract.atomic_write(path or quota_path(), doc)
@@ -321,7 +348,7 @@ def read_quota_state():
     quota = config.get("quota") or {}
     start, end, label, period = period_bounds(quota)
     interfaces = sorted({name for name, _day, _rx, _tx in _safe_days()})
-    doc = compute_quota(quota, exclude_interfaces=sharing.active_interfaces())
+    doc = compute_quota(quota, exclude_interfaces=quota_excluded_interfaces(config))
     return {
         "ok": True,
         "quota": doc,
