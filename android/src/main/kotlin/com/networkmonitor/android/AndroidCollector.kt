@@ -1172,10 +1172,12 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         // octets par application, comme le fait le compagnon sous Linux.
         val activeIfaceExcluded =
             TrafficReconciliation.isActiveIfaceExcluded(activeIface, ignoreInterfaces, sharingSet)
-        // Les buckets ne couvrent que Wi-Fi et mobile : sur Ethernet, VPN ou USB,
-        // les octets par application restent attribués depuis TrafficStats.
+        // Les buckets ne couvrent que Wi-Fi, mobile et les tunnels (qui portent
+        // les octets d'un transport déjà compté) : sur Ethernet ou USB, les
+        // octets par application restent attribués depuis TrafficStats.
         val bucketsOwnActiveIface = bucketActive &&
-            (activeIface.isEmpty() || TrafficReconciliation.isBucketTransport(activeIface))
+            (activeIface.isEmpty() ||
+                TrafficReconciliation.isCoveredByBuckets(activeIface, state.transport))
 
         for ((name, delta) in appDeltas) {
             val total = delta.first + delta.second
@@ -1252,10 +1254,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
 
         // 4. Reste par interface, puis cellules « Non attribué ». En régime
-        // « buckets », seules Wi-Fi et mobile sont déjà couvertes ; les autres
-        // transports (Ethernet, VPN, USB) restent attribués ici.
+        // « buckets », Wi-Fi, mobile et tunnels sont déjà couverts ; les autres
+        // transports (Ethernet, USB) restent attribués ici.
         for ((name, delta) in deltaBytes) {
-            if (bucketActive && TrafficReconciliation.isBucketTransport(name)) continue
             TrafficReconciliation.reconcileRestByInterface(
                 iface = name,
                 delta = delta,
@@ -1267,6 +1268,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
                 model = model,
                 nowWall = nowWall,
                 networkLabel = { NetworkUtil.labelFor(it, state) },
+                bucketActive = bucketActive,
             )
         }
 
