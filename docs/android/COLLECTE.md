@@ -82,6 +82,14 @@ totaux par application ; seul un compteur qui recule sur un ensemble inchangé
 est traité comme un vrai redémarrage (archivage de la journée puis base à
 zéro). Un delta de compteur qui recule sans changement d'ensemble (recréation
 d'interface) compte les octets écoulés depuis la remise à zéro, pas `0`.
+Entre deux processus, `base_rx`/`base_tx` sont restaurés depuis
+`app-totals.json`. Les compteurs étant cumulés depuis le démarrage de
+l'appareil, un redémarrage les fait repartir de zéro : si le relevé courant est
+inférieur à la base restaurée, `CounterBaseline.rebased()` remet la base à zéro
+et `totalsSince` repart de l'heure courante, sans vider les totaux par
+application déjà mesurés par les buckets. Sans ce recalage, `todayRx` restait
+figé à `0` jusqu'à ce que les compteurs dépassent l'ancienne base.
+
 L'interface active est lue via `ConnectivityManager.getActiveNetwork()` et
 `LinkProperties.getInterfaceName()` (API 21+), puis `NetworkCapabilities` pour
 distinguer Wi-Fi, cellulaire, VPN et autre.

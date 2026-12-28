@@ -49,6 +49,16 @@ object CounterBaseline {
         return out
     }
 
+    /**
+     * Compteurs repartis de zéro depuis la base persistée : la base vient d'un
+     * autre processus (redémarrage de l'appareil) et n'a plus de sens. Les
+     * valeurs négatives signalent une base absente, pas un redémarrage.
+     */
+    fun rebased(device: Pair<Long, Long>, base: Pair<Long, Long>): Boolean {
+        if (base.first < 0L || base.second < 0L) return false
+        return device.first < base.first || device.second < base.second
+    }
+
     fun decide(
         previous: Map<String, Pair<Long, Long>>?,
         current: Map<String, Pair<Long, Long>>,

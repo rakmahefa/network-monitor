@@ -396,7 +396,11 @@ l'écran système des informations de l'application
   buckets `NetworkStatsManager.queryDetails` (Wi-Fi et mobile) lorsque
   l'accès « Utilisation des données » est accordé ; sans cet accès, le repli
   `TrafficStats` par UID ne mesure en pratique que Network Monitor et
-  l'interface l'indique clairement. Les compteurs par interface viennent de
+  l'interface l'indique clairement. Un redémarrage de l'appareil remet les
+  compteurs d'interface à zéro : la base du jour persistée
+  (`base_rx`/`base_tx`) est alors recalée (`CounterBaseline.rebased()`) au
+  premier relevé, pour que le total du jour ne reste pas figé à `0`. Les
+  compteurs par interface viennent de
   `TrafficStats.getRxBytes(String)` / `getTxBytes(String)` sur API 31+ (repli
   `/proc/net/dev` si la source API est vide ou indisponible), avec l'erreur
   explicite `compteurs réseau indisponibles` ou `compteurs par interface

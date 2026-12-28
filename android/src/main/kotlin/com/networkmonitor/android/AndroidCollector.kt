@@ -1102,6 +1102,14 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             baseRx = max(baseRx - baseline.removedRx + baseline.addedRx, 0L)
             baseTx = max(baseTx - baseline.removedTx + baseline.addedTx, 0L)
             totalsDirty = true
+        } else if (CounterBaseline.rebased(Pair(deviceRx, deviceTx), Pair(baseRx, baseTx))) {
+            // Compteurs repartis de zéro entre deux processus (redémarrage de
+            // l'appareil) : la base persistée est invalide, mais les octets déjà
+            // mesurés par les buckets restent dans les totaux du jour.
+            baseRx = 0L
+            baseTx = 0L
+            totalsSince = CalendarUtil.localClock(nowWall)
+            totalsDirty = true
         }
 
         // 2 bis. Applications par buckets NetworkStats.
