@@ -359,6 +359,7 @@ class TrafficModel {
             }
         }
         for ((day, facts) in dayFacts) {
+            if (day !in coveredDays) continue
             val target = HashMap<Triple<String, String, String>, TrafficFact>()
             for (fact in facts) mergeFact(target, fact)
             if (target.isNotEmpty()) {
@@ -369,6 +370,7 @@ class TrafficModel {
             }
         }
         for ((hourKey, facts) in hourFacts) {
+            if (hourKey.substringBefore('T') !in coveredDays) continue
             val target = HashMap<Triple<String, String, String>, TrafficFact>()
             for (fact in facts) mergeFact(target, fact)
             if (target.isNotEmpty()) {
