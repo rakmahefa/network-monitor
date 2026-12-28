@@ -63,6 +63,73 @@ class QuotaTests(unittest.TestCase):
         )
         self.assertIn("end doit être après start", errors[0])
 
+    @staticmethod
+    def _config(interface="", ignore=("lo",)):
+        return {
+            "quota": {"enabled": True, "bytes": 10 * 1024 ** 3, "period": "month",
+                      "start": "", "end": "", "interface": interface},
+            "alerts": {"ignore_interfaces": list(ignore)},
+        }
+
+    def test_excluded_interfaces_cover_virtual_sharing_and_ignored(self):
+        with mock.patch.object(prefs.sharing, "active_interfaces", return_value=["ap0"]), \
+                mock.patch.object(prefs.lan, "virtual_interfaces",
+                                  return_value=["docker0", "wg0"]):
+            excluded = prefs.quota_excluded_interfaces(self._config(ignore=("lo", "eth1")))
+        self.assertEqual(excluded, {"ap0", "docker0", "wg0", "lo", "eth1"})
+
+    def test_excluded_interfaces_stop_at_sharing_when_interface_is_chosen(self):
+        with mock.patch.object(prefs.sharing, "active_interfaces", return_value=["ap0"]), \
+                mock.patch.object(prefs.lan, "virtual_interfaces",
+                                  return_value=["docker0", "wg0"]):
+            excluded = prefs.quota_excluded_interfaces(
+                self._config(interface="eth1", ignore=("eth1",))
+            )
+        self.assertEqual(excluded, {"ap0"})
+
+    def test_consumed_drops_virtual_and_ignored_interfaces(self):
+        entries = [
+            ("eth0", date(2026, 12, 2), 5 * 1024 ** 3, 0),
+            ("wg0", date(2026, 12, 2), 5 * 1024 ** 3, 0),
+            ("docker0", date(2026, 12, 2), 5 * 1024 ** 3, 0),
+            ("eth1", date(2026, 12, 2), 1024 ** 3, 0),
+        ]
+        config = self._config(ignore=("lo", "eth1"))
+        with mock.patch.object(prefs.sharing, "active_interfaces", return_value=[]), \
+                mock.patch.object(prefs.lan, "virtual_interfaces",
+                                  return_value=["docker0", "wg0"]):
+            excluded = prefs.quota_excluded_interfaces(config)
+        doc = prefs.compute_quota(config["quota"], today=date(2026, 12, 10),
+                                  days=entries, exclude_interfaces=excluded)
+        self.assertEqual(doc["consumed"], 5 * 1024 ** 3)
+
+    def test_chosen_interface_is_counted_despite_exclusions(self):
+        quota = {"enabled": True, "bytes": 10 * 1024 ** 3, "period": "custom",
+                 "start": "2026-12-01", "end": "2026-12-31", "interface": "wg0"}
+        entries = [
+            ("wg0", date(2026, 12, 2), 2 * 1024 ** 3, 0),
+            ("eth0", date(2026, 12, 2), 1024 ** 3, 0),
+        ]
+        doc = prefs.compute_quota(quota, today=date(2026, 12, 10), days=entries,
+                                  exclude_interfaces={"wg0"})
+        self.assertEqual(doc["consumed"], 2 * 1024 ** 3)
+
+    def test_publish_quota_writes_filtered_consumed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            days = [
+                ("eth0", date(2026, 12, 2), 3 * 1024 ** 3, 0),
+                ("wg0", date(2026, 12, 2), 3 * 1024 ** 3, 0),
+            ]
+            with mock.patch.object(prefs.sharing, "active_interfaces", return_value=[]), \
+                    mock.patch.object(prefs.lan, "virtual_interfaces", return_value=["wg0"]), \
+                    mock.patch.object(prefs, "vnstat_days", return_value=days):
+                doc = prefs.publish_quota(self._config(), path=tmp_path / "quota.json",
+                                          today=date(2026, 12, 10))
+            written = json.loads((tmp_path / "quota.json").read_text(encoding="utf-8"))
+        self.assertEqual(doc["consumed"], 3 * 1024 ** 3)
+        self.assertEqual(written["consumed"], 3 * 1024 ** 3)
+
 
 class PersistenceTests(unittest.TestCase):
     def test_save_tracking_writes_config_and_doc(self):

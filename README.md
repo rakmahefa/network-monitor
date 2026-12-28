@@ -227,7 +227,7 @@ ensuite le service avec `systemctl --user restart`.
 | `alerts.summary_notification` | `true` | résumé persistant « Données utilisées aujourd'hui » sur bureau (voir ci-dessous) |
 | `alerts.continuous` | `false` | suivi continu Android (service de premier plan, relance au boot si le constructeur le permet) |
 | `alerts.min_app_bytes` | `4096` | trafic minimal pour suivre une application |
-| `alerts.ignore_interfaces` | `["lo"]` | interfaces ignorées : compteurs et octets par application |
+| `alerts.ignore_interfaces` | `["lo"]` | interfaces ignorées : compteurs, octets par application et quota |
 | `devices.refresh_s` | `30` | rafraîchissement de la liste des appareils |
 
 Le démon accepte aussi `--threshold-mb`, `--cooldown`, `--min-app-kb`,
@@ -254,6 +254,16 @@ d'action décrit l'état avant la décision de l'utilisateur). Une seule action
 est possible à la fois.
 
 ### Alertes de quota
+
+Le consommé du quota (bureau) est la somme des jours vnstat, interface par
+interface. Comme pour `traffic.json`, `ssid.json` et `app-totals.json`, les
+interfaces virtuelles (`docker0`, `veth*`, `br-*`, `virbr*`, `wg*`, `tun*`,
+`tailscale*`, `ifb*`…, voir `lan.virtual_interfaces()`), les interfaces de
+partage Wi-Fi actives et celles de `alerts.ignore_interfaces` sont exclues :
+un VPN ou des conteneurs ne gonflent plus `consumed` d'un facteur 2 à 3, et
+les alertes 90 % / 100 % ne partent plus trop tôt. Une interface choisie
+explicitement dans les réglages (`quota.interface`) reste comptée telle quelle,
+même si elle figure dans `alerts.ignore_interfaces`.
 
 Le démon d'alertes (bureau) et le collecteur Android appliquent les mêmes
 seuils fixes : avertissement à 90 % du quota, dépassement à 100 %, une seule
