@@ -1,5 +1,6 @@
 package com.networkmonitor.android
 
+import android.net.NetworkCapabilities
 import kotlin.math.min
 
 /**
@@ -24,6 +25,28 @@ object TrafficReconciliation {
      */
     fun isBucketTransport(iface: String): Boolean =
         NetworkUtil.isWifiName(iface) || NetworkUtil.isMobileName(iface)
+
+    // Préfixes des interfaces de tunnel (WireGuard, ZeroTier, Tailscale, tap…).
+    private val tunnelPrefixes = listOf("tun", "tap", "wg", "zt", "tailscale")
+
+    /**
+     * Un tunnel VPN transporte les octets d'un réseau physique déjà compté par
+     * les buckets `NetworkStats` : l'attribuer depuis `TrafficStats` le
+     * compterait deux fois.
+     */
+    fun isTunnel(iface: String, transport: Int = TRANSPORT_UNKNOWN): Boolean {
+        if (transport == NetworkCapabilities.TRANSPORT_VPN) return true
+        val lower = iface.lowercase()
+        return lower.isNotEmpty() && tunnelPrefixes.any { lower.startsWith(it) }
+    }
+
+    /**
+     * Vrai quand les buckets `NetworkStats` couvrent déjà le trafic de cette
+     * interface : Wi-Fi, mobile, ou tunnel dont le transport physique est
+     * compté par ailleurs. Ethernet et USB restent hors de leur périmètre.
+     */
+    fun isCoveredByBuckets(iface: String, transport: Int = TRANSPORT_UNKNOWN): Boolean =
+        isBucketTransport(iface) || isTunnel(iface, transport)
 
     fun isInterfaceExcluded(
         iface: String,
@@ -76,7 +99,8 @@ object TrafficReconciliation {
 
     /**
      * Ajoute le reste d'une interface non attribué aux applications. Retourne
-     * faux (aucun `model.add`) pour les interfaces ignorées ou de partage.
+     * faux (aucun `model.add`) pour les interfaces ignorées, de partage, ou
+     * déjà couvertes par les buckets `NetworkStats`.
      */
     fun reconcileRestByInterface(
         iface: String,
@@ -89,8 +113,10 @@ object TrafficReconciliation {
         model: TrafficModel,
         nowWall: Long,
         networkLabel: (String) -> String,
+        bucketActive: Boolean = false,
     ): Boolean {
         if (isInterfaceExcluded(iface, ignoreInterfaces, sharingSet)) return false
+        if (bucketActive && isCoveredByBuckets(iface)) return false
         if (delta.first + delta.second == 0L) return false
         val network = if (iface == activeIface) activeNetwork else networkLabel(iface)
         val budget = appBytesByNetIface[Pair(network, iface)] ?: Pair(0L, 0L)

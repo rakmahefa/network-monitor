@@ -1,5 +1,6 @@
 package com.networkmonitor.android
 
+import android.net.NetworkCapabilities
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -164,6 +165,75 @@ class TrafficReconciliationTest {
     }
 
     @Test
+    fun tunnelInterfacesAreDetected() {
+        assertTrue(TrafficReconciliation.isTunnel("tun0"))
+        assertTrue(TrafficReconciliation.isTunnel("wg0"))
+        assertTrue(TrafficReconciliation.isTunnel("tailscale0"))
+        assertTrue(TrafficReconciliation.isTunnel("ztabcdef"))
+        assertTrue(TrafficReconciliation.isTunnel("tap0"))
+        assertFalse(TrafficReconciliation.isTunnel("eth0"))
+        assertFalse(TrafficReconciliation.isTunnel("usb0"))
+        assertFalse(TrafficReconciliation.isTunnel("wlan0"))
+        assertFalse(TrafficReconciliation.isTunnel(""))
+        assertTrue(TrafficReconciliation.isTunnel("ppp0", NetworkCapabilities.TRANSPORT_VPN))
+    }
+
+    @Test
+    fun tunnelsAreCoveredByBucketsButEthernetIsNot() {
+        assertTrue(TrafficReconciliation.isCoveredByBuckets("wlan0"))
+        assertTrue(TrafficReconciliation.isCoveredByBuckets("rmnet_data0"))
+        assertTrue(TrafficReconciliation.isCoveredByBuckets("tun0"))
+        assertTrue(TrafficReconciliation.isCoveredByBuckets("iface0", NetworkCapabilities.TRANSPORT_VPN))
+        assertFalse(TrafficReconciliation.isCoveredByBuckets("eth0"))
+        assertFalse(TrafficReconciliation.isCoveredByBuckets("usb0"))
+    }
+
+    @Test
+    fun vpnActiveInterfaceDoesNotFeedAppTotalsWhileBucketsAreActive() {
+        val bucketActive = true
+        val covered = TrafficReconciliation.isCoveredByBuckets("tun0", NetworkCapabilities.TRANSPORT_VPN)
+        assertTrue(covered)
+
+        val result = runAppDelta(activeIface = "tun0", bucketActive = bucketActive && covered)
+
+        assertFalse(result.totalsUpdated)
+        assertTrue(result.totalsApps.isEmpty())
+        assertTrue(result.model.days.isEmpty())
+        assertTrue(result.model.hours.isEmpty())
+        assertTrue(result.hoursModel.isEmpty())
+        assertEquals(
+            Pair(1_000L, 400L),
+            result.appBytesByNetIface[Pair("Maison", "tun0")],
+        )
+    }
+
+    @Test
+    fun vpnActiveInterfaceStillFeedsAppTotalsWithoutBuckets() {
+        val result = runAppDelta(activeIface = "tun0", bucketActive = false)
+
+        assertTrue(result.totalsUpdated)
+        assertEquals(Pair(1_000L, 400L), result.totalsApps["Firefox"])
+        assertEquals(
+            Pair(1_000L, 400L),
+            result.model.days[dayKey]?.get(Triple("Firefox", "Maison", "tun0"))
+                ?.let { Pair(it.rx, it.tx) },
+        )
+    }
+
+    @Test
+    fun restLoopSkipsTunnelsAndBucketTransportsWhenBucketsAreActive() {
+        for (iface in listOf("tun0", "wg0", "wlan0", "rmnet_data0")) {
+            val result = restResult(iface, bucketActive = true)
+            assertFalse("reste compté pour $iface", result.added)
+            assertTrue("fait ajouté pour $iface", result.model.days.isEmpty())
+            assertEquals(0, result.labelCalls)
+        }
+
+        val ethernet = restResult("eth0", bucketActive = true)
+        assertTrue(ethernet.added)
+    }
+
+    @Test
     fun restLoopAddsRemainderAfterAppBudget() {
         val model = TrafficModel()
         val result = restResult(
@@ -195,6 +265,7 @@ class TrafficReconciliationTest {
         sharingSet: Set<String> = emptySet(),
         appBytesByNetIface: Map<Pair<String, String>, Pair<Long, Long>> = emptyMap(),
         model: TrafficModel = TrafficModel(),
+        bucketActive: Boolean = false,
     ): RestResult {
         var labelCalls = 0
         val added = TrafficReconciliation.reconcileRestByInterface(
@@ -211,6 +282,7 @@ class TrafficReconciliationTest {
                 labelCalls += 1
                 "Autre"
             },
+            bucketActive = bucketActive,
         )
         return RestResult(added, model, labelCalls)
     }
