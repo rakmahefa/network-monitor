@@ -734,24 +734,32 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val cache = synchronized(bucketLock) { bucketState.cache } ?: return false
         if (cache.day != today) return false
         if (cache.fetchedAtMs <= appBucketAppliedMs) return false
+        val model = trafficModel
+        // Les buckets ne couvrent que Wi-Fi, mobile et tunnels : la part
+        // Ethernet/USB du jour, mesurée depuis TrafficStats, doit survivre au
+        // remplacement des totaux par les buckets.
+        val coveredIface = { iface: String -> TrafficReconciliation.isCoveredByBuckets(iface) }
         val dayApps: Map<String, Pair<Long, Long>> = cache.days[today] ?: emptyMap()
-        val nextTotals = LinkedHashMap(dayApps)
+        val nextTotals = AppTotals.merge(dayApps, model?.days?.get(today)?.values ?: emptyList(), coveredIface)
         if (nextTotals != totalsApps || totalsSource != "networkstats") totalsDirty = true
-        totalsApps = nextTotals
+        totalsApps = LinkedHashMap(nextTotals)
         totalsSource = "networkstats"
         val hours = appHours ?: HashMap<String, MutableMap<Int, MutableMap<String, Pair<Long, Long>>>>().also {
             appHours = it
         }
-        hours[today] = mutableHours(cache.hours[today] ?: emptyMap())
+        hours[today] = AppTotals.mergeHours(
+            cache.hours[today] ?: emptyMap(),
+            AppTotals.factsByHour(model?.hours ?: emptyMap(), today),
+            coveredIface,
+        )
         for ((day, dayHours) in cache.hours) {
             if (day == today) continue
             hours[day] = mutableHours(dayHours)
         }
         for ((day, apps) in cache.days) {
             if (day == today) continue
-            archiveNamedDay(day, apps)
+            archiveNamedDay(day, AppTotals.merge(apps, model?.days?.get(day)?.values ?: emptyList(), coveredIface))
         }
-        val model = trafficModel
         if (model != null) {
             applyBucketTraffic(model, cache, today, state, knownInterfaces)
         }
