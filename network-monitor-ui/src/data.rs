@@ -786,18 +786,45 @@ pub fn bucket_share(energy: u64, total: u64) -> f64 {
     }
 }
 
-/// Totaux par jour de l'historique horaire, du plus récent au plus ancien.
-fn day_list(points: &[HourPoint]) -> Vec<DayUse> {
-    let mut map: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+/// Totaux par jour de l'historique horaire, du plus récent au plus ancien,
+/// pour les `days` navigables (aujourd'hui inclus, même sans mesure).
+fn day_list(points: &[HourPoint], days: &[String]) -> Vec<DayUse> {
+    let mut map: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
     for point in points {
-        let slot = map.entry(point.0.clone()).or_insert((0, 0));
+        let slot = map.entry(point.0.as_str()).or_insert((0, 0));
         slot.0 += point.3;
         slot.1 += point.4;
     }
-    map.into_iter()
+    days.iter()
         .rev()
-        .map(|(day, (rx, tx))| DayUse { label: label_from_date(&day), day, rx, tx })
+        .map(|day| {
+            let (rx, tx) = map.get(day.as_str()).copied().unwrap_or((0, 0));
+            DayUse { label: label_from_date(day), day: day.clone(), rx, tx }
+        })
         .collect()
+}
+
+/// Jours navigables : ceux de l'historique horaire plus aujourd'hui.
+///
+/// Aujourd'hui n'a pas forcément de point horaire (vnstat n'a pas encore écrit
+/// l'heure courante, appareil éteint, mode avion). L'ajouter garde l'index de
+/// « Jours » aligné sur `day_offset` : l'élément 0 reste aujourd'hui.
+fn navigable_days(points: &[HourPoint], current_day: &str) -> Vec<String> {
+    let mut days: Vec<String> = points.iter().map(|point| point.0.clone()).collect();
+    days.push(current_day.to_string());
+    days.sort();
+    days.dedup();
+    days
+}
+
+/// Jour de référence du graphique : aujourd'hui tant qu'on ne remonte pas
+/// l'historique, le jour ciblé sinon.
+fn chart_day_for(offset: i64, current_day: &str, target: &str) -> String {
+    if offset == 0 {
+        current_day.to_string()
+    } else {
+        target.to_string()
+    }
 }
 
 /// Totaux par jour du quotidien vnstat, du plus récent au plus ancien.
@@ -1868,9 +1895,9 @@ fn collect(view: &View) -> Snapshot {
         &all_points,
     );
 
-    let mut days: Vec<String> = points.iter().map(|point| point.0.clone()).collect();
-    days.sort();
-    days.dedup();
+    // La semaine et le mois en cours s'arrêtent toujours à aujourd'hui.
+    let current_day = today();
+    let days = navigable_days(&points, &current_day);
     let max_offset = days.len().saturating_sub(1) as i64;
     let period = match view.apps_period {
         7 => 7,
@@ -1891,10 +1918,10 @@ fn collect(view: &View) -> Snapshot {
         .unwrap_or_default();
 
     // La semaine et le mois en cours s'arrêtent toujours à aujourd'hui.
-    let current_day = today();
     let week = week_for_day(&day_points, &current_day);
     let month_days = month_days_for(&day_points, &current_day);
-    let bins = bins_for_day(&points, &target);
+    let chart_day = chart_day_for(offset, &current_day, &target);
+    let bins = bins_for_day(&points, &chart_day);
     let period_rx = bins.iter().map(|bin| bin.rx).sum();
     let period_tx = bins.iter().map(|bin| bin.tx).sum();
 
@@ -1936,7 +1963,7 @@ fn collect(view: &View) -> Snapshot {
     let mut list = totals.apps;
 
     // ---- Période partagée : 1, 7 ou 30 (fenêtre calendaire en cours) ----
-    let chart_days = day_list(&points);
+    let chart_days = day_list(&points, &days);
     let all_day_uses = day_uses_from_daily(&all_day_points);
     let archive = read_archive();
     let aggregate = aggregate_period(
@@ -2004,7 +2031,7 @@ fn collect(view: &View) -> Snapshot {
         ssid_month_apps = apps;
     }
 
-    let shown_day = if offset == 0 { today_str.clone() } else { target.clone() };
+    let shown_day = chart_day;
     let events = read_events();
     let alerts = alert_count(&events, &shown_day);
     let alerts_list = alerts_for(&events, &shown_day);
@@ -2498,10 +2525,45 @@ mod tests {
     }
 
     #[test]
+    fn today_is_the_chart_day_even_without_hourly_data() {
+        // vnstat n'a pas encore publié l'heure courante (ou appareil éteint) :
+        // l'écran « Aujourd'hui » ne doit pas afficher les barres de la veille.
+        let points = vec![
+            ("2026-12-13".to_string(), 9, 0, 70, 7),
+            ("2026-12-14".to_string(), 9, 0, 40, 4),
+            ("2026-12-14".to_string(), 10, 0, 60, 6),
+        ];
+        let days = navigable_days(&points, "2026-12-15");
+        assert_eq!(days.last().unwrap(), "2026-12-15");
+        assert_eq!(days[days.len() - 2], "2026-12-14");
+
+        // La liste « Jours » est indexée comme `day_offset` : l'élément 0 est
+        // aujourd'hui, même sans mesure, et affiche zéro.
+        let list = day_list(&points, &days);
+        assert_eq!(list[0].day, "2026-12-15");
+        assert_eq!((list[0].rx, list[0].tx), (0, 0));
+        assert_eq!(list[1].day, "2026-12-14");
+        assert_eq!((list[1].rx, list[1].tx), (100, 10));
+
+        let target = days.last().unwrap().clone();
+        let today_bins = bins_for_day(&points, &chart_day_for(0, "2026-12-15", &target));
+        assert!(today_bins.iter().all(|bin| bin.rx == 0 && bin.tx == 0));
+        // Remonter d'un jour garde les barres du jour ciblé.
+        let yesterday = days[days.len() - 2].clone();
+        let yesterday_bins = bins_for_day(&points, &chart_day_for(1, "2026-12-15", &yesterday));
+        assert_eq!(yesterday_bins.iter().map(|bin| bin.rx).sum::<u64>(), 100);
+
+        // Un jour déjà couvert par l'horaire n'est pas dupliqué.
+        assert_eq!(navigable_days(&points, "2026-12-14").len(), 2);
+    }
+
+    #[test]
     fn history_scope_is_global_despite_interface_filter() {
         let data = hours_fixture();
-        let filtered = day_list(&hourly_points(&data, Some("eth0")));
-        let global = day_list(&hourly_points(&data, None));
+        let filtered_points = hourly_points(&data, Some("eth0"));
+        let global_points = hourly_points(&data, None);
+        let filtered = day_list(&filtered_points, &navigable_days(&filtered_points, "2026-12-13"));
+        let global = day_list(&global_points, &navigable_days(&global_points, "2026-12-13"));
         assert_eq!(filtered.len(), 1);
         assert_eq!(global.len(), 2);
 
