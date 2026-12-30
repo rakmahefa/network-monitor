@@ -87,6 +87,20 @@ class QuotaTests(unittest.TestCase):
             )
         self.assertEqual(excluded, {"ap0"})
 
+    def test_traffic_excluded_interfaces_union_independent_of_quota_interface(self):
+        with mock.patch.object(prefs.sharing, "active_interfaces", return_value=["ap0"]), \
+                mock.patch.object(prefs.lan, "virtual_interfaces",
+                                  return_value=["docker0", "wg0"]):
+            excluded = prefs.traffic_excluded_interfaces(
+                self._config(interface="eth1", ignore=("lo", "eth1"))
+            )
+        self.assertEqual(excluded, {"ap0", "docker0", "wg0", "lo", "eth1"})
+
+    def test_published_doc_lists_excluded_interfaces_sorted(self):
+        doc = prefs.compute_quota({"enabled": False}, today=date(2026, 12, 10),
+                                  excluded_interfaces={"wg0", "docker0"})
+        self.assertEqual(doc["excluded_interfaces"], ["docker0", "wg0"])
+
     def test_consumed_drops_virtual_and_ignored_interfaces(self):
         entries = [
             ("eth0", date(2026, 12, 2), 5 * 1024 ** 3, 0),
@@ -129,6 +143,7 @@ class QuotaTests(unittest.TestCase):
             written = json.loads((tmp_path / "quota.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["consumed"], 3 * 1024 ** 3)
         self.assertEqual(written["consumed"], 3 * 1024 ** 3)
+        self.assertEqual(written["excluded_interfaces"], ["lo", "wg0"])
 
 
 class PersistenceTests(unittest.TestCase):
