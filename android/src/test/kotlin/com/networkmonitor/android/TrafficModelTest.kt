@@ -116,6 +116,64 @@ class TrafficModelTest {
         assertEquals(Pair(5000L, 500L), hour[Triple("Firefox", "Maison", "wlan0")]?.let { Pair(it.rx, it.tx) })
     }
 
+    @Test
+    fun replaceDaysIgnoresFactsOutsideCoveredDays() {
+        val model = TrafficModel()
+        model.load(
+            TrafficStore(
+                hours = listOf(
+                    TrafficBucket(
+                        "2026-12-21T23",
+                        listOf(TrafficFact("Firefox", "Maison", "wlan0", 1000L, 100L)),
+                    ),
+                ),
+                days = listOf(
+                    TrafficBucket(
+                        "2026-12-21",
+                        listOf(TrafficFact("Firefox", "Maison", "wlan0", 1000L, 100L)),
+                    ),
+                ),
+            ),
+        )
+        // Le cache NetworkStats porte la veille et le jour courant : seuls les
+        // jours de `coveredDays` doivent être réécrits, la veille reste intacte.
+        repeat(3) {
+            model.replaceDays(
+                coveredDays = setOf("2026-12-22"),
+                dayFacts = mapOf(
+                    "2026-12-21" to listOf(TrafficFact("Firefox", "Maison", "wlan0", 1000L, 100L)),
+                    "2026-12-22" to listOf(TrafficFact("Firefox", "Maison", "wlan0", 2000L, 200L)),
+                ),
+                hourFacts = mapOf(
+                    "2026-12-21T23" to listOf(TrafficFact("Firefox", "Maison", "wlan0", 1000L, 100L)),
+                    "2026-12-22T09" to listOf(TrafficFact("Firefox", "Maison", "wlan0", 2000L, 200L)),
+                ),
+            )
+        }
+
+        val yesterday = model.days["2026-12-21"].orEmpty()
+        assertEquals(
+            Pair(1000L, 100L),
+            yesterday[Triple("Firefox", "Maison", "wlan0")]?.let { Pair(it.rx, it.tx) },
+        )
+        val yesterdayHour = model.hours["2026-12-21T23"].orEmpty()
+        assertEquals(
+            Pair(1000L, 100L),
+            yesterdayHour[Triple("Firefox", "Maison", "wlan0")]?.let { Pair(it.rx, it.tx) },
+        )
+        // Le jour couvert est remplacé par le bucket, pas additionné à chaque passage.
+        val today = model.days["2026-12-22"].orEmpty()
+        assertEquals(
+            Pair(2000L, 200L),
+            today[Triple("Firefox", "Maison", "wlan0")]?.let { Pair(it.rx, it.tx) },
+        )
+        val todayHour = model.hours["2026-12-22T09"].orEmpty()
+        assertEquals(
+            Pair(2000L, 200L),
+            todayHour[Triple("Firefox", "Maison", "wlan0")]?.let { Pair(it.rx, it.tx) },
+        )
+    }
+
     private fun bucketArray(cells: Map<Triple<String, String, String>, TrafficFact>): JSONArray {
         val array = JSONArray()
         for (fact in cells.values.sortedWith(
