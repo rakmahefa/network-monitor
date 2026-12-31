@@ -4,7 +4,9 @@ pkgname=network-monitor-nightly
 pkgver=0.0.0
 pkgrel=1
 pkgdesc="Surveillance réseau : interface Rust et compagnon Python (nightly)"
-arch=('x86_64')
+# La CI construit x86_64 et aarch64 ; makepkg choisit l'architecture via
+# CARCH (voir --config) et l'archive correspondante via $CARCH.
+arch=('x86_64' 'aarch64')
 url="https://github.com/rakmahefa/network-monitor"
 license=('MIT')
 provides=('network-monitor')
@@ -14,7 +16,7 @@ optdepends=('nmap: balayage du réseau local'
             'libnotify: notifications de bureau'
             'networkmanager: nom du Wi-Fi (SSID)')
 # L'archive est produite par la CI ; la somme est remplacée à la construction.
-source=("$pkgname-$pkgver-x86_64.tar.gz")
+source=("$pkgname-$pkgver-$CARCH.tar.gz")
 sha256sums=('SKIP')
 options=('!debug')
 # Redémarre le démon network-monitor-alertd après installation ou mise à jour.

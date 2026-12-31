@@ -47,6 +47,45 @@ jobs:
           path: network-monitor-ci-x86_64.tar.gz
           retention-days: 7
 
+  rust-arm:
+    name: Compilation Rust (UI, aarch64)
+    # Runner arm64 natif : compiler webkit2gtk/gtk3 depuis x86_64 exigerait
+    # une sysroot ARM complète.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dépendances système
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libxdo-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: network-monitor-ui
+          prefix-key: arm
+
+      # Tests et lint restent dans le job x86_64 : ici on vérifie seulement que
+      # le code compile pour aarch64 et on fournit le binaire du paquet ARM.
+      - name: Compilation (release)
+        run: cargo build --release --locked --manifest-path network-monitor-ui/Cargo.toml
+
+      - name: Archive du binaire
+        run: |
+          set -euo pipefail
+          strip -s network-monitor-ui/target/release/network-monitor -o /tmp/network-monitor
+          tar -C /tmp -czf network-monitor-ci-aarch64.tar.gz network-monitor
+          ls -l network-monitor-ci-aarch64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: network-monitor-ci-arm
+          path: network-monitor-ci-aarch64.tar.gz
+          retention-days: 7
+
   nightly:
     name: Paquet pacman nightly
     needs: rust
@@ -101,6 +140,68 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: network-monitor-nightly-pkg
+          path: dist/*.pkg.tar.zst
+          retention-days: 7
+
+  nightly-arm:
+    name: Paquet pacman nightly (aarch64)
+    needs: rust-arm
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Outils de compilation
+        run: pacman -Syu --noconfirm --needed base-devel git
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: network-monitor-ci-arm
+          path: dl
+
+      - name: Archive du jour (aarch64)
+        run: |
+          set -euo pipefail
+          BASE=$(grep -m1 '^version' network-monitor-ui/Cargo.toml | cut -d'"' -f2)
+          VER="$BASE.nightly.$(date -u +%Y%m%d)"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "STAGE=network-monitor-nightly-$VER" >> "$GITHUB_ENV"
+          tar -xzf dl/network-monitor-ci-aarch64.tar.gz -C dl
+          mkdir -p "network-monitor-nightly-$VER"
+          install -m755 dl/network-monitor "network-monitor-nightly-$VER/network-monitor"
+          cp -r network-monitor-companion packaging LICENSE README.md "network-monitor-nightly-$VER/"
+          find "network-monitor-nightly-$VER" -name '__pycache__' -type d \
+            -prune -exec rm -rf {} +
+          tar -czf "network-monitor-nightly-$VER-aarch64.tar.gz" "network-monitor-nightly-$VER"
+          ls -l "network-monitor-nightly-$VER-aarch64.tar.gz"
+
+      - name: Construction du paquet
+        run: |
+          set -euo pipefail
+          SUM=$(sha256sum "$STAGE-aarch64.tar.gz" | cut -d' ' -f1)
+          mkdir -p /tmp/pkg && cd /tmp/pkg
+          cp "$GITHUB_WORKSPACE/packaging/arch/PKGBUILD-nightly" PKGBUILD
+          cp "$GITHUB_WORKSPACE/packaging/arch/network-monitor.install" .
+          sed -i "s/^pkgver=.*/pkgver=$VER/" PKGBUILD
+          sed -i "s/^sha256sums=.*/sha256sums=('$SUM')/" PKGBUILD
+          cp "$GITHUB_WORKSPACE/$STAGE-aarch64.tar.gz" .
+          # Le conteneur Arch n'existe qu'en x86_64 : l'architecture cible vient
+          # de la configuration makepkg, pas de uname.
+          sed -e 's/^CARCH=.*/CARCH="aarch64"/' \
+              -e 's/^CHOST=.*/CHOST="aarch64-unknown-linux-gnu"/' \
+              /etc/makepkg.conf > /tmp/makepkg-aarch64.conf
+          useradd -m builder
+          chown -R builder:builder /tmp/pkg
+          su builder -c 'cd /tmp/pkg && makepkg -f --nodeps --noconfirm --config /tmp/makepkg-aarch64.conf'
+          PKG=$(ls network-monitor-nightly-*.pkg.tar.zst | grep -v -- '-debug')
+          echo "paquet : $PKG"
+          bsdtar -xOf "$PKG" .PKGINFO | grep -E '^(pkgname|pkgver|arch|depend|provides) '
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$PKG" "$GITHUB_WORKSPACE/dist/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: network-monitor-nightly-pkg-arm
           path: dist/*.pkg.tar.zst
           retention-days: 7
 
