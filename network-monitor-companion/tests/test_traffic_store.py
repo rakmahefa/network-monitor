@@ -220,7 +220,7 @@ class TrafficTrackerTests(unittest.TestCase):
             ssid="Maison 5G",
             ssid_interface="wlan0",
             wireless=["wlan0"],
-            apps={("firefox", "Maison 5G", "wlan0"): (120, 20)},
+            apps={("firefox", "wlan0"): (120, 20)},
             moment=epoch(2026, 12, 18, 14),
         )
         cells = doc["hours"]["2026-12-18T14"]
@@ -238,12 +238,29 @@ class TrafficTrackerTests(unittest.TestCase):
         self.assertEqual(doc["days"]["2026-12-18"], cells)
         self.assertEqual(doc["kind"], "traffic-store")
 
+    def test_app_cells_use_the_network_of_the_interface_window(self):
+        tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
+        doc = tracker.record(
+            {"wlan0": (1000.0, 0.0)},
+            elapsed=1.0,
+            ssid="Bureau",
+            ssid_interface="wlan0",
+            wireless=["wlan0"],
+            apps={("firefox", "wlan0"): (1000, 0)},
+            moment=epoch(2026, 12, 18, 14),
+        )
+        # Aucun reliquat : les octets applicatifs portent le réseau du tick.
+        self.assertEqual(
+            doc["hours"]["2026-12-18T14"],
+            [{"app": "firefox", "network": "Bureau", "iface": "wlan0", "rx": 1000, "tx": 0}],
+        )
+
     def test_app_budget_is_not_subtracted_from_another_ethernet_interface(self):
         tracker = traffic_store.TrafficTracker(path=self.path, save_seconds=0.0)
         doc = tracker.record(
             {"eth0": (50.0, 0.0), "eth1": (50.0, 0.0)},
             elapsed=1.0,
-            apps={("firefox", "Hors Wi-Fi", "eth0"): (100, 0)},
+            apps={("firefox", "eth0"): (100, 0)},
             moment=epoch(2026, 12, 18, 14),
         )
         cells = doc["hours"]["2026-12-18T14"]
@@ -265,9 +282,9 @@ class TrafficTrackerTests(unittest.TestCase):
             ssid_interface="wlan0",
             wireless=["wlan0"],
             apps={
-                ("firefox", "Hors Wi-Fi", "tun0"): (1_000_000, 0),
-                ("firefox", "Hors Wi-Fi", "ap0"): (1_000_000, 0),
-                ("firefox", "Maison 5G", "wlan0"): (100, 10),
+                ("firefox", "tun0"): (1_000_000, 0),
+                ("firefox", "ap0"): (1_000_000, 0),
+                ("firefox", "wlan0"): (100, 10),
             },
             moment=epoch(2026, 12, 18, 14),
             exclude_interfaces=("tun0", "ap0"),
@@ -301,7 +318,7 @@ class TrafficTrackerTests(unittest.TestCase):
             ssid="Maison",
             ssid_interface="wlan0",
             wireless=["wlan0"],
-            apps={("firefox", "Maison", "wlan0"): (50, 0)},
+            apps={("firefox", "wlan0"): (50, 0)},
             moment=epoch(2026, 12, 18, 10),
         )
         cells = doc["hours"]["2026-12-18T10"]
@@ -364,7 +381,7 @@ class TrafficTrackerTests(unittest.TestCase):
             ssid="Maison 5G",
             ssid_interface="wlan0",
             wireless=["wlan0"],
-            apps={("firefox", "Maison 5G", "wlan0"): (100, 10)},
+            apps={("firefox", "wlan0"): (100, 10)},
             moment=epoch(2026, 12, 18, 14),
         )
         raw = self.path.read_text(encoding="utf-8")
@@ -432,7 +449,7 @@ class VirtualInterfaceTests(unittest.TestCase):
         doc = tracker.record(
             {"eth0": (100.0, 10.0), "docker0": (100.0, 10.0), "wg0": (100.0, 10.0)},
             elapsed=1.0,
-            apps={("firefox", "Hors Wi-Fi", "wg0"): (100, 10)},
+            apps={("firefox", "wg0"): (100, 10)},
             moment=epoch(2026, 12, 18, 14),
             exclude_interfaces=("docker0", "wg0"),
         )

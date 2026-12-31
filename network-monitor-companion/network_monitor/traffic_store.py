@@ -329,12 +329,13 @@ class TrafficTracker:
         self._ensure()
         moment = time.time() if moment is None else moment
 
-        # 1. Octets par application, déjà attribués à un réseau et une interface.
+        # 1. Octets par application, étiquetés ici avec le même libellé réseau
+        #    que les octets d'interface de la fenêtre.
         excluded = set(exclude_interfaces or ())
         app_total = {}
         for key, pair in (apps or {}).items():
             try:
-                app, network, iface = key
+                app, iface = key
                 rx, tx = int(pair[0]), int(pair[1])
             except (TypeError, ValueError, IndexError):
                 continue
@@ -342,6 +343,9 @@ class TrafficTracker:
                 continue
             if iface and iface in excluded:
                 continue
+            network = label_for(
+                iface, ssid=ssid, ssid_interface=ssid_interface, wireless=wireless
+            )
             slot = app_total.setdefault((network, iface), [0, 0])
             slot[0] += rx
             slot[1] += tx

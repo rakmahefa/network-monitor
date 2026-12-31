@@ -53,7 +53,7 @@ ESTAB 0 0 10.0.0.20:40001 203.0.113.11:443 users:(\"firefox\",pid=1,fd=4) ino:11
                 ssid="Maison 5G",
                 ssid_interface="wlan0",
                 wireless=["wlan0"],
-                apps=cells,
+                apps=alertd.app_bytes_by_interface(app_by_interface),
                 moment=datetime(2026, 12, 18, 14).timestamp(),
             )
 
@@ -66,6 +66,43 @@ ESTAB 0 0 10.0.0.20:40001 203.0.113.11:443 users:(\"firefox\",pid=1,fd=4) ino:11
                 {"app": "firefox", "network": "Maison 5G", "iface": "wlan0", "rx": 120, "tx": 20},
             ],
         )
+
+    def test_app_bytes_by_interface_drops_ignored_and_unresolved_sockets(self):
+        cells = alertd.app_bytes_by_interface(
+            {
+                ("firefox", "wlan0"): (100, 10),
+                ("firefox", "tun0"): (900, 90),
+                ("code", ""): (5, 5),
+            },
+            ignore=("tun0",),
+        )
+        self.assertEqual(cells, {("firefox", "wlan0"): (100, 10)})
+
+    def test_network_change_between_socket_window_and_tick_does_not_double_count(self):
+        app_by_interface = {("firefox", "wlan0"): (1000, 0)}
+        # Fenêtre socket lue quand « Maison » était le réseau actif.
+        cells = alertd.app_bytes_by_interface(app_by_interface)
+        with tempfile.TemporaryDirectory() as temp:
+            tracker = traffic_store.TrafficTracker(
+                path=Path(temp) / "traffic.json", save_seconds=0.0
+            )
+            # Le tick relit le SSID : « Bureau » est le réseau de la fenêtre.
+            doc = tracker.record(
+                {"wlan0": (1000.0, 0.0)},
+                elapsed=1.0,
+                ssid="Bureau",
+                ssid_interface="wlan0",
+                wireless=["wlan0"],
+                apps=cells,
+                moment=datetime(2026, 12, 31, 19).timestamp(),
+            )
+        recorded = doc["hours"]["2026-12-31T19"]
+        self.assertEqual(
+            recorded,
+            [{"app": "firefox", "network": "Bureau", "iface": "wlan0", "rx": 1000, "tx": 0}],
+        )
+        # 1000 octets mesurés sur wlan0, 1000 octets dans traffic.json.
+        self.assertEqual(sum(cell["rx"] + cell["tx"] for cell in recorded), 1000)
 
 
 class MobileSummaryTotalsTests(unittest.TestCase):
@@ -482,10 +519,7 @@ class DeferredWriteTests(unittest.TestCase):
                 # Les cellules retenues sont lues avant la remise à zéro du tick.
                 self.assertEqual(
                     daemon._app_pending,
-                    {
-                        ("firefox", "Maison 5G", "wlan0"): [100, 10],
-                        ("code", "Hors Wi-Fi", "eth0"): [20, 2],
-                    },
+                    {("firefox", "wlan0"): [100, 10], ("code", "eth0"): [20, 2]},
                 )
                 self.assertEqual(
                     daemon._app_live_pending,
@@ -521,10 +555,7 @@ class DeferredWriteTests(unittest.TestCase):
                     },
                     1.0,
                 )
-                self.assertEqual(
-                    daemon._app_pending,
-                    {("firefox", "Maison 5G", "wlan0"): [100, 10]},
-                )
+                self.assertEqual(daemon._app_pending, {("firefox", "wlan0"): [100, 10]})
             finally:
                 daemon._writer.close()
         # Les octets sans interface restent dans « Non attribué » de traffic.json.
