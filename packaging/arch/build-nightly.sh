@@ -11,6 +11,13 @@ cd "$(dirname "$0")/../.."
 arch=$(uname -m)
 work=/tmp/nightly
 
+# Le rootfs Arch Linux ARM arrive sans trousseau de clés initialisé (l'image
+# archlinux x86_64, elle, l'a déjà).
+if ! ls /etc/pacman.d/gnupg/pubring.* >/dev/null 2>&1; then
+    pacman-key --init
+    pacman-key --populate archlinux archlinuxarm
+fi
+
 # Le sandbox Landlock de pacman ne s'applique pas dans un conteneur Docker :
 # on le désactive comme le fait l'image archlinux officielle.
 if grep -q '^#\?DisableSandboxFilesystem' /etc/pacman.conf; then
