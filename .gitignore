@@ -16,3 +16,6 @@ network-monitor-ui/target/
 .gradle/
 android/build/
 build/
+
+# Sorties de paquets (packaging/arch/build-nightly.sh)
+dist/
