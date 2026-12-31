@@ -55,7 +55,8 @@ useradd -m builder 2>/dev/null || true
 chown -R builder:builder "$work/pkg"
 su builder -c "cd '$work/pkg' && makepkg -f --noconfirm"
 
-pkg=$(ls "$work/pkg"/network-monitor-nightly-*.pkg.tar.zst | grep -v -- '-debug')
+# Arch Linux ARM empaquette encore en .xz : on ne fige pas l'extension.
+pkg=$(ls "$work/pkg"/network-monitor-nightly-*.pkg.tar.* | grep -v -- '-debug')
 mkdir -p dist
 cp "$pkg" dist/
 echo "paquet : $(basename "$pkg")"
