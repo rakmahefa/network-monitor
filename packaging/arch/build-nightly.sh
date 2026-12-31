@@ -11,6 +11,14 @@ cd "$(dirname "$0")/../.."
 arch=$(uname -m)
 work=/tmp/nightly
 
+# Le sandbox Landlock de pacman ne s'applique pas dans un conteneur Docker :
+# on le désactive comme le fait l'image archlinux officielle.
+if grep -q '^#\?DisableSandboxFilesystem' /etc/pacman.conf; then
+    sed -i 's/^#\?DisableSandboxFilesystem.*/DisableSandboxFilesystem/' /etc/pacman.conf
+else
+    sed -i '/^\[options\]/a DisableSandboxFilesystem' /etc/pacman.conf
+fi
+
 pacman -Syu --noconfirm --needed \
     base-devel git pkg-config rust \
     webkit2gtk-4.1 gtk3 libsoup3 xdotool vnstat iproute2 python
