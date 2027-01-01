@@ -7,7 +7,7 @@
 use crate::{alerts, devices, icons, quota, ssid, tracking, traffic_store};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -1131,12 +1131,30 @@ fn interfaces(data: &Value, only: Option<&str>) -> Vec<(String, Value)> {
         .unwrap_or_default()
 }
 
+/// Interfaces retenues pour les totaux (Aperçu, Historique, « Autre »).
+///
+/// `vnstat` additionne chaque interface : un tunnel `wg0` ou un pont `docker0`
+/// recopie des octets déjà comptés sur le lien physique. Le compagnon exclut
+/// ces interfaces partout ailleurs (`traffic.json`, `quota.json`) et publie la
+/// liste dans `quota.json`; on applique donc le même périmètre. Un choix
+/// explicite d'interface dans l'Aperçu reste prioritaire.
+fn counted_interfaces(
+    data: &Value,
+    only: Option<&str>,
+    exclude: &HashSet<String>,
+) -> Vec<(String, Value)> {
+    interfaces(data, only)
+        .into_iter()
+        .filter(|(name, _)| only.is_some() || !exclude.contains(name))
+        .collect()
+}
+
 /// Une heure de trafic : (jour local, heure, horodatage, octets reçus, envoyés).
 type HourPoint = (String, i64, i64, u64, u64);
 
-fn hourly_points(data: &Value, only: Option<&str>) -> Vec<HourPoint> {
+fn hourly_points(data: &Value, only: Option<&str>, exclude: &HashSet<String>) -> Vec<HourPoint> {
     let mut points: Vec<HourPoint> = Vec::new();
-    for (_, iface) in interfaces(data, only) {
+    for (_, iface) in counted_interfaces(data, only, exclude) {
         let entries = iface["traffic"]["hour"].as_array().cloned().unwrap_or_default();
         for entry in entries {
             let date = &entry["date"];
@@ -1166,9 +1184,9 @@ type DayPoint = (String, u64, u64);
 ///
 /// C'est le seul historique assez long pour les vues calendaires : vnstat garde
 /// 62 jours de quotidien contre 4 jours d'horaire par défaut.
-fn daily_points(data: &Value, only: Option<&str>) -> Vec<DayPoint> {
+fn daily_points(data: &Value, only: Option<&str>, exclude: &HashSet<String>) -> Vec<DayPoint> {
     let mut totals: HashMap<String, (u64, u64)> = HashMap::new();
-    for (_, iface) in interfaces(data, only) {
+    for (_, iface) in counted_interfaces(data, only, exclude) {
         let entries = iface["traffic"]["day"].as_array().cloned().unwrap_or_default();
         for entry in entries {
             let date = &entry["date"];
@@ -1271,9 +1289,9 @@ fn month_days_for(points: &[DayPoint], end_day: &str) -> Vec<Bucket> {
 }
 
 /// Trafic par mois (12 derniers), agrégé sur toutes les interfaces.
-fn monthly(data: &Value, only: Option<&str>) -> Vec<Bucket> {
+fn monthly(data: &Value, only: Option<&str>, exclude: &HashSet<String>) -> Vec<Bucket> {
     let mut merged: HashMap<i64, (String, u64, u64)> = HashMap::new();
-    for (_, iface) in interfaces(data, only) {
+    for (_, iface) in counted_interfaces(data, only, exclude) {
         let entries = iface["traffic"]["month"].as_array().cloned().unwrap_or_default();
         for entry in entries {
             let ts = entry["timestamp"].as_i64().unwrap_or(0);
@@ -1303,10 +1321,10 @@ fn monthly(data: &Value, only: Option<&str>) -> Vec<Bucket> {
 /// vnstat n'écrit l'entrée du jour qu'à sa première mise à jour : la dernière
 /// entrée de `traffic.day` peut encore être celle d'hier. Seule l'entrée datée
 /// du jour courant compte ; une journée sans entrée vaut zéro.
-fn day_totals(data: &Value, only: Option<&str>, today: &str) -> (u64, u64) {
+fn day_totals(data: &Value, only: Option<&str>, exclude: &HashSet<String>, today: &str) -> (u64, u64) {
     let mut rx = 0;
     let mut tx = 0;
-    for (_, iface) in interfaces(data, only) {
+    for (_, iface) in counted_interfaces(data, only, exclude) {
         let entries = iface["traffic"]["day"].as_array().cloned().unwrap_or_default();
         for entry in entries.iter().filter(|entry| entry_day(entry) == today) {
             rx += entry["rx"].as_u64().unwrap_or(0);
@@ -1871,27 +1889,36 @@ fn collect(view: &View) -> Snapshot {
         mobile_iface,
     );
     let only = selection.iface.clone();
+    // Périmètre des totaux : mêmes interfaces écartées que le quota.
+    let quota_state = quota::read();
+    let excluded: HashSet<String> = quota_state.excluded_interfaces.iter().cloned().collect();
 
     // Historique global : sert aux applications et à « Autre », jamais filtré
     // par l'interface choisie dans l'aperçu.
     let all_points = hours
         .as_ref()
-        .map(|data| hourly_points(data, None))
+        .map(|data| hourly_points(data, None, &excluded))
         .unwrap_or_default();
     // Série filtrée : seulement pour le graphique affiché.
     let points = hours
         .as_ref()
-        .map(|data| hourly_points(data, only.as_deref()))
+        .map(|data| hourly_points(data, only.as_deref(), &excluded))
         .unwrap_or_default();
 
     // Barres calendaires et « Autre » : le quotidien vnstat (62 j) couvre des
     // jours que l'horaire (4 j) a déjà oubliés.
     let day_points = calendar_day_points(
-        &day_data.as_ref().map(|data| daily_points(data, only.as_deref())).unwrap_or_default(),
+        &day_data
+            .as_ref()
+            .map(|data| daily_points(data, only.as_deref(), &excluded))
+            .unwrap_or_default(),
         &points,
     );
     let all_day_points = calendar_day_points(
-        &day_data.as_ref().map(|data| daily_points(data, None)).unwrap_or_default(),
+        &day_data
+            .as_ref()
+            .map(|data| daily_points(data, None, &excluded))
+            .unwrap_or_default(),
         &all_points,
     );
 
@@ -1933,7 +1960,7 @@ fn collect(view: &View) -> Snapshot {
 
     let mut months = month_data
         .as_ref()
-        .map(|data| monthly(data, only.as_deref()))
+        .map(|data| monthly(data, only.as_deref(), &excluded))
         .unwrap_or_default();
     if months.len() > 12 {
         months = months.split_off(months.len() - 12);
@@ -1942,14 +1969,13 @@ fn collect(view: &View) -> Snapshot {
     // Total du jour, toutes interfaces : base du calcul du trafic non attribué.
     let day_all = day_data
         .as_ref()
-        .map(|data| day_totals(data, None, &current_day))
+        .map(|data| day_totals(data, None, &excluded, &current_day))
         .unwrap_or((0, 0));
 
     // Totaux écrits par le démon d'alertes, seul collecteur.
     let today_str = current_day;
     let totals = read_totals(&today_str);
     let tracking = tracking::read();
-    let quota_state = quota::read();
     // Le démon réécrit live-rate.json à chaque fenêtre (2 s), même sans trafic :
     // il sert de battement de cœur. Un fichier de totaux ancien avec un
     // battement frais veut dire « aucun trafic », pas « démon arrêté ».
@@ -2064,7 +2090,7 @@ fn collect(view: &View) -> Snapshot {
     };
     let global_months = month_data
         .as_ref()
-        .map(|data| monthly(data, None))
+        .map(|data| monthly(data, None, &excluded))
         .unwrap_or_default();
     let total_12m = global_months.iter().map(|month| month.rx + month.tx).sum();
     let yesterday = calendar_window(&today_str, 2)
@@ -2395,6 +2421,47 @@ mod tests {
     }
 
     #[test]
+    fn totals_skip_virtual_interfaces_unless_explicitly_selected() {
+        let data = json!({
+            "interfaces": [
+                {"name": "wlan0", "traffic": {
+                    "day": [{"date": {"year": 2026, "month": 12, "day": 23}, "rx": 100, "tx": 10}],
+                    "hour": [{"date": {"year": 2026, "month": 12, "day": 23},
+                              "time": {"hour": 10}, "timestamp": 2, "rx": 100, "tx": 10}],
+                    "month": [{"date": {"year": 2026, "month": 12}, "timestamp": 2,
+                               "rx": 100, "tx": 10}]
+                }},
+                {"name": "wg0", "traffic": {
+                    "day": [{"date": {"year": 2026, "month": 12, "day": 23}, "rx": 50, "tx": 5}],
+                    "hour": [{"date": {"year": 2026, "month": 12, "day": 23},
+                              "time": {"hour": 10}, "timestamp": 2, "rx": 50, "tx": 5}],
+                    "month": [{"date": {"year": 2026, "month": 12}, "timestamp": 2,
+                               "rx": 50, "tx": 5}]
+                }},
+                {"name": "docker0", "traffic": {
+                    "day": [{"date": {"year": 2026, "month": 12, "day": 23}, "rx": 7, "tx": 1}],
+                    "hour": [{"date": {"year": 2026, "month": 12, "day": 23},
+                              "time": {"hour": 10}, "timestamp": 2, "rx": 7, "tx": 1}],
+                    "month": [{"date": {"year": 2026, "month": 12}, "timestamp": 2,
+                               "rx": 7, "tx": 1}]
+                }}
+            ]
+        });
+        let excluded: HashSet<String> =
+            ["wg0", "docker0"].iter().map(|name| name.to_string()).collect();
+        // Sans filtre explicite : seules les interfaces physiques comptent.
+        assert_eq!(day_totals(&data, None, &excluded, "2026-12-23"), (100, 10));
+        assert_eq!(hourly_points(&data, None, &excluded).len(), 1);
+        assert_eq!(daily_points(&data, None, &excluded), vec![("2026-12-23".to_string(), 100, 10)]);
+        let months = monthly(&data, None, &excluded);
+        assert_eq!(months.last().map(|bucket| (bucket.rx, bucket.tx)), Some((100, 10)));
+        // Un choix explicite dans l'Aperçu reste prioritaire sur l'exclusion.
+        assert_eq!(day_totals(&data, Some("wg0"), &excluded, "2026-12-23"), (50, 5));
+        // Sans exclusion, le double comptage reste visible : le filtre agit bien.
+        assert_eq!(day_totals(&data, None, &HashSet::new(), "2026-12-23"), (157, 16));
+    }
+
+    #[test]
     fn preview_week_and_month_series_are_calendar_based() {
         let points = vec![
             ("2026-12-14".to_string(), 10, 2),
@@ -2432,12 +2499,12 @@ mod tests {
                 {"date": {"year": 2026, "month": 12, "day": 22}, "rx": 9000, "tx": 900}
             ]}}
         ]});
-        assert_eq!(day_totals(&data, None, "2026-12-23"), (100, 10));
+        assert_eq!(day_totals(&data, None, &HashSet::new(), "2026-12-23"), (100, 10));
         // Aucune entrée datée du jour : zéro, pas le total de la veille.
-        assert_eq!(day_totals(&data, None, "2026-12-24"), (0, 0));
+        assert_eq!(day_totals(&data, None, &HashSet::new(), "2026-12-24"), (0, 0));
         // Le filtre d'interface reste appliqué.
-        assert_eq!(day_totals(&data, Some("eth0"), "2026-12-23"), (100, 10));
-        assert_eq!(day_totals(&data, Some("wlan0"), "2026-12-23"), (0, 0));
+        assert_eq!(day_totals(&data, Some("eth0"), &HashSet::new(), "2026-12-23"), (100, 10));
+        assert_eq!(day_totals(&data, Some("wlan0"), &HashSet::new(), "2026-12-23"), (0, 0));
     }
 
     /// `vnstat --json d` couvre 62 jours alors que `--json h` n'en garde que 4 :
@@ -2475,8 +2542,8 @@ mod tests {
             {"name": "wlan0", "traffic": {"day": day_entries, "hour": hour_entries}}
         ]});
 
-        let daily = daily_points(&data, None);
-        let hourly = hourly_points(&data, None);
+        let daily = daily_points(&data, None, &HashSet::new());
+        let hourly = hourly_points(&data, None, &HashSet::new());
         assert_eq!(daily.len(), 10);
         assert_eq!(hourly.len(), 3);
 
@@ -2648,7 +2715,7 @@ mod tests {
                  "timestamp": 1764600000, "rx": 200, "tx": 20}
             ]}}
         ]});
-        let months = monthly(&data, None);
+        let months = monthly(&data, None, &HashSet::new());
         assert_eq!(months.len(), 2);
         assert_eq!((months[0].rx, months[0].tx), (150, 15));
         assert_eq!(months[1].label, "déce");

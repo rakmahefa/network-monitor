@@ -28,6 +28,8 @@ pub struct Quota {
     pub daily_allowance: u64,
     pub interface: String,
     pub error: String,
+    /// Interfaces écartées des totaux (virtuelles, partage Wi-Fi, ignorées).
+    pub excluded_interfaces: Vec<String>,
 }
 
 impl Quota {
@@ -119,6 +121,15 @@ fn from_json(value: &Value) -> Quota {
         daily_allowance: value["daily_allowance"].as_u64().unwrap_or(0),
         interface: text("interface"),
         error: text("error"),
+        excluded_interfaces: value["excluded_interfaces"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 

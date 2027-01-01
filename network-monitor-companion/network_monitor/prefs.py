@@ -208,7 +208,26 @@ def quota_excluded_interfaces(config):
     return excluded
 
 
-def compute_quota(quota, today=None, days=None, exclude_interfaces=()):
+def traffic_excluded_interfaces(config):
+    """Interfaces écartées des totaux de trafic (Aperçu, Historique).
+
+    Le quota et `traffic.json` excluent déjà les virtuelles, le partage Wi-Fi
+    et `alerts.ignore_interfaces` ; l'interface Rust additionne sinon toutes
+    les interfaces de vnstat et compte deux fois VPN et conteneurs. La liste est
+    publiée dans `quota.json` (`excluded_interfaces`) pour que l'Aperçu
+    applique le même périmètre. Contrairement au quota, un `quota.interface`
+    choisi explicitement ne réduit pas cette liste : c'est un réglage de
+    volume, pas de périmètre d'affichage.
+    """
+    excluded = set(lan.virtual_interfaces()) | set(sharing.active_interfaces())
+    alerts = config.get("alerts") or {}
+    excluded |= {
+        str(name) for name in (alerts.get("ignore_interfaces") or []) if str(name).strip()
+    }
+    return excluded
+
+
+def compute_quota(quota, today=None, days=None, exclude_interfaces=(), excluded_interfaces=()):
     """Document `quota.json` : consommé et restant sur la période choisie.
 
     Les interfaces de partage Wi-Fi (`sharing.json`), virtuelles et ignorées
@@ -262,6 +281,7 @@ def compute_quota(quota, today=None, days=None, exclude_interfaces=()):
         "daily_allowance": allowance,
         "interface": interface,
         "error": error,
+        "excluded_interfaces": sorted(str(name) for name in excluded_interfaces),
     }
 
 
@@ -270,6 +290,7 @@ def publish_quota(config=None, path=None, today=None):
     doc = compute_quota(
         config.get("quota"), today=today,
         exclude_interfaces=quota_excluded_interfaces(config),
+        excluded_interfaces=traffic_excluded_interfaces(config),
     )
     try:
         contract.atomic_write(path or quota_path(), doc)
@@ -348,7 +369,11 @@ def read_quota_state():
     quota = config.get("quota") or {}
     start, end, label, period = period_bounds(quota)
     interfaces = sorted({name for name, _day, _rx, _tx in _safe_days()})
-    doc = compute_quota(quota, exclude_interfaces=quota_excluded_interfaces(config))
+    doc = compute_quota(
+        quota,
+        exclude_interfaces=quota_excluded_interfaces(config),
+        excluded_interfaces=traffic_excluded_interfaces(config),
+    )
     return {
         "ok": True,
         "quota": doc,
