@@ -58,6 +58,63 @@ class AppTotalsTest {
     }
 
     @Test
+    fun pastDayHoursKeepEthernetFactsAndSkipCoveredInterfaces() {
+        // `cache.hours` contient la veille : remplacer ses heures par les seuls
+        // buckets effacerait définitivement la part eth0/usb0 de `app-hours.json`.
+        val yesterday = "2026-12-27"
+        val cacheHours = mapOf(
+            day to mapOf(8 to mapOf<String, Pair<Long, Long>>("Firefox" to Pair(100L, 10L))),
+            yesterday to mapOf(20 to mapOf<String, Pair<Long, Long>>("Firefox" to Pair(40L, 4L))),
+        )
+        val hours = HashMap<String, Map<Triple<String, String, String>, TrafficFact>>()
+        hours[CalendarUtil.hourKey(day, 8)] = mapOf(
+            Triple("Firefox", SsidTraffic.HORS_WIFI, "eth0") to fact("Firefox", "eth0", 500L, 50L),
+            Triple("Firefox", SsidTraffic.HORS_WIFI, "wlan0") to fact("Firefox", "wlan0", 999L, 99L),
+        )
+        hours[CalendarUtil.hourKey(yesterday, 20)] = mapOf(
+            Triple("Firefox", SsidTraffic.HORS_WIFI, "eth0") to fact("Firefox", "eth0", 300L, 30L),
+            Triple("curl", SsidTraffic.HORS_WIFI, "usb0") to fact("curl", "usb0", 70L, 7L),
+            Triple("Firefox", SsidTraffic.HORS_WIFI, "rmnet0") to fact("Firefox", "rmnet0", 888L, 88L),
+        )
+
+        val merged = AppTotals.mergeCachedHours(day, cacheHours, hours, covered)
+
+        assertEquals(setOf(day, yesterday), merged.keys)
+        assertEquals(Pair(600L, 60L), merged[day]?.get(8)?.get("Firefox"))
+        assertEquals(Pair(340L, 34L), merged[yesterday]?.get(20)?.get("Firefox"))
+        assertEquals(Pair(70L, 7L), merged[yesterday]?.get(20)?.get("curl"))
+    }
+
+    @Test
+    fun mergingCachedHoursTwiceDoesNotDoubleCount() {
+        val yesterday = "2026-12-27"
+        val cacheHours = mapOf(
+            yesterday to mapOf(20 to mapOf<String, Pair<Long, Long>>("Firefox" to Pair(40L, 4L))),
+        )
+        val hours = HashMap<String, Map<Triple<String, String, String>, TrafficFact>>()
+        hours[CalendarUtil.hourKey(yesterday, 20)] = mapOf(
+            Triple("Firefox", SsidTraffic.HORS_WIFI, "eth0") to fact("Firefox", "eth0", 300L, 30L),
+        )
+
+        val first = AppTotals.mergeCachedHours(day, cacheHours, hours, covered)
+        val second = AppTotals.mergeCachedHours(day, cacheHours, hours, covered)
+
+        assertEquals(first, second)
+        assertEquals(Pair(340L, 34L), second[yesterday]?.get(20)?.get("Firefox"))
+    }
+
+    @Test
+    fun todayIsKeptEvenWhenTheCacheHasNoEntryForIt() {
+        val hours = HashMap<String, Map<Triple<String, String, String>, TrafficFact>>()
+        hours[CalendarUtil.hourKey(day, 8)] = mapOf(
+            Triple("curl", SsidTraffic.HORS_WIFI, "eth0") to fact("curl", "eth0", 70L, 7L),
+        )
+        val merged = AppTotals.mergeCachedHours(day, emptyMap(), hours, covered)
+        assertEquals(setOf(day), merged.keys)
+        assertEquals(Pair(70L, 7L), merged[day]?.get(8)?.get("curl"))
+    }
+
+    @Test
     fun factsByHourKeepsOnlyRequestedDay() {
         val facts = HashMap<String, Map<Triple<String, String, String>, TrafficFact>>()
         facts[CalendarUtil.hourKey(day, 9)] = mapOf(
