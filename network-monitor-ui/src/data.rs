@@ -94,6 +94,8 @@ struct Fetched<T> {
     stale: bool,
     /// Vrai quand aucune valeur n'est disponible.
     failed: bool,
+    /// Raison de l'échec de la dernière tentative, vide après un succès.
+    error: String,
 }
 
 /// Valeur en cache si elle est dans le TTL, sinon rafraîchissement.
@@ -114,21 +116,29 @@ fn cached_fetch<T: Clone>(
                 age_s: age.as_secs(),
                 stale: false,
                 failed: false,
+                error: String::new(),
             };
         }
     }
-    let produced = produce();
+    let produced = produce().ok_or_else(String::new);
     store_fetched(slot, now, produced)
 }
 
 /// Range le résultat d'une production (déjà faite hors verrou si besoin).
-fn store_fetched<T: Clone>(slot: &mut Option<Cached<T>>, now: Instant, produced: Option<T>) -> Fetched<T> {
+///
+/// L'échec garde sa raison : c'est elle qui part dans `data_problem`, au lieu
+/// d'un « indisponible » qui ne dit pas quoi corriger.
+fn store_fetched<T: Clone>(
+    slot: &mut Option<Cached<T>>,
+    now: Instant,
+    produced: Result<T, String>,
+) -> Fetched<T> {
     match produced {
-        Some(value) => {
+        Ok(value) => {
             *slot = Some(Cached { value: value.clone(), at: now });
-            Fetched { value: Some(value), age_s: 0, stale: false, failed: false }
+            Fetched { value: Some(value), age_s: 0, stale: false, failed: false, error: String::new() }
         }
-        None => match slot.as_ref() {
+        Err(error) => match slot.as_ref() {
             Some(entry) => {
                 let age = now.duration_since(entry.at);
                 Fetched {
@@ -136,9 +146,10 @@ fn store_fetched<T: Clone>(slot: &mut Option<Cached<T>>, now: Instant, produced:
                     age_s: age.as_secs(),
                     stale: true,
                     failed: false,
+                    error,
                 }
             }
-            None => Fetched { value: None, age_s: 0, stale: false, failed: true },
+            None => Fetched { value: None, age_s: 0, stale: false, failed: true, error },
         },
     }
 }
@@ -1107,20 +1118,80 @@ fn vnstat(period: &'static str) -> Fetched<Value> {
                     age_s: age.as_secs(),
                     stale: false,
                     failed: false,
+                    error: String::new(),
                 };
             }
         }
     }
     // Le sous-processus tourne hors du verrou : un autre appelant n'attend pas.
-    let produced = run("vnstat", &["--json", period], timeout).and_then(|out| {
-        if !out.status.success() {
-            return None;
+    let produced = match run("vnstat", &["--json", period], timeout) {
+        None => Err(vnstat_missing_message().to_string()),
+        Some(out) if !out.status.success() => {
+            Err(vnstat_failure(&String::from_utf8_lossy(&out.stderr)))
         }
-        serde_json::from_slice(&out.stdout).ok()
-    });
+        Some(out) => serde_json::from_slice(&out.stdout)
+            .map_err(|error| format!("vnstat --json {period} : sortie illisible ({error})")),
+    };
     let mut guard = cache.lock().unwrap();
     let slot = guard.entry(period).or_insert(None);
     store_fetched(slot, now, produced)
+}
+
+/// Message unique pour les périodes vnstat en échec, `None` si tout va bien.
+fn vnstat_problem(failed: &[&str], failure: &str) -> Option<String> {
+    if failed.is_empty() {
+        return None;
+    }
+    let periods = failed.join(", ");
+    Some(if failure.is_empty() {
+        format!("vnstat indisponible ({periods})")
+    } else {
+        format!("vnstat indisponible ({periods}) : {failure}")
+    })
+}
+
+/// Réunit les problèmes sans répéter : trois périodes en échec pour la même
+/// raison ne doivent pas produire trois fois la même phrase.
+fn unique_problems(problems: &[String]) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for problem in problems {
+        if !unique.contains(&problem.as_str()) {
+            unique.push(problem);
+        }
+    }
+    unique.join(" · ")
+}
+
+/// Message quand `vnstat` ne se lance pas du tout.
+fn vnstat_missing_message() -> &'static str {
+    "vnstat introuvable : installez le paquet vnstat"
+}
+
+/// Raison d'un échec de `vnstat`, avec la piste utile.
+///
+/// « indisponible » ne dit pas quoi corriger ; la base absente ou les droits
+/// manquants se règlent en une commande, autant la donner.
+fn vnstat_failure(stderr: &str) -> String {
+    let detail = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let detail = detail.strip_prefix("Error: ").unwrap_or(detail);
+    let mut message = if detail.is_empty() {
+        "échec sans message".to_string()
+    } else {
+        detail.to_string()
+    };
+    // Les droits passent avant la base : « permission denied … database »
+    // parle des droits, pas d'une base absente.
+    let lower = detail.to_lowercase();
+    if lower.contains("permission") || lower.contains("denied") {
+        message.push_str(" — droits insuffisants sur la base vnstat (groupe vnstat)");
+    } else if lower.contains("database") || lower.contains("base de données") {
+        message.push_str(" — activez la collecte : sudo systemctl enable --now vnstat");
+    }
+    message
 }
 
 fn interfaces(data: &Value, only: Option<&str>) -> Vec<(String, Value)> {
@@ -1855,13 +1926,23 @@ fn collect(view: &View) -> Snapshot {
     let mut problems: Vec<String> = Vec::new();
     let mut data_stale = false;
     let mut data_age_s = 0u64;
+    // Les trois périodes échouent souvent pour la même raison : un seul
+    // message, avec les périodes concernées et la piste de correction.
+    let mut failed_periods: Vec<&str> = Vec::new();
+    let mut failure = String::new();
     for (label, fetched) in [("h", &hours_fetch), ("d", &day_fetch), ("m", &month_fetch)] {
         if fetched.failed {
-            problems.push(format!("vnstat --json {label} indisponible"));
+            failed_periods.push(label);
+            if failure.is_empty() {
+                failure = fetched.error.clone();
+            }
         } else if fetched.stale {
             data_stale = true;
             data_age_s = data_age_s.max(fetched.age_s);
         }
+    }
+    if let Some(problem) = vnstat_problem(&failed_periods, &failure) {
+        problems.push(problem);
     }
 
     // Interfaces et historique horaire (seul historique qui couvre les jours passés).
@@ -2157,7 +2238,7 @@ fn collect(view: &View) -> Snapshot {
     }
 
     Snapshot {
-        data_problem: problems.join(" · "),
+        data_problem: unique_problems(&problems),
         iface_selected,
         data_stale,
         data_age_s,
@@ -2355,6 +2436,49 @@ mod tests {
 
     fn day_use(day: &str, rx: u64, tx: u64) -> DayUse {
         DayUse { day: day.to_string(), label: label_from_date(day), rx, tx }
+    }
+
+    #[test]
+    fn a_vnstat_failure_says_what_to_fix() {
+        let message = vnstat_failure("Error: Unable to read database \"/var/lib/vnstat/vnstat.db\".\n");
+        assert!(
+            message.starts_with("Unable to read database"),
+            "le préfixe Error: est retiré : {message}"
+        );
+        assert!(message.contains("systemctl enable --now vnstat"), "{message}");
+
+        let message = vnstat_failure("Error: Permission denied while opening database");
+        assert!(message.contains("droits insuffisants"), "{message}");
+
+        assert_eq!(vnstat_failure("   \n\n"), "échec sans message");
+        assert_eq!(
+            vnstat_missing_message(),
+            "vnstat introuvable : installez le paquet vnstat"
+        );
+    }
+
+    #[test]
+    fn the_three_vnstat_periods_are_reported_once() {
+        assert_eq!(
+            vnstat_problem(&["h", "d", "m"], "base absente").unwrap(),
+            "vnstat indisponible (h, d, m) : base absente"
+        );
+        assert_eq!(vnstat_problem(&["h"], "").unwrap(), "vnstat indisponible (h)");
+        assert!(vnstat_problem(&[], "base absente").is_none());
+    }
+
+    #[test]
+    fn repeated_problems_are_reported_once() {
+        let problems = vec![
+            "vnstat indisponible (h, d, m) : base absente".to_string(),
+            "interfaces indisponibles".to_string(),
+            "vnstat indisponible (h, d, m) : base absente".to_string(),
+        ];
+        assert_eq!(
+            unique_problems(&problems),
+            "vnstat indisponible (h, d, m) : base absente · interfaces indisponibles"
+        );
+        assert_eq!(unique_problems(&[]), "");
     }
 
     #[test]
