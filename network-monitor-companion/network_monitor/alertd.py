@@ -9,7 +9,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config as cfg
-from . import lan, live, prefs, quota_notify, sharing, sockets, ssid_traffic, traffic_store, writer
+from . import lan, live, notifications, prefs, quota_notify, sharing, sockets, ssid_traffic
+from . import traffic_store, writer
 from .netstats import RateSampler
 from .store import Store
 from .util import fmt_bytes, fmt_rate, now_iso
@@ -127,10 +128,11 @@ def notification_env():
     return env
 
 
-def open_quota_page():
-    """Ouvre la page « Volume de données » de l'interface (meilleur effort)."""
+def open_app(page=None):
+    """Ouvre l'interface, éventuellement sur une page (meilleur effort)."""
     env = os.environ.copy()
-    env["NETWORK_MONITOR_OPEN"] = "quota"
+    if page:
+        env["NETWORK_MONITOR_OPEN"] = page
     try:
         subprocess.Popen(
             ["network-monitor"],
@@ -144,6 +146,11 @@ def open_quota_page():
         pass
 
 
+def open_quota_page():
+    """Ouvre la page « Volume de données » de l'interface (meilleur effort)."""
+    open_app("quota")
+
+
 def notify(
     summary,
     body,
@@ -154,9 +161,12 @@ def notify(
     action_key="gerer",
     on_action=None,
 ):
+    if action is None:
+        # Sans action, Plasma Mobile ne fait rien quand on touche la
+        # notification : celle par défaut ouvre l'interface.
+        action, action_key, on_action = "Ouvrir", "default", open_app
     if dry_run:
-        suffix = f" [action: {action}]" if action else ""
-        print(f"[notification] {summary} — {body}{suffix}", flush=True)
+        print(f"[notification] {summary} — {body} [action: {action}]", flush=True)
         return
     # Hors du fil de collecte : un barreur de notification ne retarde pas
     # l'échantillon suivant.
@@ -230,8 +240,25 @@ def clear_quota_notifications():
         close_notification(notification_id)
 
 
+def notification_argv(
+    summary,
+    body,
+    icon=notifications.ICON,
+    urgency="normal",
+    action=None,
+    action_key="gerer",
+    id_fd=None,
+):
+    """Commande `notify-send` complète : action et identifiant compris."""
+    args = notifications.base_argv(icon, urgency)
+    if action:
+        args.append(f"--action={action_key}={action}")
+        if id_fd is not None:
+            args.append(f"--id-fd={id_fd}")
+    return args + [summary, body]
+
+
 def _send_notification(summary, body, icon, urgency, action=None, action_key="gerer", on_action=None):
-    base = ["notify-send", "--app-name=Network Monitor", f"--icon={icon}", f"--urgency={urgency}"]
     if action:
         # --action implique --wait : le fil attend le clic sans bloquer le démon.
         # --id-fd transmet l'identifiant pour pouvoir fermer la notification.
@@ -242,7 +269,7 @@ def _send_notification(summary, body, icon, urgency, action=None, action_key="ge
             read_fd, write_fd = os.pipe()
             os.set_inheritable(write_fd, True)
             process = subprocess.Popen(
-                base + [f"--action={action_key}={action}", f"--id-fd={write_fd}", summary, body],
+                notification_argv(summary, body, icon, urgency, action, action_key, write_fd),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
@@ -297,7 +324,7 @@ def _send_notification(summary, body, icon, urgency, action=None, action_key="ge
                 pass
     try:
         subprocess.run(
-            base + [summary, body],
+            notification_argv(summary, body, icon, urgency),
             check=False,
             timeout=5,
             stdout=subprocess.DEVNULL,
@@ -616,11 +643,7 @@ class AlertDaemon:
             if generation != current_generation:
                 return
             previous = int(self._quota_state.get("summary_id") or 0)
-        command = [
-            "notify-send",
-            "--app-name=Network Monitor",
-            "--icon=network-monitor",
-            "--urgency=low",
+        command = notifications.base_argv(notifications.ICON, "low") + [
             "--expire-time=0",
             "--print-id",
         ]
@@ -1008,6 +1031,10 @@ class AlertDaemon:
         if self.debug:
             print(f"{now_iso()}  {message}", flush=True)
 
+    def _warn(self, message):
+        """Écrit toujours : atterrit dans le journal systemd, même sans --debug."""
+        print(f"{now_iso()}  attention : {message}", flush=True)
+
     def run(self, duration=None):
         # vnstat (sous-processus jusqu'à 10 s) résolu une seule fois, avant que
         # le fil d'échantillonnage ne démarre.
@@ -1015,6 +1042,8 @@ class AlertDaemon:
         reader = SocketTrafficReader(self.on_window, self._interface_for_local)
         reader.start()
         self._log("démon d'alertes démarré")
+        if not notifications.available() and not self.dry_run:
+            self._warn(notifications.missing_reason())
         started = time.monotonic()
         try:
             while True:
