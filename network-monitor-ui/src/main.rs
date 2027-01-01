@@ -607,6 +607,116 @@ fn LiveChart(props: LiveChartProps) -> Element {
     }
 }
 
+/// Anneau du volume : part reçue, longueurs d'arc et valeur centrale.
+struct RingGeometry {
+    value: String,
+    unit: String,
+    cyan_len: f64,
+    green_len: f64,
+    circumference: f64,
+    rx_share: f64,
+}
+
+fn ring_geometry(total: u64, shown_rx: u64, vnstat_missing: bool) -> RingGeometry {
+    let circumference = 2.0 * std::f64::consts::PI * 52.0;
+    let rx_share = if total > 0 { shown_rx as f64 / total as f64 } else { 0.0 };
+    // vnstat indisponible : afficher « — » plutôt qu'un zéro trompeur.
+    let (value, unit) = if vnstat_missing {
+        ("—".to_string(), String::new())
+    } else {
+        split_amount(&fmt_bytes(total))
+    };
+    RingGeometry {
+        value,
+        unit,
+        cyan_len: circumference * rx_share,
+        green_len: circumference * (1.0 - rx_share),
+        circumference,
+        rx_share,
+    }
+}
+
+/// Rangée de chiffres de l'aperçu : téléchargé, envoyé, volume, partage, direct.
+#[component]
+fn StatsRow(
+    scope_label: String,
+    vnstat_missing: bool,
+    shown_rx: u64,
+    shown_tx: u64,
+    total: u64,
+    sharing_tip: String,
+    sharing_text: String,
+    live: Signal<data::LiveRate>,
+) -> Element {
+    let ring = ring_geometry(total, shown_rx, vnstat_missing);
+    let ring_title = format!(
+        "Volume sur {scope_label} — reçu {} ({:.0} %), envoyé {} ({:.0} %)",
+        fmt_bytes(shown_rx),
+        ring.rx_share * 100.0,
+        fmt_bytes(shown_tx),
+        (1.0 - ring.rx_share) * 100.0
+    );
+    rsx! {
+        div { class: "statsrow",
+            div { class: "stat", "title": "Téléchargé sur {scope_label}",
+                svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
+                    stroke: CYAN, stroke_width: "2", stroke_linecap: "round",
+                    line { x1: "12", y1: "4", x2: "12", y2: "20" }
+                    polyline { points: "6,14 12,20 18,14" }
+                }
+                div { class: "val",
+                    if vnstat_missing { "—" } else { "{fmt_bytes(shown_rx)}" }
+                }
+                span { class: "statlabel", "Téléch." }
+            }
+            div { class: "stat", "title": "Envoyé sur {scope_label}",
+                svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
+                    stroke: GREEN, stroke_width: "2.2", stroke_linecap: "round",
+                    line { x1: "12", y1: "20", x2: "12", y2: "4" }
+                    polyline { points: "6,10 12,4 18,10" }
+                }
+                div { class: "val",
+                    if vnstat_missing { "—" } else { "{fmt_bytes(shown_tx)}" }
+                }
+                span { class: "statlabel", "Envoyé" }
+            }
+            div { class: "stat ringcell", "title": "{ring_title}",
+                svg { view_box: "0 0 120 120", class: "ring", "title": "{ring_title}", width: "64", height: "64",
+                    circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: "#dceef7",
+                        stroke_width: "9" }
+                    circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: CYAN,
+                        stroke_width: "9", stroke_linecap: "butt",
+                        transform: "rotate(-90 60 60)",
+                        stroke_dasharray: "{ring.cyan_len:.1} {ring.circumference:.1}",
+                        stroke_dashoffset: "0" }
+                    circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: GREEN,
+                        stroke_width: "9", stroke_linecap: "butt",
+                        transform: "rotate(-90 60 60)",
+                        stroke_dasharray: "{ring.green_len:.1} {ring.circumference:.1}",
+                        stroke_dashoffset: "-{ring.cyan_len:.1}" }
+                    text { x: "60", y: "58", text_anchor: "middle", fill: INK,
+                        font_size: "27", font_weight: "600", "{ring.value}" }
+                    text { x: "60", y: "75", text_anchor: "middle", fill: MUTED,
+                        font_size: "14", "{ring.unit}" }
+                }
+                span { class: "statlabel", "Volume" }
+            }
+            div { class: "stat", "title": "{sharing_tip}",
+                svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
+                    stroke: MUTED, stroke_width: "1.9", stroke_linecap: "round",
+                    stroke_linejoin: "round",
+                    path { d: "M5 12.5a10 10 0 0 1 14 0" }
+                    path { d: "M8.5 15.5a5.5 5.5 0 0 1 7 0" }
+                    circle { cx: "12", cy: "18.5", r: "1.2", fill: MUTED, stroke: "none" }
+                }
+                div { class: "val", "{sharing_text}" }
+                span { class: "statlabel", "Partage Wi-Fi" }
+            }
+            LiveStat { live: live }
+        }
+    }
+}
+
 #[component]
 fn App() -> Element {
     use_hook(|| logfile::info("ui", "App monté"));
@@ -901,15 +1011,6 @@ fn App() -> Element {
 
     // vnstat indisponible : afficher « — » plutôt qu'un zéro trompeur.
     let vnstat_missing = snapshot.data_problem.contains("vnstat") && !ssid_on;
-    let (ring_value, ring_unit) = if vnstat_missing {
-        ("—".to_string(), String::new())
-    } else {
-        split_amount(&fmt_bytes(total))
-    };
-    let circumference = 2.0 * std::f64::consts::PI * 52.0;
-    let rx_share = if total > 0 { shown_rx as f64 / total as f64 } else { 0.0 };
-    let cyan_len = circumference * rx_share;
-    let green_len = circumference * (1.0 - rx_share);
 
     let x_labels: Vec<String> = if buckets.is_empty() {
         vec!["—".to_string()]
@@ -979,14 +1080,6 @@ fn App() -> Element {
     } else {
         "jour affiché".to_string()
     };
-    let ring_title = format!(
-        "{} sur {scope_label} — reçu {} ({:.0} %), envoyé {} ({:.0} %)",
-        fmt_bytes(total),
-        fmt_bytes(shown_rx),
-        rx_share * 100.0,
-        fmt_bytes(shown_tx),
-        (1.0 - rx_share) * 100.0
-    );
 
     let search_class = if search_open() { "iconbtn on" } else { "iconbtn" };
 
@@ -2153,62 +2246,15 @@ fn App() -> Element {
             }
 
             // Chiffres du jour : 5 cellules strictement sur une ligne.
-            div { class: "statsrow",
-                div { class: "stat", "title": "Téléchargé sur {scope_label}",
-                    svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
-                        stroke: CYAN, stroke_width: "2", stroke_linecap: "round",
-                        line { x1: "12", y1: "4", x2: "12", y2: "20" }
-                        polyline { points: "6,14 12,20 18,14" }
-                    }
-                    div { class: "val",
-                        if vnstat_missing { "—" } else { "{fmt_bytes(shown_rx)}" }
-                    }
-                    span { class: "statlabel", "Téléch." }
-                }
-                div { class: "stat", "title": "Envoyé sur {scope_label}",
-                    svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
-                        stroke: GREEN, stroke_width: "2.2", stroke_linecap: "round",
-                        line { x1: "12", y1: "20", x2: "12", y2: "4" }
-                        polyline { points: "6,10 12,4 18,10" }
-                    }
-                    div { class: "val",
-                        if vnstat_missing { "—" } else { "{fmt_bytes(shown_tx)}" }
-                    }
-                    span { class: "statlabel", "Envoyé" }
-                }
-                div { class: "stat ringcell", "title": "{ring_title}",
-                    svg { view_box: "0 0 120 120", class: "ring", "title": "{ring_title}", width: "64", height: "64",
-                        circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: "#dceef7",
-                            stroke_width: "9" }
-                        circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: CYAN,
-                            stroke_width: "9", stroke_linecap: "butt",
-                            transform: "rotate(-90 60 60)",
-                            stroke_dasharray: "{cyan_len:.1} {circumference:.1}",
-                            stroke_dashoffset: "0" }
-                        circle { cx: "60", cy: "60", r: "52", fill: "none", stroke: GREEN,
-                            stroke_width: "9", stroke_linecap: "butt",
-                            transform: "rotate(-90 60 60)",
-                            stroke_dasharray: "{green_len:.1} {circumference:.1}",
-                            stroke_dashoffset: "-{cyan_len:.1}" }
-                        text { x: "60", y: "58", text_anchor: "middle", fill: INK,
-                            font_size: "27", font_weight: "600", "{ring_value}" }
-                        text { x: "60", y: "75", text_anchor: "middle", fill: MUTED,
-                            font_size: "14", "{ring_unit}" }
-                    }
-                    span { class: "statlabel", "Volume" }
-                }
-                div { class: "stat", "title": "{sharing_tip}",
-                    svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
-                        stroke: MUTED, stroke_width: "1.9", stroke_linecap: "round",
-                        stroke_linejoin: "round",
-                        path { d: "M5 12.5a10 10 0 0 1 14 0" }
-                        path { d: "M8.5 15.5a5.5 5.5 0 0 1 7 0" }
-                        circle { cx: "12", cy: "18.5", r: "1.2", fill: MUTED, stroke: "none" }
-                    }
-                    div { class: "val", "{sharing_text}" }
-                    span { class: "statlabel", "Partage Wi-Fi" }
-                }
-                LiveStat { live: live }
+            StatsRow {
+                scope_label: scope_label.clone(),
+                vnstat_missing,
+                shown_rx,
+                shown_tx,
+                total,
+                sharing_tip: sharing_tip.clone(),
+                sharing_text: sharing_text.clone(),
+                live,
             }
 
             // Deux cartes ouvrant leurs pages : applis suivies et volume restant.
@@ -3410,6 +3456,25 @@ mod tests {
             1,
             "les débits en direct ne doivent pas réafficher la page"
         );
+    }
+
+    #[test]
+    fn the_ring_dashes_out_when_vnstat_is_missing() {
+        let ring = ring_geometry(4_000, 1_000, true);
+        assert_eq!(ring.value, "—", "pas de zéro trompeur");
+        assert_eq!(ring.unit, "");
+        assert_eq!(ring.rx_share, 0.25, "la part reçue reste calculable");
+        assert!((ring.cyan_len + ring.green_len - ring.circumference).abs() < 1e-6);
+
+        let ring = ring_geometry(4_000, 1_000, false);
+        assert_eq!(ring.value, "3,9");
+        assert_eq!(ring.unit, "Ko");
+
+        // Volume nul : pas de division par zéro, anneau vide.
+        let ring = ring_geometry(0, 0, false);
+        assert_eq!(ring.rx_share, 0.0);
+        assert_eq!(ring.cyan_len, 0.0);
+        assert_eq!(ring.green_len, ring.circumference);
     }
 
     #[test]
