@@ -8,7 +8,7 @@ on:
 
 jobs:
   rust:
-    name: Compilation Rust (UI)
+    name: Tests Rust (UI, x86_64)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -31,77 +31,68 @@ jobs:
       - name: Lint Rust
         run: cargo clippy --locked --all-targets --manifest-path network-monitor-ui/Cargo.toml -- -D warnings
 
-      - name: Compilation (release)
-        run: cargo build --release --locked --manifest-path network-monitor-ui/Cargo.toml
-
-      - name: Archive du binaire
-        run: |
-          set -euo pipefail
-          strip -s network-monitor-ui/target/release/network-monitor -o /tmp/network-monitor
-          tar -C /tmp -czf network-monitor-ci-x86_64.tar.gz network-monitor
-          ls -l network-monitor-ci-x86_64.tar.gz
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: network-monitor-ci
-          path: network-monitor-ci-x86_64.tar.gz
-          retention-days: 7
-
+  # Les paquets sont compilés depuis les sources dans un Arch Linux : un
+  # binaire lié sur Ubuntu ne démarre pas sur Arch (libxdo.so.4 et libssl.so.4
+  # côté Arch, libxdo.so.3 et libssl.so.3 côté Ubuntu 24.04).
   nightly:
-    name: Paquet pacman nightly
+    name: Paquet pacman nightly (x86_64)
     needs: rust
     runs-on: ubuntu-24.04
     container: archlinux:latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Outils de compilation
-        run: pacman -Syu --noconfirm --needed base-devel git
-
-      - uses: actions/download-artifact@v4
+      - name: Cache cargo
+        uses: actions/cache@v4
         with:
-          name: network-monitor-ci
-          path: dl
-
-      - name: Archive du jour
-        run: |
-          set -euo pipefail
-          BASE=$(grep -m1 '^version' network-monitor-ui/Cargo.toml | cut -d'"' -f2)
-          VER="$BASE.nightly.$(date -u +%Y%m%d)"
-          echo "VER=$VER" >> "$GITHUB_ENV"
-          echo "STAGE=network-monitor-nightly-$VER" >> "$GITHUB_ENV"
-          tar -xzf dl/network-monitor-ci-x86_64.tar.gz -C dl
-          mkdir -p "network-monitor-nightly-$VER"
-          install -m755 dl/network-monitor "network-monitor-nightly-$VER/network-monitor"
-          cp -r network-monitor-companion packaging LICENSE README.md "network-monitor-nightly-$VER/"
-          find "network-monitor-nightly-$VER" -name '__pycache__' -type d \
-            -prune -exec rm -rf {} +
-          tar -czf "network-monitor-nightly-$VER-x86_64.tar.gz" "network-monitor-nightly-$VER"
-          ls -l "network-monitor-nightly-$VER-x86_64.tar.gz"
+          path: network-monitor-ui/target
+          key: cargo-arch-x86_64-${{ hashFiles('network-monitor-ui/Cargo.lock') }}
+          restore-keys: cargo-arch-x86_64-
 
       - name: Construction du paquet
-        run: |
-          set -euo pipefail
-          SUM=$(sha256sum "$STAGE-x86_64.tar.gz" | cut -d' ' -f1)
-          mkdir -p /tmp/pkg && cd /tmp/pkg
-          cp "$GITHUB_WORKSPACE/packaging/arch/PKGBUILD-nightly" PKGBUILD
-          cp "$GITHUB_WORKSPACE/packaging/arch/network-monitor.install" .
-          sed -i "s/^pkgver=.*/pkgver=$VER/" PKGBUILD
-          sed -i "s/^sha256sums=.*/sha256sums=('$SUM')/" PKGBUILD
-          cp "$GITHUB_WORKSPACE/$STAGE-x86_64.tar.gz" .
-          useradd -m builder
-          chown -R builder:builder /tmp/pkg
-          su builder -c 'cd /tmp/pkg && makepkg -f --nodeps --noconfirm'
-          PKG=$(ls network-monitor-nightly-*.pkg.tar.zst | grep -v -- '-debug')
-          echo "paquet : $PKG"
-          bsdtar -xOf "$PKG" .PKGINFO | grep -E '^(pkgname|pkgver|depend|provides) '
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp "$PKG" "$GITHUB_WORKSPACE/dist/"
+        run: bash packaging/arch/build-nightly.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: network-monitor-nightly-pkg
-          path: dist/*.pkg.tar.zst
+          path: dist/*.pkg.tar.*
+          retention-days: 7
+
+  nightly-arm:
+    name: Paquet pacman nightly (aarch64)
+    needs: rust
+    # Aucune image archlinux officielle en arm64 : on importe le rootfs Arch
+    # Linux ARM, puis on compile et on empaquette dedans.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: network-monitor-ui/target
+          key: cargo-alarm-aarch64-${{ hashFiles('network-monitor-ui/Cargo.lock') }}
+          restore-keys: cargo-alarm-aarch64-
+
+      - name: Image Arch Linux ARM
+        run: |
+          set -euo pipefail
+          curl -fsSL http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz \
+            -o "$RUNNER_TEMP/alarm.tar.gz"
+          docker import "$RUNNER_TEMP/alarm.tar.gz" alarm:local
+          rm -f "$RUNNER_TEMP/alarm.tar.gz"
+          df -h /
+
+      - name: Construction du paquet
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/work" -w /work alarm:local \
+            bash -c 'bash /work/packaging/arch/build-nightly.sh'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: network-monitor-nightly-pkg-arm
+          path: dist/*.pkg.tar.*
           retention-days: 7
 
   python:
