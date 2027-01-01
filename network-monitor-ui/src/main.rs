@@ -22,6 +22,7 @@ mod devices;
 mod icons;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod logfile;
+mod prefs;
 mod quota;
 mod sharing;
 mod ssid;
@@ -63,17 +64,15 @@ fn main() {
 
     #[cfg(not(target_os = "android"))]
     {
+        let mut window = WindowBuilder::new()
+            .with_title("Network Monitor")
+            .with_inner_size(LogicalSize::new(560.0, 920.0))
+            .with_min_inner_size(LogicalSize::new(480.0, 640.0));
+        if prefs::fullscreen_on_start() {
+            window = window.with_fullscreen(Some(dioxus::desktop::tao::window::Fullscreen::Borderless(None)));
+        }
         dioxus::LaunchBuilder::new()
-            .with_cfg(
-                Config::new()
-                    .with_menu(None)
-                    .with_window(
-                        WindowBuilder::new()
-                            .with_title("Network Monitor")
-                            .with_inner_size(LogicalSize::new(560.0, 920.0))
-                            .with_min_inner_size(LogicalSize::new(480.0, 640.0)),
-                    ),
-            )
+            .with_cfg(Config::new().with_menu(None).with_window(window))
             .launch(App);
     }
 }
@@ -633,6 +632,8 @@ fn App() -> Element {
         std::env::var("NETWORK_MONITOR_TAB").unwrap_or_else(|_| "apercu".to_string())
     });
     let live_chart = use_signal(|| false);
+    let mut fullscreen_start = use_signal(prefs::fullscreen_on_start);
+    let mut display_msg = use_signal(String::new);
     let live_samples = use_signal(Vec::<LiveSample>::new);
     let mut devices_query = use_signal(String::new);
     let mut devices_msg = use_signal(String::new);
@@ -1840,7 +1841,7 @@ fn App() -> Element {
 
             if !snapshot.data_problem.is_empty() {
                 div { class: "datanote error",
-                    "Données indisponibles : {snapshot.data_problem}"
+                    "Mesures incomplètes : {snapshot.data_problem}"
                 }
             } else if snapshot.data_stale {
                 div { class: "datanote",
@@ -2587,6 +2588,37 @@ fn App() -> Element {
                         svg { view_box: "0 0 24 24", width: "18", height: "18", fill: "none",
                             stroke: MUTED, stroke_width: "1.8", stroke_linecap: "round",
                             polyline { points: "9,5 16,12 9,19" }
+                        }
+                    }
+                    if !cfg!(target_os = "android") {
+                        div { class: "secthead", "Affichage" }
+                        div { class: "formgrid",
+                            button { class: if fullscreen_start() { "chip on" } else { "chip" },
+                                "title": "Ouvrir la fenêtre en plein écran à chaque démarrage (utile sur téléphone et sur petit écran)",
+                                onclick: move |_| {
+                                    let next = !fullscreen_start();
+                                    match prefs::set_fullscreen_on_start(next) {
+                                        Ok(()) => {
+                                            fullscreen_start.set(next);
+                                            prefs::apply_fullscreen(next);
+                                            display_msg.set(String::new());
+                                        }
+                                        Err(error) => {
+                                            display_msg.set(format!("Réglage non enregistré : {error}"))
+                                        }
+                                    }
+                                },
+                                if fullscreen_start() { "Plein écran au démarrage : oui" } else { "Plein écran au démarrage : non" }
+                            }
+                        }
+                        if !display_msg().is_empty() {
+                            div { class: "datanote error", "{display_msg()}" }
+                        }
+                        div { class: "kvgrid",
+                            div { class: "kvrow",
+                                span { class: "kk", "Préférence d'affichage" }
+                                span { "~/.config/network-monitor/ui.json" }
+                            }
                         }
                     }
                     div { class: "secthead", "Données" }
