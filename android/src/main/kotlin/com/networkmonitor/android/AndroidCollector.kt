@@ -1497,7 +1497,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         } else {
             emptySet()
         }
-        val allDays = (collectDays(trafficStore) + cacheDays).distinct().sorted()
+        // Aujourd'hui reste navigable même sans mesure (traffic.json en retard,
+        // appareil éteint) : la liste « Jours » garde le même index que `dayOffset`.
+        val allDays = (collectDays(trafficStore) + cacheDays + today).distinct().sorted()
         val maxOffset = max(allDays.size - 1, 0).toLong()
         // Période partagée : 1 (jour), 7 (semaine en cours) ou 30 (mois en cours).
         val period = when (view.appsPeriod) {
@@ -1510,6 +1512,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val activeBin = if (period > 1) null else view.selectedBin
         val target = if (allDays.isEmpty()) today else allDays[(allDays.size - 1 - offset.toInt()).coerceAtLeast(0)]
         val shownDay = if (offset == 0L) today else target
+        // Barres, anneau et tranches suivent le jour affiché : à `dayOffset = 0`
+        // ils portent sur aujourd'hui, même si la source horaire n'a rien publié.
+        val chartDay = shownDay
 
         val activeCache = if (cache != null && cache.day == today && !ssidRequested &&
             (bucketTypes == null || bucketTypes.isNotEmpty())
@@ -1518,9 +1523,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         } else {
             null
         }
-        var bins = binsForDay(trafficStore, target, only)
-        if (activeCache != null && (target == today || target == yesterdayDay)) {
-            val cacheHours = cacheHourTotals(activeCache, target, bucketTypes)
+        var bins = binsForDay(trafficStore, chartDay, only)
+        if (activeCache != null && (chartDay == today || chartDay == yesterdayDay)) {
+            val cacheHours = cacheHourTotals(activeCache, chartDay, bucketTypes)
             val rx = LongArray(12)
             val tx = LongArray(12)
             for ((hour, value) in cacheHours) {

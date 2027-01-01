@@ -46,11 +46,8 @@ def active_network_label(ssid="", ssid_interface="", gateway_iface="", wireless=
     return ssid_traffic.HORS_WIFI
 
 
-def app_cells_by_interface(
-    apps, ssid="", ssid_interface="", wireless=(), include_unknown=False, ignore=()
-):
-    """Associe les octets d'une application à l'interface de sa socket TCP."""
-    cells = {}
+def _app_bytes(apps, ignore=()):
+    """Octets valides par (application, interface), interfaces exclues retirées."""
     excluded = set(ignore or ())
     for key, pair in (apps or {}).items():
         try:
@@ -60,9 +57,18 @@ def app_cells_by_interface(
             continue
         if not name or rx < 0 or tx < 0 or rx + tx == 0:
             continue
+        if interface and interface in excluded:
+            continue
+        yield name, interface, rx, tx
+
+
+def app_cells_by_interface(
+    apps, ssid="", ssid_interface="", wireless=(), include_unknown=False, ignore=()
+):
+    """Associe les octets d'une application à l'interface de sa socket TCP."""
+    cells = {}
+    for name, interface, rx, tx in _app_bytes(apps, ignore):
         if interface:
-            if interface in excluded:
-                continue
             network = ssid_traffic.label_for(
                 interface, ssid=ssid, ssid_interface=ssid_interface, wireless=wireless
             )
@@ -71,6 +77,23 @@ def app_cells_by_interface(
         else:
             continue
         slot = cells.setdefault((name, network, interface), [0, 0])
+        slot[0] += rx
+        slot[1] += tx
+    return {key: (value[0], value[1]) for key, value in cells.items()}
+
+
+def app_bytes_by_interface(apps, ignore=()):
+    """Octets par (application, interface), sans libellé réseau.
+
+    `TrafficTracker.record()` calcule le libellé avec les paramètres de la
+    fenêtre d'interface : les deux ne peuvent plus diverger au changement de
+    réseau.
+    """
+    cells = {}
+    for name, interface, rx, tx in _app_bytes(apps, ignore):
+        if not interface:
+            continue
+        slot = cells.setdefault((name, interface), [0, 0])
         slot[0] += rx
         slot[1] += tx
     return {key: (value[0], value[1]) for key, value in cells.items()}
@@ -723,13 +746,7 @@ class AlertDaemon:
             include_unknown=True,
             ignore=ignored,
         )
-        attributed_cells = app_cells_by_interface(
-            app_by_interface,
-            ssid=ssid,
-            ssid_interface=ssid_interface,
-            wireless=self._wireless,
-            ignore=ignored,
-        )
+        attributed_cells = app_bytes_by_interface(app_by_interface, ignore=ignored)
         with self._lock:
             self._app_live_elapsed += max(float(sample_elapsed), 0.0)
             for key, (inbound, outbound) in live_cells.items():
@@ -738,10 +755,10 @@ class AlertDaemon:
                 slot = self._app_live_pending.setdefault(key, [0, 0])
                 slot[0] += inbound
                 slot[1] += outbound
-            for (name, network, iface), (inbound, outbound) in attributed_cells.items():
+            for (name, iface), (inbound, outbound) in attributed_cells.items():
                 if name in self._excluded:
                     continue
-                slot = self._app_pending.setdefault((name, network, iface), [0, 0])
+                slot = self._app_pending.setdefault((name, iface), [0, 0])
                 slot[0] += inbound
                 slot[1] += outbound
 
