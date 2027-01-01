@@ -390,6 +390,99 @@ fn publish<T: PartialEq + 'static>(signal: &mut Signal<T>, value: T) {
     }
 }
 
+/// État lisible des débits en direct, partagé par la pastille et la carte.
+struct LiveState {
+    ok: bool,
+    text: String,
+    tip: String,
+}
+
+impl LiveState {
+    fn of(live: &data::LiveRate) -> Self {
+        let stale = live.age_s.map(|age| age > 8).unwrap_or(true);
+        let text = if !live.error.is_empty() {
+            "Direct indisponible".to_string()
+        } else if stale {
+            "Débit périmé".to_string()
+        } else {
+            fmt_rate(live.rx_bps + live.tx_bps)
+        };
+        let tip = if !live.error.is_empty() {
+            live.error.clone()
+        } else {
+            match live.age_s {
+                Some(age) if age <= 8 => {
+                    format!("Débit mesuré à {} · il y a {age} s", live.measured)
+                }
+                Some(age) => format!(
+                    "Débit périmé : dernière mesure il y a {age} s (démon network-monitor-alertd muet)"
+                ),
+                None => "Aucune heure de mesure dans live-rate.json".to_string(),
+            }
+        };
+        Self { ok: live.error.is_empty() && !stale, text, tip }
+    }
+}
+
+#[derive(Props, Clone, PartialEq)]
+struct LivePillProps {
+    live: Signal<data::LiveRate>,
+    chart: Signal<bool>,
+    selected_bin: Signal<Option<usize>>,
+}
+
+/// Pastille « Direct » de l'en-tête : elle seule suit les débits en direct.
+#[component]
+fn LivePill(props: LivePillProps) -> Element {
+    let live = props.live;
+    let mut chart = props.chart;
+    let mut selected_bin = props.selected_bin;
+    let state = LiveState::of(&live());
+    let on = chart();
+    let button_tip = if on {
+        "Revenir au graphique par tranches de 2 h".to_string()
+    } else {
+        format!("{} · afficher le trafic en direct (5 dernières minutes)", state.tip)
+    };
+    rsx! {
+        button { class: if on { "pill live on" } else if state.ok { "pill live" } else { "pill live stale" },
+            aria_label: "Activité", "title": "{button_tip}",
+            onclick: move |_| {
+                let next = !*chart.peek();
+                chart.set(next);
+                if next {
+                    selected_bin.set(None);
+                }
+            },
+            span { class: if state.ok { "livedot" } else { "livedot off" } }
+            span { class: "livelabel", "{state.text}" }
+        }
+    }
+}
+
+#[derive(Props, Clone, PartialEq)]
+struct LiveStatProps {
+    live: Signal<data::LiveRate>,
+}
+
+/// Carte « Temps réel » de l'aperçu : même état, autre habillage.
+#[component]
+fn LiveStat(props: LiveStatProps) -> Element {
+    let live = props.live;
+    let state = LiveState::of(&live());
+    rsx! {
+        div { class: if state.ok { "stat liveok" } else { "stat livestale" }, "title": "{state.tip}",
+            svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
+                stroke: "currentColor", stroke_width: "2", stroke_linecap: "round",
+                stroke_linejoin: "round",
+                polyline { points: "2,12 6,12 9,5 13,19 16,10 18,12 22,12" }
+            }
+            div { class: "val", "{state.text}" }
+            span { class: "statlabel", "Temps réel" }
+        }
+    }
+}
+
 /// Géométrie du graphe en direct : fenêtre glissante, échelle et chemins SVG.
 struct LivePlot {
     points: Vec<LiveSample>,
@@ -437,11 +530,8 @@ impl LivePlot {
 #[derive(Props, Clone, PartialEq)]
 struct LiveChartProps {
     samples: Signal<Vec<LiveSample>>,
-    /// Message du démon, vide quand les mesures arrivent.
-    error: String,
-    /// Heure de la dernière mesure, telle que l'écrit le démon.
-    measured: String,
-    age_s: Option<u64>,
+    /// Débits en direct : le graphe suit leur publication.
+    live: Signal<data::LiveRate>,
     show_rx: bool,
     show_tx: bool,
 }
@@ -453,27 +543,29 @@ struct LiveChartProps {
 #[component]
 fn LiveChart(props: LiveChartProps) -> Element {
     let samples = props.samples;
+    let live = props.live;
+    let current = live();
     let plot = LivePlot::new(samples(), now_epoch() - LIVE_WINDOW_S);
-    let stale = props.age_s.map(|age| age > 8).unwrap_or(true);
-    let note = if !props.error.is_empty() {
-        format!("Débits indisponibles : {}", props.error)
+    let stale = current.age_s.map(|age| age > 8).unwrap_or(true);
+    let note = if !current.error.is_empty() {
+        format!("Débits indisponibles : {}", current.error)
     } else if stale {
         format!(
             "Débit périmé : dernière mesure à {} il y a {} s (démon network-monitor-alertd muet).",
-            props.measured,
-            props.age_s.unwrap_or(0)
+            current.measured,
+            current.age_s.unwrap_or(0)
         )
     } else if plot.points.len() < 2 {
         "En attente de mesures…".to_string()
     } else {
         format!(
             "Mesuré à {} · il y a {} s · compteurs /proc/net/dev, boucle locale exclue",
-            props.measured,
-            props.age_s.unwrap_or(0)
+            current.measured,
+            current.age_s.unwrap_or(0)
         )
     };
 
-    if props.error.is_empty() && !stale && plot.points.len() >= 2 {
+    if current.error.is_empty() && !stale && plot.points.len() >= 2 {
         let y_max = plot.y(plot.max);
         let y_mid = plot.y(plot.max / 2.0);
         let y_zero = plot.y(0.0);
@@ -522,6 +614,7 @@ fn App() -> Element {
     let handle = use_hook(data::spawn);
     let view = handle.view.clone();
     let mut snap = use_signal(|| Arc::new(Snapshot::default()));
+    let mut live = use_signal(data::LiveRate::default);
     let mut period_menu = use_signal(|| false);
     let mut iface_menu = use_signal(|| false);
     let mut search_open = use_signal(|| false);
@@ -539,7 +632,7 @@ fn App() -> Element {
     let mut tab = use_signal(|| {
         std::env::var("NETWORK_MONITOR_TAB").unwrap_or_else(|_| "apercu".to_string())
     });
-    let mut live_chart = use_signal(|| false);
+    let live_chart = use_signal(|| false);
     let live_samples = use_signal(Vec::<LiveSample>::new);
     let mut devices_query = use_signal(String::new);
     let mut devices_msg = use_signal(String::new);
@@ -621,6 +714,20 @@ fn App() -> Element {
         }
     });
 
+    // Les débits en direct ont leur propre canal : la pastille, la carte et le
+    // graphe les lisent, le reste de la page ne bouge pas.
+    use_future(move || {
+        let mut channel = handle.live.clone();
+        async move {
+            loop {
+                publish(&mut live, channel.borrow_and_update().clone());
+                if channel.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
     // Demande d'ouverture venue d'Android (intent) ou d'un lien.
     use_future(move || async move {
         loop {
@@ -634,11 +741,11 @@ fn App() -> Element {
     });
 
     // Échantillons du débit en direct pour le graphe des 5 dernières minutes.
-    let live_src = snap;
+    let live_src = live;
     let mut live_sink = live_samples;
     use_future(move || async move {
         loop {
-            let live = live_src.peek().live.clone();
+            let live = live_src.peek().clone();
             let fresh = live.error.is_empty()
                 && live.epoch > 0.0
                 && live.age_s.map(|age| age <= 8).unwrap_or(false);
@@ -837,7 +944,7 @@ fn App() -> Element {
         .collect();
     let visible = attach_live_rates(
         visible,
-        &snapshot.live,
+        &live.peek(),
         ssid_on.then_some(snapshot.ssid_name.as_str()),
     );
     // Liste complète pour la page Applications (période choisie, 24 au plus).
@@ -881,30 +988,6 @@ fn App() -> Element {
     );
 
     let search_class = if search_open() { "iconbtn on" } else { "iconbtn" };
-    let live_stale = snapshot.live.age_s.map(|age| age > 8).unwrap_or(true);
-    let live_ok = snapshot.live.error.is_empty() && !live_stale;
-    let live_now = fmt_rate(snapshot.live.rx_bps + snapshot.live.tx_bps);
-    let live_text = if !snapshot.live.error.is_empty() {
-        "Direct indisponible".to_string()
-    } else if live_stale {
-        "Débit périmé".to_string()
-    } else {
-        live_now.clone()
-    };
-    let live_tip = if snapshot.live.error.is_empty() {
-        match snapshot.live.age_s {
-            Some(age) if age <= 8 => format!(
-                "Débit mesuré à {} · il y a {age} s",
-                snapshot.live.measured
-            ),
-            Some(age) => format!(
-                "Débit périmé : dernière mesure il y a {age} s (démon network-monitor-alertd muet)"
-            ),
-            None => "Aucune heure de mesure dans live-rate.json".to_string(),
-        }
-    } else {
-        snapshot.live.error.clone()
-    };
 
     // Partage Wi-Fi : volume du jour, purement informatif (hors quota).
     let sharing = &snapshot.sharing;
@@ -931,11 +1014,6 @@ fn App() -> Element {
     };
 
     let live_chart_on = live_chart();
-    let live_button_tip = if live_chart_on {
-        "Revenir au graphique par tranches de 2 h".to_string()
-    } else {
-        format!("{live_tip} · afficher le trafic en direct (5 dernières minutes)")
-    };
     // Onglet affiché dans la barre du bas.
     let current_tab = tab();
     let apps_tab = current_tab == "apercu" || current_tab == "applications";
@@ -1079,7 +1157,7 @@ fn App() -> Element {
     };
     let ssid_apps_now = attach_live_rates(
         ssid_apps_now,
-        &snapshot.live,
+        &live.peek(),
         ssid_on.then_some(snapshot.ssid_name.as_str()),
     );
     let ssid_apps_top = scale_for(&ssid_apps_now, 0);
@@ -1725,18 +1803,7 @@ fn App() -> Element {
                 }
                 div { class: "title", "title": "Network Monitor — trafic réseau", "Network Monitor" }
                 div { class: "topactions",
-                    button { class: if live_chart_on { "pill live on" } else if live_ok { "pill live" } else { "pill live stale" },
-                        aria_label: "Activité", "title": "{live_button_tip}",
-                        onclick: move |_| {
-                            let next = !live_chart();
-                            live_chart.set(next);
-                            if next {
-                                selected_bin.set(None);
-                            }
-                        },
-                        span { class: if live_ok { "livedot" } else { "livedot off" } }
-                        span { class: "livelabel", "{live_text}" }
-                    }
+                    LivePill { live: live, chart: live_chart, selected_bin: selected_bin }
                     button { class: if current_tab == "reglages" || current_tab == "diagnostics" { "iconbtn on" } else { "iconbtn" },
                         aria_label: "Réglages", "title": "Réglages et diagnostics",
                         onclick: move |_| tab.set("reglages".to_string()),
@@ -1917,9 +1984,7 @@ fn App() -> Element {
                     }
                     LiveChart {
                         samples: live_samples,
-                        error: snapshot.live.error.clone(),
-                        measured: snapshot.live.measured.clone(),
-                        age_s: snapshot.live.age_s,
+                        live: live,
                         show_rx: rx_on,
                         show_tx: tx_on,
                     }
@@ -2142,15 +2207,7 @@ fn App() -> Element {
                     div { class: "val", "{sharing_text}" }
                     span { class: "statlabel", "Partage Wi-Fi" }
                 }
-                div { class: if live_ok { "stat liveok" } else { "stat livestale" }, "title": "{live_tip}",
-                    svg { view_box: "0 0 24 24", width: "14", height: "14", fill: "none",
-                        stroke: "currentColor", stroke_width: "2", stroke_linecap: "round",
-                        stroke_linejoin: "round",
-                        polyline { points: "2,12 6,12 9,5 13,19 16,10 18,12 22,12" }
-                    }
-                    div { class: "val", "{live_text}" }
-                    span { class: "statlabel", "Temps réel" }
-                }
+                LiveStat { live: live }
             }
 
             // Deux cartes ouvrant leurs pages : applis suivies et volume restant.
@@ -2227,7 +2284,7 @@ fn App() -> Element {
                             .filter(|app| needle.is_empty() || app.name.to_lowercase().contains(&needle))
                             .cloned()
                             .collect();
-                        let slice_view = attach_live_rates(slice_view, &snapshot.live, None);
+                        let slice_view = attach_live_rates(slice_view, &live.peek(), None);
                         let slice_top = scale_for(&slice_view, 0);
                         rsx! {
                             AppList { apps: slice_view, top: slice_top,
@@ -3274,21 +3331,31 @@ mod tests {
     /// Page minimale : un signal d'échantillons et le graphe en direct.
     fn probe_page() -> Element {
         let mut samples = use_signal(Vec::<LiveSample>::new);
+        let mut live = use_signal(|| data::LiveRate {
+            measured: "12:00:02".to_string(),
+            age_s: Some(1),
+            ..Default::default()
+        });
         let round = PAGE_RENDERS.fetch_add(1, Ordering::SeqCst);
         use_hook(move || {
             if round == 0 {
                 spawn(async move {
                     let now = now_epoch();
                     samples.set(vec![sample(now - 10.0, 1_000.0), sample(now - 5.0, 2_000.0)]);
+                    live.set(data::LiveRate {
+                        rx_bps: 1_000.0,
+                        tx_bps: 500.0,
+                        measured: "12:00:04".to_string(),
+                        age_s: Some(1),
+                        ..Default::default()
+                    });
                 });
             }
         });
         rsx! {
             LiveChart {
                 samples: samples,
-                error: String::new(),
-                measured: "12:00".to_string(),
-                age_s: Some(0),
+                live: live,
                 show_rx: true,
                 show_tx: true,
             }
@@ -3296,19 +3363,60 @@ mod tests {
     }
 
     #[test]
-    fn live_samples_only_rerender_the_chart() {
+    fn live_updates_only_rerender_their_widgets() {
         PAGE_RENDERS.store(0, Ordering::SeqCst);
         let mut dom = VirtualDom::new(probe_page);
         dom.rebuild_in_place();
         assert_eq!(PAGE_RENDERS.load(Ordering::SeqCst), 1, "rendu initial");
 
+        // Un échantillon et un débit de plus : seuls les widgets du direct
+        // doivent se réafficher, pas la page.
         dom.render_immediate_to_vec();
         dom.render_immediate_to_vec();
         assert_eq!(
             PAGE_RENDERS.load(Ordering::SeqCst),
             1,
-            "un échantillon de plus ne doit pas réafficher la page, seulement le graphe"
+            "les débits en direct ne doivent pas réafficher la page"
         );
+    }
+
+    #[test]
+    fn live_state_reads_the_rate_and_flags_stale_data() {
+        let fresh = data::LiveRate {
+            rx_bps: 1_000.0,
+            tx_bps: 500.0,
+            measured: "12:00:02".to_string(),
+            age_s: Some(2),
+            ..Default::default()
+        };
+        let state = LiveState::of(&fresh);
+        assert!(state.ok);
+        assert_eq!(state.text, fmt_rate(1_500.0));
+        assert!(state.tip.contains("il y a 2 s"), "{}", state.tip);
+
+        let stale = data::LiveRate {
+            measured: "11:00:00".to_string(),
+            age_s: Some(42),
+            ..Default::default()
+        };
+        let state = LiveState::of(&stale);
+        assert!(!state.ok);
+        assert_eq!(state.text, "Débit périmé");
+        assert!(state.tip.contains("il y a 42 s"), "{}", state.tip);
+
+        let broken = data::LiveRate {
+            error: "live-rate.json illisible".to_string(),
+            ..Default::default()
+        };
+        let state = LiveState::of(&broken);
+        assert!(!state.ok);
+        assert_eq!(state.text, "Direct indisponible");
+        assert_eq!(state.tip, "live-rate.json illisible");
+
+        // Aucune mesure : ni heure ni âge.
+        let state = LiveState::of(&data::LiveRate::default());
+        assert!(!state.ok);
+        assert!(state.tip.contains("Aucune heure de mesure"), "{}", state.tip);
     }
 
     #[test]
