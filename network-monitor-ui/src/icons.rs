@@ -8,7 +8,7 @@
 mod android {
     pub fn warm() {}
 
-    pub fn data_uri(_process: &str) -> Option<String> {
+    pub fn data_uri(_process: &str) -> Option<std::sync::Arc<str>> {
         None
     }
 }
@@ -21,7 +21,7 @@ mod desktop {
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 struct Index {
     /// nom d'icône -> (fichier, préférence de taille)
@@ -31,7 +31,7 @@ struct Index {
 }
 
 static INDEX: OnceLock<Mutex<Option<Index>>> = OnceLock::new();
-static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<str>>>>> = OnceLock::new();
 static INDEX_BUILDING: AtomicBool = AtomicBool::new(false);
 
 fn home() -> PathBuf {
@@ -312,9 +312,12 @@ pub fn warm() {
 
 /// URI `data:` de l'icône de l'application, ou `None` si elle est inconnue.
 ///
+/// Renvoie un `Arc<str>` partagé : recopier une icône (4 Ko typiquement) dans
+/// chaque `Snapshot` cloné coûtait plus cher que tout le reste de la collecte.
+///
 /// La première construction de l'index est faite en arrière-plan : on ne bloque
 /// pas le premier affichage des données pour cela.
-pub fn data_uri(process: &str) -> Option<String> {
+pub fn data_uri(process: &str) -> Option<Arc<str>> {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(hit) = cache.lock().unwrap().get(process) {
         return hit.clone();
@@ -333,7 +336,10 @@ pub fn data_uri(process: &str) -> Option<String> {
         drop(guard);
         return None;
     }
-    let found = guard.as_ref().and_then(|index| resolve(index, process));
+    let found = guard
+        .as_ref()
+        .and_then(|index| resolve(index, process))
+        .map(Arc::<str>::from);
     drop(guard);
 
     cache.lock().unwrap().insert(process.to_string(), found.clone());
