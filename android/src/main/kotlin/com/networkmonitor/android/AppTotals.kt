@@ -47,6 +47,26 @@ object AppTotals {
         return out
     }
 
+    /**
+     * Heures de tous les jours du cache, faits non couverts fusionnés.
+     *
+     * Les jours passés suivent la même règle que `today` : les buckets seuls ne
+     * contiennent pas les octets Ethernet/USB, donc les remplacer tels quels
+     * effacerait définitivement cette part de `app-hours.json`.
+     */
+    fun mergeCachedHours(
+        today: String,
+        bucketHours: Map<String, Map<Int, Map<String, Pair<Long, Long>>>>,
+        hours: Map<String, Map<Triple<String, String, String>, TrafficFact>>,
+        coveredIface: (String) -> Boolean,
+    ): Map<String, MutableMap<Int, MutableMap<String, Pair<Long, Long>>>> {
+        val out = HashMap<String, MutableMap<Int, MutableMap<String, Pair<Long, Long>>>>()
+        for (day in bucketHours.keys + today) {
+            out[day] = mergeHours(bucketHours[day] ?: emptyMap(), factsByHour(hours, day), coveredIface)
+        }
+        return out
+    }
+
     /** Faits d'un jour rangés par heure locale, à partir des seaux `traffic.json`. */
     fun factsByHour(
         hours: Map<String, Map<Triple<String, String, String>, TrafficFact>>,

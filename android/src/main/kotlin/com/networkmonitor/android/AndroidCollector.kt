@@ -730,7 +730,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
 
     /**
      * Remplace les données de la journée par celles des buckets. On n'additionne
-     * jamais : un recalcul complet reste idempotent après redémarrage.
+     * jamais : un recalcul complet reste idempotent après redémarrage. Les jours
+     * passés présents dans le cache suivent la même règle de fusion, sinon les
+     * heures Ethernet/USB de la veille seraient écrasées par les seuls buckets.
      *
      * Retourne vrai quand un nouveau cache a été appliqué (pour forcer la
      * réécriture immédiate des contrats dérivés).
@@ -756,14 +758,8 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         val hours = appHours ?: HashMap<String, MutableMap<Int, MutableMap<String, Pair<Long, Long>>>>().also {
             appHours = it
         }
-        hours[today] = AppTotals.mergeHours(
-            cache.hours[today] ?: emptyMap(),
-            AppTotals.factsByHour(model?.hours ?: emptyMap(), today),
-            coveredIface,
-        )
-        for ((day, dayHours) in cache.hours) {
-            if (day == today) continue
-            hours[day] = mutableHours(dayHours)
+        for ((day, dayHours) in AppTotals.mergeCachedHours(today, cache.hours, model?.hours ?: emptyMap(), coveredIface)) {
+            hours[day] = dayHours
         }
         for ((day, apps) in cache.days) {
             if (day == today) continue
@@ -902,14 +898,6 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
             hourFacts,
             preserveNetworks = setOf(SsidTraffic.HORS_WIFI),
         )
-    }
-
-    private fun mutableHours(
-        source: Map<Int, Map<String, Pair<Long, Long>>>,
-    ): MutableMap<Int, MutableMap<String, Pair<Long, Long>>> {
-        val out = HashMap<Int, MutableMap<String, Pair<Long, Long>>>()
-        for ((hour, apps) in source) out[hour] = HashMap(apps)
-        return out
     }
 
     // --------------------------------------------------------------- snapshot
