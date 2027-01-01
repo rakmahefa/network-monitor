@@ -686,6 +686,24 @@ class DeferredWriteTests(unittest.TestCase):
                 daemon._writer.close()
 
 
+class SocketTrafficReaderTests(unittest.TestCase):
+    def test_a_running_reader_can_be_joined(self):
+        """`Thread.join()` appelle `self._stop()` (Python 3.12 et avant).
+
+        Un évènement nommé `_stop` sur le lecteur écrasait cette méthode :
+        `join()` levait `TypeError` dès que le fil était encore vivant, donc
+        à l'arrêt du démon, dans le `finally` de `run()`.
+        """
+        reader = alertd.SocketTrafficReader(lambda *args, **kwargs: None)
+        reader.start()
+        try:
+            reader.join(0.05)
+        finally:
+            reader.stop()
+            reader.join(5)
+        self.assertFalse(reader.is_alive())
+
+
 if __name__ == "__main__":
     unittest.main()
 

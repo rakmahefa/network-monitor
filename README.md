@@ -275,12 +275,28 @@ l'onglet Alertes. L'état interne est conservé dans `notify-state.json`.
 
 Les notifications portent une action « Gérer » qui ouvre la page « Volume de
 données » (bureau : `notify-send --action` dans un fil dédié, meilleur effort
-selon le serveur ; Android : extra `open=quota`). Toutes portent l'icône
-Network Monitor (`network-monitor` sur bureau, `ic_stat_monitor` sur Android) ;
-sur Android, les alertes de quota gardent la couleur jaune/rouge via
-`setColor`. Le nom d'application des notifications bureau est
-`Network Monitor` (`--app-name=Network Monitor`), comme le canal et l'icône
-Android.
+selon le serveur ; Android : extra `open=quota`). Les autres alertes portent
+une action par défaut « Ouvrir » : sur un bureau qui ne fait rien quand on
+touche une notification sans action — Plasma Mobile par exemple —, toucher la
+notification ouvre l'interface. Toutes portent l'icône Network Monitor
+(`network-monitor` sur bureau, `ic_stat_monitor` sur Android) ; sur Android,
+les alertes de quota gardent la couleur jaune/rouge via `setColor`. Le nom
+d'application des notifications bureau est `Network Monitor`
+(`--app-name=Network Monitor`), comme le canal et l'icône Android.
+
+Sur bureau, chaque notification porte aussi le hint
+`desktop-entry=network-monitor` (`notifications.base_argv()`), qui la rattache
+à `network-monitor.desktop` : Plasma (Mobile compris) et GNOME y lisent
+l'icône de l'application, regroupent ses notifications dans l'historique et
+exposent ses réglages par application. Sans ce hint, la notification s'affiche
+sous un nom libre, avec l'icône de repli, et l'utilisateur ne peut pas régler
+son comportement.
+
+`notify-send` vient du paquet `libnotify`, dépendance optionnelle : sans lui,
+`alertd` écrit une ligne `attention : notifications indisponibles : installez
+libnotify…` au démarrage (visible par `journalctl --user -u
+network-monitor-alertd`, même sans `--debug`) et l'action « Tester la
+notification » des réglages rend le même motif au lieu d'échouer en silence.
 
 Le résumé « Données utilisées aujourd'hui » est multiligne et commence par le
 réseau actif avec les octets du jour de ce réseau (hors partage) : SSID Wi‑Fi

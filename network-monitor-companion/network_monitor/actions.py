@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 from . import config as cfg
-from . import contract
+from . import contract, notifications
 from .util import fmt_bytes
 
 SERVICE = "network-monitor-alertd.service"
@@ -199,14 +199,10 @@ def save_settings(payload):
 
 def test_notification():
     """Envoie une notification de test ; l'échec est renvoyé tel quel."""
+    if not notifications.available():
+        return {"ok": False, "error": notifications.missing_reason()}
     code, _out, err = _run(
-        [
-            "notify-send",
-            "--app-name=Network Monitor",
-            "--icon=network-monitor",
-            "Network Monitor",
-            "Les notifications fonctionnent.",
-        ],
+        notifications.base_argv() + ["Network Monitor", "Les notifications fonctionnent."],
         8,
     )
     if code != 0:
