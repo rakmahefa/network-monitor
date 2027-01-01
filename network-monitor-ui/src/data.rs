@@ -14,6 +14,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
 
 /// Nombre de sous-processus lancés depuis le démarrage du programme.
 static SPAWN_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -2273,20 +2274,21 @@ impl Default for View {
 /// État partagé entre l'interface et les fils de collecte.
 ///
 /// Le Snapshot est derrière un `Arc` : le fil UI en clone une référence, pas
-/// les listes d'applications et leurs icônes.
+/// les listes d'applications et leurs icônes. Il arrive par un canal `watch` :
+/// le fil UI attend la publication au lieu de relire et de comparer tout le
+/// snapshot à intervalle fixe.
 #[derive(Clone)]
 pub struct Handle {
-    pub snap: Arc<Mutex<Arc<Snapshot>>>,
+    pub snapshots: watch::Receiver<Arc<Snapshot>>,
     pub view: Arc<Mutex<View>>,
 }
 
 /// Démarre le fil de lecture ; l'état partagé est mis à jour toutes les 5 s.
 pub fn spawn() -> Handle {
     crate::icons::warm();
-    let state = Arc::new(Mutex::new(Arc::new(Snapshot::default())));
+    let (publisher, snapshots) = watch::channel(Arc::new(Snapshot::default()));
     let view = Arc::new(Mutex::new(View::default()));
 
-    let shared = state.clone();
     let view_handle = view.clone();
     std::thread::spawn(move || {
         let mut first = true;
@@ -2313,7 +2315,9 @@ pub fn spawn() -> Handle {
                 first = false;
                 last_problem = snapshot.data_problem.clone();
             }
-            *shared.lock().unwrap() = Arc::new(snapshot);
+            // `send` remplace la valeur et réveille l'abonné ; sans abonné,
+            // la valeur est simplement conservée pour le prochain.
+            let _ = publisher.send(Arc::new(snapshot));
             // Dormir jusqu'à 5 s, mais se réveiller dès qu'une vue change.
             let guard = wake_lock.lock().unwrap();
             let _ = wake_cond.wait_timeout_while(guard, Duration::from_secs(5), |value| {
@@ -2322,7 +2326,7 @@ pub fn spawn() -> Handle {
         }
     });
 
-    Handle { snap: state, view }
+    Handle { snapshots, view }
 }
 
 #[cfg(test)]

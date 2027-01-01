@@ -166,7 +166,9 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
         }
     }
 
-    @Synchronized
+    /// Pas de `@Synchronized` ici : le verrou du collecteur sert à `collect()`,
+    /// qui construit tout le snapshot. `Icons` a le sien (`iconFor`), et une
+    /// lecture d'icône n'a aucune raison d'attendre une collecte en cours.
     fun readIcon(name: String): String = icons.readIconJson(name)
 
     // ------------------------------------------------------------------ init
