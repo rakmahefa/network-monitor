@@ -2627,8 +2627,9 @@ mod tests {
     #[test]
     fn history_scope_is_global_despite_interface_filter() {
         let data = hours_fixture();
-        let filtered_points = hourly_points(&data, Some("eth0"));
-        let global_points = hourly_points(&data, None);
+        let no_exclude = HashSet::new();
+        let filtered_points = hourly_points(&data, Some("eth0"), &no_exclude);
+        let global_points = hourly_points(&data, None, &no_exclude);
         let filtered = day_list(&filtered_points, &navigable_days(&filtered_points, "2026-12-13"));
         let global = day_list(&global_points, &navigable_days(&global_points, "2026-12-13"));
         assert_eq!(filtered.len(), 1);
@@ -2650,6 +2651,21 @@ mod tests {
         // « Autre » vient du total toutes interfaces (150/50) moins les apps.
         assert_eq!((aggregate.other_rx, aggregate.other_tx), (50, 0));
         assert_eq!(aggregate.covered, 2);
+    }
+
+    #[test]
+    fn excluded_interfaces_leave_the_totals_unless_explicitly_chosen() {
+        let data = hours_fixture();
+        let excluded: HashSet<String> = ["wlan0".to_string()].into_iter().collect();
+
+        // Sans choix explicite, l'interface écartée (tunnel, pont, partage) ne
+        // compte plus : seule l'heure d'eth0 reste.
+        let points = hourly_points(&data, None, &excluded);
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].3, 1000);
+
+        // Un choix explicite dans l'Aperçu reste prioritaire sur l'exclusion.
+        assert_eq!(hourly_points(&data, Some("wlan0"), &excluded).len(), 2);
     }
 
     #[test]
