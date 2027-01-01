@@ -390,6 +390,132 @@ fn publish<T: PartialEq + 'static>(signal: &mut Signal<T>, value: T) {
     }
 }
 
+/// Géométrie du graphe en direct : fenêtre glissante, échelle et chemins SVG.
+struct LivePlot {
+    points: Vec<LiveSample>,
+    start: f64,
+    max: f64,
+}
+
+impl LivePlot {
+    /// Garde les mesures de la fenêtre, dans l'ordre, et fixe le pic.
+    fn new(samples: Vec<LiveSample>, start: f64) -> Self {
+        let mut points: Vec<LiveSample> =
+            samples.into_iter().filter(|item| item.epoch >= start).collect();
+        points.sort_by(|a, b| {
+            a.epoch.partial_cmp(&b.epoch).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let max = points
+            .iter()
+            .map(|item| item.rx_bps.max(item.tx_bps))
+            .fold(0.0_f64, f64::max)
+            .max(1.0);
+        Self { points, start, max }
+    }
+
+    fn x(&self, epoch: f64) -> f64 {
+        4.0 + ((epoch - self.start) / LIVE_WINDOW_S).clamp(0.0, 1.0) * (LIVE_W - 8.0)
+    }
+
+    fn y(&self, value: f64) -> f64 {
+        4.0 + (1.0 - (value / self.max).clamp(0.0, 1.0)) * (LIVE_H - 8.0)
+    }
+
+    fn path(&self, pick: fn(&LiveSample) -> f64) -> String {
+        self.points
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let command = if index == 0 { "M" } else { "L" };
+                format!("{command} {:.1} {:.1}", self.x(item.epoch), self.y(pick(item)))
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+#[derive(Props, Clone, PartialEq)]
+struct LiveChartProps {
+    samples: Signal<Vec<LiveSample>>,
+    /// Message du démon, vide quand les mesures arrivent.
+    error: String,
+    /// Heure de la dernière mesure, telle que l'écrit le démon.
+    measured: String,
+    age_s: Option<u64>,
+    show_rx: bool,
+    show_tx: bool,
+}
+
+/// Graphe du trafic en direct.
+///
+/// Composant à part : les échantillons arrivent toutes les deux secondes, et
+/// les lire depuis `App` reconstruisait toute la page à ce rythme.
+#[component]
+fn LiveChart(props: LiveChartProps) -> Element {
+    let samples = props.samples;
+    let plot = LivePlot::new(samples(), now_epoch() - LIVE_WINDOW_S);
+    let stale = props.age_s.map(|age| age > 8).unwrap_or(true);
+    let note = if !props.error.is_empty() {
+        format!("Débits indisponibles : {}", props.error)
+    } else if stale {
+        format!(
+            "Débit périmé : dernière mesure à {} il y a {} s (démon network-monitor-alertd muet).",
+            props.measured,
+            props.age_s.unwrap_or(0)
+        )
+    } else if plot.points.len() < 2 {
+        "En attente de mesures…".to_string()
+    } else {
+        format!(
+            "Mesuré à {} · il y a {} s · compteurs /proc/net/dev, boucle locale exclue",
+            props.measured,
+            props.age_s.unwrap_or(0)
+        )
+    };
+
+    if props.error.is_empty() && !stale && plot.points.len() >= 2 {
+        let y_max = plot.y(plot.max);
+        let y_mid = plot.y(plot.max / 2.0);
+        let y_zero = plot.y(0.0);
+        let rx_path = plot.path(|item| item.rx_bps);
+        let tx_path = plot.path(|item| item.tx_bps);
+        let latest = plot.points.last().cloned();
+        let peak = plot.max;
+        return rsx! {
+            div { class: "livebox",
+                div { class: "livehead",
+                    if let Some(last) = latest {
+                        span { class: "rx", "↓ {fmt_rate(last.rx_bps)}" }
+                        span { class: "tx", "↑ {fmt_rate(last.tx_bps)}" }
+                    }
+                    span { class: "livepeak", "pic {fmt_rate(peak)}" }
+                }
+                svg { view_box: "0 0 540 204", class: "liveplot",
+                    line { x1: "4", y1: "{y_max:.1}", x2: "536", y2: "{y_max:.1}",
+                        stroke: "#e3eff6", stroke_width: "1" }
+                    line { x1: "4", y1: "{y_mid:.1}", x2: "536", y2: "{y_mid:.1}",
+                        stroke: "#e3eff6", stroke_width: "1" }
+                    line { x1: "4", y1: "{y_zero:.1}", x2: "536", y2: "{y_zero:.1}",
+                        stroke: "#dceef7", stroke_width: "1" }
+                    if props.show_rx {
+                        path { d: "{rx_path}", fill: "none", stroke: CYAN,
+                            stroke_width: "2.2", stroke_linejoin: "round", stroke_linecap: "round" }
+                    }
+                    if props.show_tx {
+                        path { d: "{tx_path}", fill: "none", stroke: GREEN,
+                            stroke_width: "2.2", stroke_linejoin: "round", stroke_linecap: "round" }
+                    }
+                }
+                div { class: "livehint livefoot", "{note}" }
+            }
+        };
+    }
+
+    rsx! {
+        div { class: "liveempty", "{note}" }
+    }
+}
+
 #[component]
 fn App() -> Element {
     use_hook(|| logfile::info("ui", "App monté"));
@@ -478,30 +604,32 @@ fn App() -> Element {
         pending_quota_open.set(false);
     });
 
+    // Le fil de collecte publie chaque snapshot : on attend la publication
+    // plutôt que de relire et comparer tout le snapshot toutes les 2 s.
     use_future(move || {
-        let shared = handle.snap.clone();
+        let mut snapshots = handle.snapshots.clone();
         async move {
             loop {
-                if let Some(target) = take_open_target() {
-                    if target == "quota" {
-                        pending_quota_open.set(true);
-                    }
-                }
-                let current = shared.lock().unwrap().clone();
-                // Avant la première collecte, interroger plus souvent pour
-                // afficher les données dès qu'elles sont prêtes.
-                let ready = !current.ifaces.is_empty() || !current.data_problem.is_empty();
-                // Ne rendre à nouveau que si un champ a changé.
-                if *snap.peek() != current {
+                let current = snapshots.borrow_and_update().clone();
+                if !Arc::ptr_eq(&snap.peek(), &current) {
                     snap.set(current);
                 }
-                let delay = if ready {
-                    Duration::from_secs(2)
-                } else {
-                    Duration::from_millis(250)
-                };
-                tokio::time::sleep(delay).await;
+                if snapshots.changed().await.is_err() {
+                    break;
+                }
             }
+        }
+    });
+
+    // Demande d'ouverture venue d'Android (intent) ou d'un lien.
+    use_future(move || async move {
+        loop {
+            if let Some(target) = take_open_target() {
+                if target == "quota" {
+                    pending_quota_open.set(true);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
 
@@ -802,65 +930,12 @@ fn App() -> Element {
         )
     };
 
-    // Graphe du trafic en direct : points des 5 dernières minutes.
     let live_chart_on = live_chart();
-    let live_clock = now_epoch();
-    let live_start = live_clock - LIVE_WINDOW_S;
-    let mut live_points: Vec<LiveSample> = live_samples()
-        .into_iter()
-        .filter(|item| item.epoch >= live_start)
-        .collect();
-    live_points.sort_by(|a, b| a.epoch.partial_cmp(&b.epoch).unwrap_or(std::cmp::Ordering::Equal));
-    let live_max = live_points
-        .iter()
-        .map(|item| item.rx_bps.max(item.tx_bps))
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
-    let live_latest = live_points.last().cloned();
-    let live_ready = live_ok && live_points.len() >= 2;
-    let live_note = if !snapshot.live.error.is_empty() {
-        format!("Débits indisponibles : {}", snapshot.live.error)
-    } else if live_stale {
-        format!(
-            "Débit périmé : dernière mesure à {} il y a {} s (démon network-monitor-alertd muet).",
-            snapshot.live.measured,
-            snapshot.live.age_s.unwrap_or(0)
-        )
-    } else if live_points.len() < 2 {
-        "En attente de mesures…".to_string()
-    } else {
-        format!(
-            "Mesuré à {} · il y a {} s · compteurs /proc/net/dev, boucle locale exclue",
-            snapshot.live.measured,
-            snapshot.live.age_s.unwrap_or(0)
-        )
-    };
     let live_button_tip = if live_chart_on {
         "Revenir au graphique par tranches de 2 h".to_string()
     } else {
         format!("{live_tip} · afficher le trafic en direct (5 dernières minutes)")
     };
-    let x_of = |epoch: f64| 4.0 + ((epoch - live_start) / LIVE_WINDOW_S).clamp(0.0, 1.0) * (LIVE_W - 8.0);
-    let y_of = |value: f64| 4.0 + (1.0 - (value / live_max).clamp(0.0, 1.0)) * (LIVE_H - 8.0);
-    let path_of = |pick: fn(&LiveSample) -> f64| -> String {
-        live_points
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let x = x_of(item.epoch);
-                let y = y_of(pick(item));
-                if index == 0 {
-                    format!("M {x:.1} {y:.1}")
-                } else {
-                    format!("L {x:.1} {y:.1}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let rx_path = path_of(|item| item.rx_bps);
-    let tx_path = path_of(|item| item.tx_bps);
-
     // Onglet affiché dans la barre du bas.
     let current_tab = tab();
     let apps_tab = current_tab == "apercu" || current_tab == "applications";
@@ -1840,35 +1915,13 @@ fn App() -> Element {
                         span { class: "date", "title": "Débit total, toutes interfaces, boucle locale exclue", "Trafic en direct · 5 dernières minutes" }
                         span { class: "spacer" }
                     }
-                    if live_ready {
-                        div { class: "livebox",
-                            div { class: "livehead",
-                                if let Some(last) = live_latest {
-                                    span { class: "rx", "↓ {fmt_rate(last.rx_bps)}" }
-                                    span { class: "tx", "↑ {fmt_rate(last.tx_bps)}" }
-                                }
-                                span { class: "livepeak", "pic {fmt_rate(live_max)}" }
-                            }
-                            svg { view_box: "0 0 540 204", class: "liveplot",
-                                line { x1: "4", y1: "{y_of(live_max):.1}", x2: "536", y2: "{y_of(live_max):.1}",
-                                    stroke: "#e3eff6", stroke_width: "1" }
-                                line { x1: "4", y1: "{y_of(live_max / 2.0):.1}", x2: "536", y2: "{y_of(live_max / 2.0):.1}",
-                                    stroke: "#e3eff6", stroke_width: "1" }
-                                line { x1: "4", y1: "{y_of(0.0):.1}", x2: "536", y2: "{y_of(0.0):.1}",
-                                    stroke: "#dceef7", stroke_width: "1" }
-                                if rx_on {
-                                    path { d: "{rx_path}", fill: "none", stroke: CYAN,
-                                        stroke_width: "2.2", stroke_linejoin: "round", stroke_linecap: "round" }
-                                }
-                                if tx_on {
-                                    path { d: "{tx_path}", fill: "none", stroke: GREEN,
-                                        stroke_width: "2.2", stroke_linejoin: "round", stroke_linecap: "round" }
-                                }
-                            }
-                            div { class: "livehint livefoot", "{live_note}" }
-                        }
-                    } else {
-                        div { class: "liveempty", "{live_note}" }
+                    LiveChart {
+                        samples: live_samples,
+                        error: snapshot.live.error.clone(),
+                        measured: snapshot.live.measured.clone(),
+                        age_s: snapshot.live.age_s,
+                        show_rx: rx_on,
+                        show_tx: tx_on,
                     }
                     div { class: "xlabels",
                         for label in ["−4 min", "−3 min", "−2 min", "−1 min", "maintenant"] {
@@ -3212,6 +3265,82 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static RENDERS: AtomicUsize = AtomicUsize::new(0);
+    static PAGE_RENDERS: AtomicUsize = AtomicUsize::new(0);
+
+    fn sample(epoch: f64, rx_bps: f64) -> LiveSample {
+        LiveSample { epoch, rx_bps, tx_bps: rx_bps / 2.0 }
+    }
+
+    /// Page minimale : un signal d'échantillons et le graphe en direct.
+    fn probe_page() -> Element {
+        let mut samples = use_signal(Vec::<LiveSample>::new);
+        let round = PAGE_RENDERS.fetch_add(1, Ordering::SeqCst);
+        use_hook(move || {
+            if round == 0 {
+                spawn(async move {
+                    let now = now_epoch();
+                    samples.set(vec![sample(now - 10.0, 1_000.0), sample(now - 5.0, 2_000.0)]);
+                });
+            }
+        });
+        rsx! {
+            LiveChart {
+                samples: samples,
+                error: String::new(),
+                measured: "12:00".to_string(),
+                age_s: Some(0),
+                show_rx: true,
+                show_tx: true,
+            }
+        }
+    }
+
+    #[test]
+    fn live_samples_only_rerender_the_chart() {
+        PAGE_RENDERS.store(0, Ordering::SeqCst);
+        let mut dom = VirtualDom::new(probe_page);
+        dom.rebuild_in_place();
+        assert_eq!(PAGE_RENDERS.load(Ordering::SeqCst), 1, "rendu initial");
+
+        dom.render_immediate_to_vec();
+        dom.render_immediate_to_vec();
+        assert_eq!(
+            PAGE_RENDERS.load(Ordering::SeqCst),
+            1,
+            "un échantillon de plus ne doit pas réafficher la page, seulement le graphe"
+        );
+    }
+
+    #[test]
+    fn live_plot_keeps_the_window_and_clamps_the_scale() {
+        let plot = LivePlot::new(
+            vec![
+                sample(900.0, 1.0),
+                sample(1200.0, 10.0),
+                sample(1100.0, 20.0),
+            ],
+            1000.0,
+        );
+        assert_eq!(plot.points.len(), 2, "les mesures hors fenêtre sont écartées");
+        assert_eq!(plot.points[0].epoch, 1100.0, "les mesures sont remises dans l'ordre");
+        assert_eq!(plot.points[1].epoch, 1200.0);
+        assert_eq!(plot.max, 20.0);
+        assert_eq!(plot.y(0.0), 4.0 + (LIVE_H - 8.0));
+        assert_eq!(plot.y(20.0), 4.0);
+        assert_eq!(plot.y(2000.0), 4.0, "au-delà du pic, on reste dans le cadre");
+
+        let path = plot.path(|item| item.rx_bps);
+        assert_eq!(path.matches('M').count(), 1);
+        assert_eq!(path.matches('L').count(), 1);
+    }
+
+    #[test]
+    fn an_empty_plot_still_has_a_scale() {
+        let plot = LivePlot::new(Vec::new(), 1000.0);
+        assert_eq!(plot.max, 1.0, "pas de division par zéro");
+        assert!(plot.path(|item| item.rx_bps).is_empty());
+        assert!(plot.y(0.0).is_finite());
+    }
 
     /// Sonde de rendu : après le premier rendu elle écrit deux fois la même
     /// valeur puis une valeur différente, et compte les rendus.
