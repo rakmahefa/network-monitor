@@ -191,7 +191,11 @@ pub struct AppUse {
     pub rx: u64,
     pub tx: u64,
     /// Icône réelle du thème d'icônes, sous forme d'URI `data:`.
-    pub icon: Option<String>,
+    ///
+    /// `Arc<str>` : les listes sont recopiées plusieurs fois par rendu (aperçu,
+    /// page détaillée, page Applications), une `String` recopiait l'icône à
+    /// chaque fois.
+    pub icon: Option<Arc<str>>,
     /// Débit reçu + envoyé de la mesure live, affiché uniquement dans l'Aperçu.
     pub live_bps: Option<f64>,
 }
@@ -1682,9 +1686,6 @@ fn slice_for(hours: &AppHours, day: &str, start: usize) -> (Vec<AppUse>, usize, 
         .collect();
     apps.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
     apps.truncate(24);
-    for app in &mut apps {
-        app.icon = icons::data_uri(&app.name);
-    }
     (apps, covered, rx_total, tx_total)
 }
 
@@ -1694,6 +1695,23 @@ fn keep_tracked(apps: &mut Vec<AppUse>, tracking: &tracking::Tracking) {
         return;
     }
     apps.retain(|app| !tracking.is_excluded(&app.name));
+}
+
+/// Pages qui affichent une liste d'applications avec leurs icônes.
+///
+/// Les autres pages ne lisent jamais `AppUse::icon` : joindre les icônes
+/// n'ajouterait que du poids au snapshot (et, sur Android, au JSON qui
+/// traverse JNI). Une page inconnue garde les icônes : mieux vaut un snapshot
+/// un peu plus gros qu'une liste sans icônes.
+fn page_shows_app_icons(page: &str) -> bool {
+    !matches!(page, "appareils" | "historique" | "alertes" | "reglages" | "diagnostics")
+}
+
+/// Joint l'icône de chaque application, une seule fois par liste.
+fn attach_icons(apps: &mut [AppUse]) {
+    for app in apps.iter_mut() {
+        app.icon = icons::data_uri(&app.name);
+    }
 }
 
 /// Octets observés d'un jour, gardés tant que `ip-hours.json` ne change pas.
@@ -1789,9 +1807,6 @@ fn ssid_period(
         .map(|(name, rx, tx)| AppUse { name, rx, tx, icon: None, live_bps: None })
         .collect();
     apps.truncate(24);
-    for app in &mut apps {
-        app.icon = icons::data_uri(&app.name);
-    }
     (series, apps)
 }
 
@@ -1816,9 +1831,6 @@ fn ssid_today_period(
             .map(|(name, rx, tx)| AppUse { name, rx, tx, icon: None, live_bps: None })
             .collect();
         apps.truncate(24);
-        for app in &mut apps {
-            app.icon = icons::data_uri(&app.name);
-        }
         apps
     };
     (series, to_apps(summary.apps), to_apps(summary.bin_apps))
@@ -2016,9 +2028,6 @@ fn collect(view: &View) -> Snapshot {
     apps_period.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
     let apps_period_total = apps_period.len();
     apps_period.truncate(24);
-    for app in &mut apps_period {
-        app.icon = icons::data_uri(&app.name);
-    }
     let period_len = period_window(&today_str, period).len().max(1);
     let apps_period_label = match period {
         1 => "Aujourd'hui".to_string(),
@@ -2031,9 +2040,6 @@ fn collect(view: &View) -> Snapshot {
     list.sort_by_key(|app| std::cmp::Reverse(app.rx + app.tx));
     let apps_total = list.len();
     list.truncate(24);
-    for app in &mut list {
-        app.icon = icons::data_uri(&app.name);
-    }
 
     // ---- Filtre « Par Wi-Fi (SSID) » : magasin `traffic.json` ----
     let selected_ssid = selection.ssid.clone();
@@ -2132,6 +2138,21 @@ fn collect(view: &View) -> Snapshot {
                 wifi.ssid.trim()
             };
             iface_labels.insert(iface.to_string(), label.to_string());
+        }
+    }
+
+    // Les icônes ne servent qu'aux pages qui listent des applications.
+    if page_shows_app_icons(&view.page) {
+        for apps in [
+            &mut apps_period,
+            &mut list,
+            &mut slice_apps,
+            &mut ssid_today_apps,
+            &mut ssid_today_slice_apps,
+            &mut ssid_week_apps,
+            &mut ssid_month_apps,
+        ] {
+            attach_icons(apps);
         }
     }
 
@@ -2334,6 +2355,88 @@ mod tests {
 
     fn day_use(day: &str, rx: u64, tx: u64) -> DayUse {
         DayUse { day: day.to_string(), label: label_from_date(day), rx, tx }
+    }
+
+    #[test]
+    fn only_the_pages_that_list_apps_keep_icons() {
+        // Aperçu et Applications affichent les listes ; une page inconnue (ou
+        // vide au démarrage) les garde aussi : mieux vaut un snapshot plus gros
+        // qu'une liste sans icônes.
+        for page in ["apercu", "applications", ""] {
+            assert!(page_shows_app_icons(page), "page {page:?}");
+        }
+        for page in ["appareils", "historique", "alertes", "reglages", "diagnostics"] {
+            assert!(!page_shows_app_icons(page), "page {page:?}");
+        }
+    }
+
+    #[test]
+    fn a_copied_app_list_shares_its_icons() {
+        let icon: Arc<str> = Arc::from("data:image/png;base64,AAAA");
+        let apps = vec![AppUse {
+            name: "firefox".to_string(),
+            rx: 10,
+            tx: 5,
+            icon: Some(icon),
+            live_bps: None,
+        }];
+
+        // Chaque rendu recopie la liste (aperçu, page détaillée, Applications) :
+        // l'icône doit suivre par pointeur, pas être recopiée.
+        let copy = apps.clone();
+        let original = apps[0].icon.as_ref().unwrap();
+        let cloned = copy[0].icon.as_ref().unwrap();
+        assert!(Arc::ptr_eq(original, cloned), "l'icône doit être partagée, pas recopiée");
+        assert_eq!(original.as_ref(), "data:image/png;base64,AAAA");
+    }
+
+    #[test]
+    fn icons_dominate_the_snapshot_payload() {
+        // 24 applications dans deux listes, icônes de 4 Ko (PNG 48 px encodé en
+        // base64) : c'est la charge utile que le WebView reçoit par mise à jour.
+        let icon: Arc<str> = Arc::from(format!("data:image/png;base64,{}", "A".repeat(4000)));
+        let list: Vec<Value> = (0..24)
+            .map(|index| {
+                serde_json::json!({
+                    "name": format!("app{index}"),
+                    "rx": 1000,
+                    "tx": 500,
+                    "icon": icon.as_ref(),
+                })
+            })
+            .collect();
+        let bare: Vec<Value> = list
+            .iter()
+            .map(|app| {
+                let mut app = app.clone();
+                app["icon"] = Value::Null;
+                app
+            })
+            .collect();
+        let with_icons = serde_json::to_vec(&serde_json::json!({
+            "apps": &list,
+            "apps_period": &list,
+        }))
+        .unwrap();
+        let without_icons = serde_json::to_vec(&serde_json::json!({
+            "apps": &bare,
+            "apps_period": &bare,
+        }))
+        .unwrap();
+
+        let icons = with_icons.len() - without_icons.len();
+        println!(
+            "charge utile : {} octets avec icônes, {} sans ({icons} octets d'icônes, {} %)",
+            with_icons.len(),
+            without_icons.len(),
+            icons * 100 / with_icons.len()
+        );
+        assert!(icons > 190_000, "icônes : {icons} octets sur {}", with_icons.len());
+        assert!(
+            icons * 100 / with_icons.len() >= 95,
+            "les icônes doivent dominer la charge utile ({} %)",
+            icons * 100 / with_icons.len()
+        );
     }
 
     #[test]

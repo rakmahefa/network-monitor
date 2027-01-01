@@ -216,7 +216,10 @@ fn AppList(
                 let pick = app.name.clone();
                 let tip_name = app.name.clone();
                 rsx! {
-                    div { class: "approw", "title": "{app_tip}",
+                    // `key` : au réordonnancement (le tri suit le trafic), Dioxus
+                    // déplace le nœud au lieu de réécrire ses attributs, icône
+                    // `data:` comprise.
+                    div { key: "{app.name}", class: "approw", "title": "{app_tip}",
                         onclick: move |_| on_open.call(pick.clone()),
                         if let Some(icon) = app.icon.clone() {
                             div { class: "avatar icon",
@@ -375,6 +378,18 @@ fn take_open_target() -> Option<String> {
     }
 }
 
+/// Publie une valeur dans un signal sans réveiller les abonnés si elle n'a pas
+/// changé.
+///
+/// `Signal::set` marque le composant sale sans comparer : réécrire les dix
+/// signaux d'état du compagnon toutes les 600 ms provoquait 1,7 rendu/s même à
+/// l'arrêt, et chaque rendu reconstruit toute la page.
+fn publish<T: PartialEq + 'static>(signal: &mut Signal<T>, value: T) {
+    if *signal.peek() != value {
+        signal.set(value);
+    }
+}
+
 #[component]
 fn App() -> Element {
     use_hook(|| logfile::info("ui", "App monté"));
@@ -521,51 +536,54 @@ fn App() -> Element {
         loop {
             match companion::running_label() {
                 Some(running) => {
-                    devices_busy.set(running.tag == "devices");
-                    alert_busy.set(running.tag == "alerts");
-                    tracked_busy.set(running.tag == "tracking");
-                    quota_busy.set(running.tag == "quota");
-                    perm_busy.set(running.tag == "permissions" || running.tag == "usage");
+                    publish(&mut devices_busy, running.tag == "devices");
+                    publish(&mut alert_busy, running.tag == "alerts");
+                    publish(&mut tracked_busy, running.tag == "tracking");
+                    publish(&mut quota_busy, running.tag == "quota");
+                    publish(
+                        &mut perm_busy,
+                        running.tag == "permissions" || running.tag == "usage",
+                    );
                     if running.tag == "devices" {
-                        devices_msg.set(running.label);
+                        publish(&mut devices_msg, running.label);
                     } else if running.tag == "alerts" {
-                        alert_msg.set(running.label);
+                        publish(&mut alert_msg, running.label);
                     } else if running.tag == "tracking" {
-                        tracked_msg.set(running.label);
+                        publish(&mut tracked_msg, running.label);
                     } else if running.tag == "quota" {
-                        quota_msg.set(running.label);
+                        publish(&mut quota_msg, running.label);
                     } else if running.tag == "permissions" || running.tag == "usage" {
-                        perm_msg.set(running.label);
+                        publish(&mut perm_msg, running.label);
                     }
                 }
                 None => {
-                    devices_busy.set(false);
-                    alert_busy.set(false);
-                    tracked_busy.set(false);
-                    quota_busy.set(false);
-                    perm_busy.set(false);
+                    publish(&mut devices_busy, false);
+                    publish(&mut alert_busy, false);
+                    publish(&mut tracked_busy, false);
+                    publish(&mut quota_busy, false);
+                    publish(&mut perm_busy, false);
                 }
             }
             if let Some(report) = companion::take_report() {
                 if report.tag == "devices" {
-                    devices_ok.set(report.ok);
-                    devices_msg.set(report.message);
+                    publish(&mut devices_ok, report.ok);
+                    publish(&mut devices_msg, report.message);
                 } else if report.tag == "alerts" {
-                    alert_ok.set(report.ok);
-                    alert_msg.set(report.message);
+                    publish(&mut alert_ok, report.ok);
+                    publish(&mut alert_msg, report.message);
                 } else if report.tag == "tracking" {
-                    tracked_ok.set(report.ok);
-                    tracked_msg.set(report.message);
+                    publish(&mut tracked_ok, report.ok);
+                    publish(&mut tracked_msg, report.message);
                     data::refresh_now();
                 } else if report.tag == "quota" {
-                    quota_ok.set(report.ok);
-                    quota_msg.set(report.message);
+                    publish(&mut quota_ok, report.ok);
+                    publish(&mut quota_msg, report.message);
                     data::refresh_now();
                 } else if report.tag == "permissions" || report.tag == "usage" {
                     // Les booléens du compte rendu reflètent l'état avant le
                     // dialogue système : seul le snapshot suivant fait foi.
-                    perm_ok.set(report.ok);
-                    perm_msg.set(report.message);
+                    publish(&mut perm_ok, report.ok);
+                    publish(&mut perm_msg, report.message);
                     data::refresh_now();
                 }
             }
@@ -2513,7 +2531,7 @@ fn App() -> Element {
                         div { class: "empty", "Aucune interface lue." }
                     }
                     for link in snapshot.links.iter() {
-                        div { class: "linkrow",
+                        div { key: "{link.name}", class: "linkrow",
                             "title": "Interface {link.name} — état {link.state}",
                             span { class: "linkname", "{link.name}" }
                             span { class: if link.state == "UP" { "chip on" } else { "chip" }, "{link_state_label(&link.state)}" }
@@ -2571,6 +2589,7 @@ fn App() -> Element {
                             };
                             rsx! {
                                 button {
+                                    key: "{day.day}",
                                     class: if on { "dayrow on" } else { "dayrow" },
                                     "title": "{tip}",
                                     onclick: move |_| {
@@ -2604,7 +2623,7 @@ fn App() -> Element {
                         div { class: "empty", "Aucun historique mensuel." }
                     }
                     for month in snapshot.months.iter().rev() {
-                        div { class: "dayrow static",
+                        div { key: "{month.label}", class: "dayrow static",
                             "title": "Total de {month.label} : {fmt_bytes(month.rx + month.tx)}",
                             span { class: "dayname", "{month.label}" }
                             span { class: "dayval",
@@ -3186,3 +3205,52 @@ body { background: #fff; color: var(--ink);
 .toggle.on { background: #eaf6d9; color: #6d8a00; }
 .toggle.off { background: #f0f4f7; color: #78909c; }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static RENDERS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Sonde de rendu : après le premier rendu elle écrit deux fois la même
+    /// valeur puis une valeur différente, et compte les rendus.
+    fn probe() -> Element {
+        let mut flag = use_signal(|| false);
+        let mut text = use_signal(|| "0".to_string());
+        let round = RENDERS.fetch_add(1, Ordering::SeqCst);
+        use_hook(move || {
+            if round == 0 {
+                // Une tâche s'exécute hors du rendu, comme la boucle d'état.
+                spawn(async move {
+                    publish(&mut flag, false);
+                    publish(&mut text, "0".to_string());
+                    publish(&mut flag, true);
+                });
+            }
+        });
+        rsx! {
+            div { "{flag()} {text()}" }
+        }
+    }
+
+    #[test]
+    fn publish_only_rerenders_when_the_value_changes() {
+        RENDERS.store(0, Ordering::SeqCst);
+        let mut dom = VirtualDom::new(probe);
+        dom.rebuild_in_place();
+        assert_eq!(RENDERS.load(Ordering::SeqCst), 1, "rendu initial");
+
+        // Les deux écritures identiques ne doivent rien salir ; la troisième,
+        // différente, provoque exactement un rendu de plus.
+        dom.render_immediate_to_vec();
+        assert_eq!(
+            RENDERS.load(Ordering::SeqCst),
+            2,
+            "seule la valeur qui change doit provoquer un rendu"
+        );
+
+        dom.render_immediate_to_vec();
+        assert_eq!(RENDERS.load(Ordering::SeqCst), 2, "plus rien à rendre ensuite");
+    }
+}

@@ -5,7 +5,7 @@
 //! bloque jamais sur `systemctl`, `notify-send`, `nmap` ou la découverte LAN.
 
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 #[cfg(not(target_os = "android"))]
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -150,14 +150,38 @@ pub struct Running {
     pub label: String,
 }
 
+/// File bornée de comptes rendus, dans l'ordre d'arrivée.
+///
+/// Le fil UI ne lit les comptes rendus que toutes les 600 ms : avec un seul
+/// emplacement, une action terminée pendant cette fenêtre écrasait le compte
+/// rendu de la précédente, qui n'était jamais affiché.
+#[derive(Default)]
+struct Reports(VecDeque<ActionReport>);
+
+impl Reports {
+    /// Au-delà, l'interface ne suit plus : on garde les plus récents.
+    const MAX: usize = 16;
+
+    fn push(&mut self, report: ActionReport) {
+        if self.0.len() >= Self::MAX {
+            self.0.pop_front();
+        }
+        self.0.push_back(report);
+    }
+
+    fn take(&mut self) -> Option<ActionReport> {
+        self.0.pop_front()
+    }
+}
+
 struct ActionState {
     running: Option<Running>,
-    report: Option<ActionReport>,
+    reports: Reports,
 }
 
 static ACTION: Mutex<ActionState> = Mutex::new(ActionState {
     running: None,
-    report: None,
+    reports: Reports(VecDeque::new()),
 });
 
 /// Programme du compagnon : variable d'environnement, installation, puis dépôt.
@@ -331,7 +355,7 @@ pub fn start_action(tag: &str, label: &str, args: Vec<String>, timeout: Duration
         report.tag = tag;
         let mut state = ACTION.lock().unwrap();
         state.running = None;
-        state.report = Some(report);
+        state.reports.push(report);
     });
     true
 }
@@ -341,9 +365,9 @@ pub fn running_label() -> Option<Running> {
     ACTION.lock().unwrap().running.clone()
 }
 
-/// Prend le dernier compte rendu, une seule fois.
+/// Prend le plus ancien compte rendu en attente, une seule fois.
 pub fn take_report() -> Option<ActionReport> {
-    ACTION.lock().unwrap().report.take()
+    ACTION.lock().unwrap().reports.take()
 }
 
 #[cfg(test)]
@@ -355,6 +379,41 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nm-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn report(tag: &str, ok: bool, message: &str) -> ActionReport {
+        ActionReport { tag: tag.to_string(), ok, message: message.to_string() }
+    }
+
+    #[test]
+    fn two_reports_wait_in_the_queue_instead_of_overwriting() {
+        // Le fil UI ne lit que toutes les 600 ms : deux actions qui se terminent
+        // dans la même fenêtre doivent toutes deux être affichées.
+        let mut reports = Reports::default();
+        reports.push(report("devices", true, "découverte terminée"));
+        reports.push(report("quota", false, "quota illisible"));
+
+        let first = reports.take().expect("premier compte rendu");
+        assert_eq!(first.tag, "devices");
+        assert_eq!(first.message, "découverte terminée");
+        let second = reports.take().expect("second compte rendu");
+        assert_eq!(second.tag, "quota");
+        assert!(!second.ok);
+        assert!(reports.take().is_none(), "la file doit être vide ensuite");
+    }
+
+    #[test]
+    fn the_queue_keeps_the_most_recent_reports() {
+        let mut reports = Reports::default();
+        for index in 0..(Reports::MAX + 3) {
+            reports.push(report("quota", true, &index.to_string()));
+        }
+
+        let kept: Vec<String> =
+            std::iter::from_fn(|| reports.take()).map(|report| report.message).collect();
+        assert_eq!(kept.len(), Reports::MAX);
+        assert_eq!(kept.first().unwrap(), "3", "les plus anciens sont abandonnés");
+        assert_eq!(kept.last().unwrap(), &(Reports::MAX + 2).to_string());
     }
 
     #[test]

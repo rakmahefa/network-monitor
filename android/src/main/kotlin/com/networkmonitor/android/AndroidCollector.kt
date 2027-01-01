@@ -35,6 +35,13 @@ private data class Counters(
 )
 
 private const val BUCKET_REFRESH_MS = 60_000L
+
+/// Pages qui affichent les listes d'applications, miroir de
+/// `data::page_shows_app_icons` côté Rust. Les icônes en base64 pèsent
+/// l'essentiel du JSON qui traverse JNI : inutile de les joindre ailleurs.
+internal fun pageShowsAppIcons(page: String): Boolean =
+    page !in setOf("appareils", "historique", "alertes", "reglages", "diagnostics")
+
 private const val BUCKET_MAX_RETRY_MS = 5L * 60L * 1000L
 private const val BUCKET_MARGIN_MS = 6L * 60L * 60L * 1000L
 
@@ -932,6 +939,7 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
     }
 
     private fun buildSnapshot(view: ViewState, forceSummary: Boolean = false): JSONObject {
+        pageShowsIcons = pageShowsAppIcons(view.page)
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         val today = CalendarUtil.localDay(nowWall)
@@ -1732,7 +1740,11 @@ class AndroidCollector(context: Context, private val store: ContractStore) {
 
     // ------------------------------------------------------------- helpers
 
+    @Volatile
+    private var pageShowsIcons = true
+
     private fun applyIcons(apps: MutableList<AppUse>) {
+        if (!pageShowsIcons) return
         for (app in apps) {
             if (app.icon == null) app.icon = icons.iconFor(app.name)
         }
