@@ -2361,6 +2361,10 @@ impl Default for View {
 #[derive(Clone)]
 pub struct Handle {
     pub snapshots: watch::Receiver<Arc<Snapshot>>,
+    /// Débits en direct, publiés à leur propre rythme (2 s sur poste de
+    /// travail, avec le snapshot sur Android) : la pastille et le graphe les
+    /// lisent sans réafficher la page.
+    pub live: watch::Receiver<LiveRate>,
     pub view: Arc<Mutex<View>>,
 }
 
@@ -2368,8 +2372,22 @@ pub struct Handle {
 pub fn spawn() -> Handle {
     crate::icons::warm();
     let (publisher, snapshots) = watch::channel(Arc::new(Snapshot::default()));
+    let (live_publisher, live) = watch::channel(LiveRate::default());
+    let live_publisher = Arc::new(live_publisher);
     let view = Arc::new(Mutex::new(View::default()));
 
+    // Le démon réécrit `live-rate.json` toutes les 2 s : la pastille et le
+    // graphe n'ont pas à attendre le snapshot complet (5 s) pour être à jour.
+    #[cfg(not(target_os = "android"))]
+    {
+        let live_publisher = live_publisher.clone();
+        std::thread::spawn(move || loop {
+            let _ = live_publisher.send(read_live());
+            std::thread::sleep(Duration::from_secs(2));
+        });
+    }
+
+    let collector_live = live_publisher;
     let view_handle = view.clone();
     std::thread::spawn(move || {
         let mut first = true;
@@ -2398,6 +2416,7 @@ pub fn spawn() -> Handle {
             }
             // `send` remplace la valeur et réveille l'abonné ; sans abonné,
             // la valeur est simplement conservée pour le prochain.
+            let _ = collector_live.send(snapshot.live.clone());
             let _ = publisher.send(Arc::new(snapshot));
             // Dormir jusqu'à 5 s, mais se réveiller dès qu'une vue change.
             let guard = wake_lock.lock().unwrap();
@@ -2407,7 +2426,7 @@ pub fn spawn() -> Handle {
         }
     });
 
-    Handle { snapshots, view }
+    Handle { snapshots, live, view }
 }
 
 #[cfg(test)]
