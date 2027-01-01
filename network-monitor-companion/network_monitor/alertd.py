@@ -349,10 +349,12 @@ class SocketTrafficReader(threading.Thread):
         super().__init__(name="socket-reader")
         self.on_window = on_window
         self.interface_for_local = interface_for_local or (lambda _address: "")
-        self._stop = threading.Event()
+        # `_stopped` et non `_stop` : `Thread.join()` appelle `self._stop()`,
+        # que l'évènement écraserait (TypeError au moment de rendre la main).
+        self._stopped = threading.Event()
 
     def stop(self):
-        self._stop.set()
+        self._stopped.set()
 
     def run(self):
         own_start = sockets.start_ticks(os.getpid()) or 0
@@ -360,7 +362,7 @@ class SocketTrafficReader(threading.Thread):
         last = {}
         owners_cache = {}
         last_sample = time.monotonic()
-        while not self._stop.is_set():
+        while not self._stopped.is_set():
             started = time.monotonic()
             totals = sockets.read()
             wanted = {row[0] for row in totals if len(row) >= 3}
@@ -428,7 +430,7 @@ class SocketTrafficReader(threading.Thread):
             else:
                 self.on_window({}, {}, {}, sample_elapsed, app_by_pid=process_lot)
             elapsed = time.monotonic() - started
-            self._stop.wait(max(SAMPLE_SECONDS - elapsed, 0.2))
+            self._stopped.wait(max(SAMPLE_SECONDS - elapsed, 0.2))
 
 
 class AlertDaemon:
